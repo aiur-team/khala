@@ -24,7 +24,7 @@ function DeviceLinkHarness() {
   return <KhalaApp theme="dark" homeHref="#" inThread={new URLSearchParams(location.search).has('thread')}
     list={<ConversationList conversations={conversations} selectedId="locked"
       query="" onQueryChange={() => undefined} onSelect={() => undefined} onSyncDevices={link.unlock} status="ready" />}
-    main={<section className="kh-thread" aria-label="Synthetic chat">
+    main={<section className="kh-thread">
       <header className="kh-head"><b>Project launch</b></header>
       <div className="timeline" aria-label="Messages">
         <article className="message-text"><b>Maya</b><p>The revised launch plan is ready. I’ll share the checklist after the review.</p></article>
