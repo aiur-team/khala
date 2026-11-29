@@ -11,7 +11,7 @@ import '../../../main.css';
 function DeviceLinkHarness() {
   const initial: DeviceLinkState = new URLSearchParams(location.search).has('incoming')
     ? { kind: 'incoming', request: {} as never } : { kind: 'locked' };
-  const [current, set] = useState(initial);
+  const [current, set] = useState<DeviceLinkState>(initial);
   const link: DeviceLink = {
     state: () => current,
     subscribe: () => () => undefined,
