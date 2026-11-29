@@ -8,6 +8,7 @@ import { consumeJoinBudget, consumeRejoinIdentityBudget, createJoinStore, effect
 export { AGENT_JOIN_PATH } from '@khala/contracts/m1/agent-join';
 export const AGENT_JOIN_POLL_PATH = '/api/agent/join/poll';
 export const AGENT_JOIN_READY_PATH = '/api/agent/join/ready';
+export const AGENT_REJOIN_PATH = '/api/agent/rejoin';
 export type AgentJoinAgentDeps = Readonly<{
   joins: ReturnType<typeof createJoinStore>; store: ControlStore; clock: () => number;
   random: (bytes: number) => Uint8Array; origin: string; secret: string;
@@ -15,6 +16,7 @@ export type AgentJoinAgentDeps = Readonly<{
   roomName(ownerId: OwnerId, roomId: RoomId): Promise<string | null>;
   /** Invites the agent as its owner, so no browser tab or device lock is needed to finish joining. */
   inviteAgent(ownerId: OwnerId, roomId: RoomId, userId: string): Promise<boolean>;
+  announceRejoin(ownerId: OwnerId, roomId: RoomId, joinId: string, label: string): Promise<boolean>;
 }>;
 const headers = { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' };
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers });
@@ -92,11 +94,29 @@ export function createAgentJoinAgentHandlers(deps: AgentJoinAgentDeps) {
     const record: JoinRecord = { ...identityRecord, joinId, channelName: await deps.roomName(approval.record.value.ownerId, r.roomId as RoomId) ?? 'Untitled channel',
       pollSecretHash: hashPollSecret(pollSecret) };
     if (await deps.joins.create(record) !== 'created') return error('rejoin_unavailable', 404);
-    if (!deps.autoConfirm || !await deps.autoConfirm(joinId)) return error('rejoin_unavailable', 404);
+    const refuse = async () => { await deps.joins.remove(joinId); return error('rejoin_unavailable', 404); };
+    if (!deps.autoConfirm || !await deps.autoConfirm(joinId)) return await refuse();
     const current = await deps.joins.read(joinId);
-    if (current.kind !== 'found' || current.record.state !== 'confirmed') return error('rejoin_unavailable', 404);
+    if (current.kind !== 'found' || current.record.state !== 'confirmed') return await refuse();
+    if (!await deps.announceRejoin(approval.record.value.ownerId, r.roomId as RoomId, joinId, current.record.label)) return await refuse();
+    const nextSecret = Buffer.from(deps.random(32)).toString('base64url');
+    if (current.record.ownerId !== approval.record.value.ownerId || !current.record.rejoinApproval) return await refuse();
+    const oldKey = rejoinApprovalKey(identity);
+    const latestApproval = await safeRead(deps.store, oldKey);
+    if (latestApproval.kind !== 'record' || !validRejoinApproval(latestApproval.record.value) || latestApproval.record.value.revoked
+      || latestApproval.record.value.ownerId !== approval.record.value.ownerId) return await refuse();
+    const nextIdentity = rejoinIdentity({ ...identityRecord, rejoinSecretHash: hashPollSecret(nextSecret) });
+    if (!nextIdentity) return await refuse();
+    const nextKey = rejoinApprovalKey(nextIdentity);
+    const installed = await deps.store.compareAndSet({ key: nextKey, expectedRevision: null,
+      operationId: `rejoin.rotate.${joinId}`, next: { value: { ...latestApproval.record.value, generation: latestApproval.record.value.generation + 1 }, expiresAt: null } });
+    if (installed.kind !== 'applied') return await refuse();
+    const revoked = await deps.store.compareAndSet({ key: oldKey, expectedRevision: latestApproval.record.revision,
+      operationId: `rejoin.revoke.${joinId}`, next: { value: { ...latestApproval.record.value, revoked: true }, expiresAt: null } });
+    if (revoked.kind !== 'applied') return await refuse();
+    // New secret is returned once; only its hash is persisted in a future rejoin identity.
     const result: AgentJoinCreated = { autoConfirmed: true, joinId, pollSecret, confirmUrl: deps.origin + agentConfirmPagePath(joinId), expiresAt: record.expiresAt };
-    return json(result, 201);
+    return json({ ...result, rejoinSecret: nextSecret }, 201);
   });
   const poll = guarded('GET', async request => {
     const auth = await authenticate(request);

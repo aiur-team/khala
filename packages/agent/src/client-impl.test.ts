@@ -1605,8 +1605,9 @@ it('rejoins a local channel through its saved authorization after helper token e
   await vi.waitFor(async () => expect(await readStateFile(directory, 'status.json')).toMatchObject({ state: 'connected', detail: 'crypto_reset' }));
   expect(f.api.requestJoin).toHaveBeenCalledOnce();
   expect(f.api.requestJoin).toHaveBeenCalledWith(expect.objectContaining({ roomId: '!A:local', rejoinSecret: expect.any(String) }), expect.anything());
-  expect(JSON.stringify(await readStateFile(directory, 'status.json'))).not.toContain('SECRET');
-  expect(await readStateFile(f.files.dir, 'rejoin.json')).not.toBeNull();
+  const actualSecret = (await readStateFile<{secret: string}>(f.files.dir, 'rejoin.json'))!.secret;
+  expect(JSON.stringify(await readStateFile(directory, 'status.json'))).not.toContain(actualSecret);
+  expect(JSON.stringify(await readStateFile(f.files.dir, 'status.json'))).not.toContain(actualSecret);
 });
 it.each([[403, 'removed'], [404, 'channel_deleted']] as const)('forgets local restoration after terminal helper response %i', async (status, detail) => {
   const f = await multiClient(['A']); await f.join(0); await client.close();
@@ -1738,8 +1739,9 @@ it('resets a revoked token and restores from the saved rejoin authorization', as
   expect(await readStateFile(channelDir, 'crypto.json')).toBeNull();
   expect(await readStateFile(channelDir, 'resume.json')).not.toBeNull();
   expect(await readStateFile(f.files.dir, 'rejoin.json')).not.toBeNull();
-  expect(JSON.stringify(await readStateFile(channelDir, 'status.json'))).not.toContain('SECRET');
-  expect(JSON.stringify(await readStateFile(f.files.dir, 'status.json'))).not.toContain('SECRET');
+  const rejoinSecret = (await readStateFile<{ secret: string }>(f.files.dir, 'rejoin.json'))!.secret;
+  expect(JSON.stringify(await readStateFile(channelDir, 'status.json'))).not.toContain(rejoinSecret);
+  expect(JSON.stringify(await readStateFile(f.files.dir, 'status.json'))).not.toContain(rejoinSecret);
 });
 
 it.each(['reject', 'timeout'] as const)('retries a replayed mode command after publish %s without checkpointing it', async failure => {

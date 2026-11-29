@@ -43,7 +43,7 @@ async function fixture(state: JoinRecord['state'] = 'pending') {
   expect(await joins.create(record)).toBe('created');
   const ref = 'inv_abcdefgh', digests = createDigests(secret);
   await store.compareAndSet({ key: digests.inviteKey(ref), expectedRevision: null, operationId: 'invite', next: { value: { v: 1, roomId: credentials.roomId, creatorOwnerId: 'owner', inviteRefDigest: digests.inviteRef(ref), policyRevision: 1, policy: { v: 1, kind: 'link', history: 'none' }, status: 'active', expiresAt: null, lastAuthorizedOperationDigest: null }, expiresAt: null } });
-  const deps = { store, clock, random: randomBytes, joins, origin, secret, roomName: vi.fn(async () => 'Channel'), inviteAgent: vi.fn(async () => true) };
+  const deps = { store, clock, random: randomBytes, joins, origin, secret, roomName: vi.fn(async () => 'Channel'), inviteAgent: vi.fn(async () => true), announceRejoin: vi.fn(async () => true) };
   const request = (method = 'GET', query = `joinId=${joinId}`, bearer: string | null = `Bearer ${pollSecret}`) => new Request(`${origin}/api/agent/join/poll?${query}`, { method, headers: bearer === null ? {} : { authorization: bearer } });
   const createRequest = (body: unknown = { link: `${origin}/join/${ref}`, harness: 'codex', label: ' Agent ' }, contentType = 'application/json') => new Request(`${origin}/api/agent/join`, { method: 'POST', headers: { 'content-type': contentType }, body: typeof body === 'string' ? body : JSON.stringify(body) });
   return { deps, joins, store, record, joinId, pollSecret, request, createRequest, handlers: createAgentJoinAgentHandlers(deps), advance: (ms: number) => { now += ms; } };
@@ -161,6 +161,28 @@ it('returns the same refusal for a wrong secret and an unknown rejoin identity',
   expect(unknownSession.status).toBe(404);
   expect(await unknownSession.json()).toEqual({ error: 'rejoin_unavailable' });
 });
+it('refuses revoked approvals and removes staged joins when auto-confirm fails', async () => {
+  const f = await fixture();
+  const rejoinSecret = 'S'.repeat(43), sessionId = 'thread-refusal';
+  const identity = rejoinIdentity({ ...f.record, roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecretHash: hashPollSecret(rejoinSecret) });
+  if (!identity) throw Error('missing rejoin identity');
+  const key = rejoinApprovalKey(identity);
+  await f.store.compareAndSet({ key, expectedRevision: null, operationId: 'grant-revoked', next: {
+    value: { v: 1, ownerId: 'owner', ownerLabel: 'Agent', generation: 0, revoked: true }, expiresAt: null,
+  } });
+  const request = () => new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) });
+  expect(await (await f.handlers.rejoin(request())).json()).toEqual({ error: 'rejoin_unavailable' });
+
+  const revoked = await f.store.read(key);
+  if (revoked.kind !== 'record') throw Error('missing approval');
+  await f.store.compareAndSet({ key, expectedRevision: revoked.record.revision, operationId: 'grant-active',
+    next: { value: { v: 1, ownerId: 'owner', ownerLabel: 'Agent', generation: 0 }, expiresAt: null } });
+  const refusing = createAgentJoinAgentHandlers({ ...f.deps, autoConfirm: async () => false });
+  const remove = vi.spyOn(f.joins, 'remove');
+  expect(await (await refusing.rejoin(request())).json()).toEqual({ error: 'rejoin_unavailable' });
+  expect(remove).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^[A-Za-z0-9_-]{22}$/u));
+});
 it('rate limits rejoin by IP and by registered identity', async () => {
   const byIp = await fixture();
   const malformed = () => new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: {
@@ -193,16 +215,29 @@ it('auto-confirms a rejoin from the registered identity without requiring an inv
       state: 'confirmed', sealedCredentials: sealCredentials(secret, joinId, credentials) }, 'confirm')).kind === 'applied';
   });
   let tick = Date.parse('2026-10-01T12:00:00.000Z');
-  const handlers = createAgentJoinAgentHandlers({ ...f.deps, clock: () => tick++, autoConfirm });
+  const handlers = createAgentJoinAgentHandlers({ ...f.deps, clock: () => tick++, autoConfirm: async id => {
+    const ok = await autoConfirm(id);
+    const read = await f.joins.read(id);
+    if (read.kind === 'found') await f.joins.replace(id, read.revision, { ...read.record, rejoinApproval: { ownerLabel: 'Agent', generation: 0 } }, 'approval');
+    return ok;
+  } });
   const response = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) }));
   expect(response.status).toBe(201);
   expect(autoConfirm).toHaveBeenCalledOnce();
   const result = await response.json() as AgentJoinCreated;
   expect(result.autoConfirmed).toBe(true);
+  expect(result.rejoinSecret).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+  expect(result.rejoinSecret).not.toBe(rejoinSecret);
+  const nextIdentity = rejoinIdentity({ ...f.record, roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecretHash: hashPollSecret(result.rejoinSecret!) });
+  expect(nextIdentity).toBeDefined();
+  expect(await f.store.read(rejoinApprovalKey(nextIdentity!))).toMatchObject({ kind: 'record', record: { value: { ownerId: 'owner' } } });
   const record = await f.joins.read(result.joinId);
   expect(record.kind).toBe('found');
   if (record.kind === 'found') expect(record.record).not.toHaveProperty('sealedInvite');
+  const replay = await f.handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) }));
+  expect(await replay.json()).toEqual({ error: 'rejoin_unavailable' });
 });
 it('uses the channel-name fallback and handles ready write failures', async () => {
   const f = await fixture('claimed');

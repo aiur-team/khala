@@ -97,6 +97,7 @@ export type MatrixHumanServices = Readonly<{
   revokeAgentSession(userId: string, roomId: RoomId): Promise<boolean>;
   /** Invites a ready agent into the room as its owner; true when it is now invited or joined. */
   inviteAgentAsOwner(ownerId: OwnerId, roomId: RoomId, userId: string): Promise<boolean>;
+  announceAgentRejoin(ownerId: OwnerId, roomId: RoomId, joinId: string, label: string): Promise<boolean>;
   roomName(ownerId: OwnerId, roomId: RoomId): Promise<string | null>;
   /** The joined members of a channel the owner is in, with the names they hold there; `null` when unavailable. */
   roomMembers(ownerId: OwnerId, roomId: RoomId): Promise<readonly Readonly<{ userId: string; name: string }>[] | null>;
@@ -886,6 +887,18 @@ export function createMatrixHumanServices(options: MatrixHumanOptions): MatrixHu
         const invited = await request(`${room}/invite`, { method: 'POST',
           headers: { ...headers, accept: 'application/json', 'content-type': 'application/json' }, body: JSON.stringify({ user_id: userId }) });
         return invited.status === 200;
+      } catch { return false; }
+    },
+    async announceAgentRejoin(ownerId, roomId, joinId, label) {
+      try {
+        const session = await controlLogin(ownerId);
+        if (!session) return false;
+        const event = encodeChannelEvent({ kind: 'member', summary: `${label} rejoined after a token reset`, status: 'info', source: { system: 'khala' } });
+        if (!event.ok) return false;
+        const transaction = createHash('sha256').update(JSON.stringify(['rejoin', roomId, joinId])).digest('hex');
+        const response = await request(`/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/send/${CHANNEL_EVENT_TYPE}/${transaction}`,
+          { method: 'PUT', headers: { authorization: `Bearer ${session.accessToken}`, 'content-type': 'application/json' }, body: JSON.stringify(event.value) });
+        return response.status === 200;
       } catch { return false; }
     },
     roomName: async (ownerId, roomId) => {

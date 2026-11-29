@@ -111,6 +111,12 @@ export function createJoinStore(deps: JoinStoreDeps) {
   }
   return { read, replace, async create(record: JoinRecord): Promise<'created' | 'unavailable'> {
     return (await replace(record.joinId, null, record, 'create')).kind === 'applied' ? 'created' : 'unavailable';
+  }, async remove(joinId: string): Promise<boolean> {
+    const current = await safeRead(deps.store, joinKey(joinId));
+    if (current.kind !== 'record') return current.kind === 'absent';
+    const result = await writeAndResolve(deps.store, { key: joinKey(joinId), expectedRevision: current.record.revision,
+      operationId: operationId(joinId, 'refused-cleanup'), next: { value: current.record.value, expiresAt: new Date(deps.clock()).toISOString() } });
+    return result.kind === 'applied' || result.kind === 'conflict';
   } };
 }
 
