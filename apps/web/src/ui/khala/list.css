@@ -8,6 +8,9 @@
 .kh-search svg { width: 15px; height: 15px; flex: 0 0 auto; }
 .kh-search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; color: var(--fg); font: inherit; font-size: .88rem; }
 .kh-convos { flex: 1; overflow-y: auto; padding: 0 .5rem .6rem; display: flex; flex-direction: column; gap: 2px; }
+.kh-list-foot { flex: none; padding: .55rem .75rem calc(.55rem + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); }
+.kh-sync-devices { width: 100%; border: 0; border-radius: 8px; padding: .55rem .65rem; background: transparent; color: var(--muted); font: inherit; text-align: left; cursor: pointer; }
+.kh-sync-devices:hover, .kh-sync-devices:focus-visible { background: var(--surface-2); color: var(--fg); }
 .kh-cv { display: grid; grid-template-columns: 44px minmax(0,1fr); gap: .65rem; align-items: center; padding: .6rem .55rem; border-radius: 12px; border: 0; background: none; color: var(--fg); font: inherit; text-align: left; cursor: pointer; position: relative; }
 .kh-cv:hover { background: var(--surface-2); }
 .kh-cv.is-active { background: var(--accent); color: #fff; }

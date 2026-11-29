@@ -50,13 +50,13 @@ describe('device approval (#1420)', () => {
     expect(crypto.resetKeyBackup).not.toHaveBeenCalled();
   });
 
-  it('keeps the locked-history action in normal layout flow and dismissible', async () => {
+  it('does not render a locked-history notice or actions in the chat', async () => {
     const { client, crypto } = setup();
     const link = await createDeviceLink(client as never, crypto, 'foreign');
     const html = renderToStaticMarkup(<DeviceLinkPrompt link={link} />);
-    expect(html).toContain('kh-devlink-locked');
-    expect(html).toContain('Earlier messages are locked on this device.');
-    expect(html).toContain('Not now');
+    expect(html).toBe('');
+    expect(html).not.toContain('Unlock with another device');
+    expect(html).not.toContain('Not now');
   });
 
   it('retains the separate incoming-device approval prompt', async () => {

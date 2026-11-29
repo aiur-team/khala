@@ -67,7 +67,7 @@ function SkeletonRow() {
   </div>;
 }
 
-export function ConversationList({ conversations, selectedId, query, onQueryChange, onSelect, status, emptyLabel = 'No channels yet.', action, showSearch = true, timeOptions = {}, viewerOwnerId, viewerInitials = null, onArchive, onOpenArchived }: Readonly<{
+export function ConversationList({ conversations, selectedId, query, onQueryChange, onSelect, status, emptyLabel = 'No channels yet.', action, showSearch = true, timeOptions = {}, viewerOwnerId, viewerInitials = null, onArchive, onOpenArchived, onSyncDevices }: Readonly<{
   conversations: readonly ConversationSummary[];
   selectedId?: string | null;
   query: string;
@@ -87,6 +87,8 @@ export function ConversationList({ conversations, selectedId, query, onQueryChan
   onArchive?(id: string): void;
   /** Opens Settings > Archived channels from the bottom row shown while an archived channel is unread. */
   onOpenArchived?(): void;
+  /** Starts device-to-device history syncing from the bottom of the channels pane. */
+  onSyncDevices?(): void;
 }>) {
   const needle = query.toLocaleLowerCase();
   const active = conversations.filter(item => !item.archived);
@@ -135,5 +137,6 @@ export function ConversationList({ conversations, selectedId, query, onQueryChan
         <span className="kh-cv-t"><span><b>Archived channels</b></span><span className="kh-cv-pv">New messages</span></span>
       </button> : null}
     </div>
+    {onSyncDevices ? <div className="kh-list-foot"><button type="button" className="kh-sync-devices" onClick={onSyncDevices}>Sync devices</button></div> : null}
   </>;
 }
