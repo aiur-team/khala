@@ -117,6 +117,11 @@ describe('ConversationList', () => {
       .toContain('<span>3 unread</span><button type="button" class="kh-ib sm" aria-label="New channel"></button></div>');
   });
 
+  it('places Sync devices after the scrollable channel rows', () => {
+    const html = render([release], { onSyncDevices: vi.fn() });
+    expect(html).toMatch(/<div class="kh-convos">.*Release 0\.9 go \/ no-go.*<\/div><div class="kh-list-foot"><button type="button" class="kh-sync-devices">Sync devices<\/button><\/div>$/su);
+  });
+
   it('searches the preview text as well as the title', () => {
     const other = { ...release, id: 'other', title: 'Design', preview: 'Looks good.' };
     const html = render([release, other], { query: 'FIXES' });

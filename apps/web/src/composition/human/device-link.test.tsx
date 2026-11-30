@@ -50,6 +50,26 @@ describe('device approval (#1420)', () => {
     expect(crypto.resetKeyBackup).not.toHaveBeenCalled();
   });
 
+  it('does not render a locked-history notice or actions in the chat', async () => {
+    const { client, crypto } = setup();
+    const link = await createDeviceLink(client as never, crypto, 'foreign');
+    const html = renderToStaticMarkup(<DeviceLinkPrompt link={link} />);
+    expect(html).toBe('');
+    expect(html).not.toContain('Unlock with another device');
+    expect(html).not.toContain('Not now');
+  });
+
+  it('retains the separate incoming-device approval prompt', async () => {
+    const { client, crypto } = setup();
+    const { asRequest } = request(false);
+    const link = await createDeviceLink(client as never, crypto, 'present');
+    client.emit(CryptoEvent.VerificationRequestReceived, asRequest);
+    const html = renderToStaticMarkup(<DeviceLinkPrompt link={link} />);
+    expect(html).toContain('A new device signed in as you wants to read your earlier messages.');
+    expect(html).toContain('Approve');
+    expect(html).toContain('Not mine');
+  });
+
   it('a locked device asks for approval, starts SAS when ready and shows the emoji', async () => {
     const { client, crypto } = setup();
     const { req, verifier, asRequest } = request(true);

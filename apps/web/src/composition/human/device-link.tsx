@@ -69,6 +69,15 @@ export type DeviceLink = Readonly<{
   dispose(): void;
 }>;
 
+let activeDeviceLink: DeviceLink | null = null;
+let syncRequestedBeforeReady = false;
+
+/** Starts the existing self-verification flow from the channel menu. */
+export function requestDeviceSync(): void {
+  if (activeDeviceLink) activeDeviceLink.unlock();
+  else syncRequestedBeforeReady = true;
+}
+
 export async function createDeviceLink(client: LinkClient, crypto: LinkCrypto, crossSigning: CrossSigningResult): Promise<DeviceLink> {
   let state: DeviceLinkState = { kind: 'idle' };
   let pending: VerificationRequest | null = null;
@@ -139,11 +148,7 @@ export function DeviceLinkPrompt({ link }: Readonly<{ link: DeviceLink }>) {
   if (state.kind === 'idle') return null;
   const body = (() => {
     switch (state.kind) {
-      case 'locked': return <>
-        <p className="kh-devlink-p">Earlier messages are locked on this device.</p>
-        <button type="button" className="kh-btn pri" onClick={link.unlock}>Unlock with another device</button>
-        <button type="button" className="kh-btn" onClick={link.dismiss}>Not now</button>
-      </>;
+      case 'locked': return null;
       case 'waiting': return <>
         <p className="kh-devlink-p">Open Khala on a device you already use, and approve this one there.</p>
         <button type="button" className="kh-btn" onClick={link.dismiss}>Cancel</button>
@@ -172,16 +177,25 @@ export function DeviceLinkPrompt({ link }: Readonly<{ link: DeviceLink }>) {
       </>;
     }
   })();
+  if (state.kind === 'locked') return null;
   return <section className="kh-devlink" role="dialog" aria-label="Device approval">{body}</section>;
 }
 
-/** Starts device approval for this signed-in device and shows its prompt over the app. */
+/** Starts device approval for this signed-in device. */
 export async function startDeviceLink(client: LinkClient, crypto: LinkCrypto, crossSigning: CrossSigningResult): Promise<() => void> {
   const link = await createDeviceLink(client, crypto, crossSigning);
+  activeDeviceLink = link;
+  if (syncRequestedBeforeReady) {
+    syncRequestedBeforeReady = false;
+    link.unlock();
+  }
   const host = document.createElement('div');
   // Inside the content root, so the theme tokens and button styles apply.
   (document.querySelector('.khala-content-root') ?? document.body).append(host);
   const root = createRoot(host);
   root.render(<DeviceLinkPrompt link={link} />);
-  return () => { link.dispose(); root.unmount(); host.remove(); };
+  return () => {
+    if (activeDeviceLink === link) activeDeviceLink = null;
+    link.dispose(); root.unmount(); host.remove();
+  };
 }
