@@ -254,6 +254,7 @@ export function TimelineScreen({
 }: TimelineScreenProps) {
   const colorFor = useHumanColor();
   const data = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
+  const hydratingBacklog = controller.isHydratingBacklog();
   const rows = useMemo(() => dedupeByKey(data.rows ?? data.items.map(item => ({ kind: 'message' as const, item })),
     row => row.kind === 'channel_event' ? row.content.key : undefined), [data.rows, data.items]);
   const evidenceView = useSyncExternalStore(
@@ -436,7 +437,7 @@ export function TimelineScreen({
   // Requests the first history page once on mount so a fresh channel has a
   // cursor to page from; pagination-request state otherwise stays local.
   useEffect(() => {
-    void controller.loadOlder().then(() => controller.scanNameHistory?.());
+    void controller.loadInitialBacklog().then(() => controller.scanNameHistory?.());
   }, [controller]);
 
   useEffect(() => {
@@ -498,7 +499,7 @@ export function TimelineScreen({
   }, [data.items]);
 
   const handleLoadOlder = useCallback(async () => {
-    if (loadingOlderRef.current || data.nextCursor === null || data.phase !== 'ready') return;
+    if (controller.isHydratingBacklog() || loadingOlderRef.current || data.nextCursor === null || data.phase !== 'ready') return;
     loadingOlderRef.current = true;
     const list = listRef.current;
     const topItem = data.items[0];
@@ -521,13 +522,14 @@ export function TimelineScreen({
     const list = listRef.current;
     if (!list) return;
     const fillViewport = () => {
+      if (hydratingBacklog) return;
       if (list.clientHeight > 0 && list.scrollHeight <= list.clientHeight + 80) void handleLoadOlder();
     };
     fillViewport();
     const observer = new ResizeObserver(fillViewport);
     observer.observe(list);
     return () => observer.disconnect();
-  }, [handleLoadOlder, isLoadingOlder]);
+  }, [controller, data.phase, handleLoadOlder, hydratingBacklog, isLoadingOlder]);
 
   async function handleSend(): Promise<void> {
     const body = draft.trim();

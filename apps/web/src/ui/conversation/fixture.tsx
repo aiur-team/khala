@@ -68,7 +68,7 @@ function presencePort(channel: FixtureChannel): ChannelUiPort {
 
 function staticTimeline(channel: FixtureChannel): TimelineController {
   const data = timelineData(channel);
-  return { getSnapshot: () => data, subscribe: () => () => undefined, loadOlder: async () => null, setReaderAtLatest: () => undefined, dispose: () => undefined };
+  return { getSnapshot: () => data, subscribe: () => () => undefined, loadOlder: async () => null, loadInitialBacklog: async () => {}, isHydratingBacklog: () => false, setReaderAtLatest: () => undefined, dispose: () => undefined };
 }
 
 /** Sets a React-controlled textarea's value as typing would. */
