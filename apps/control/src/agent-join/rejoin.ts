@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import type { JoinRecord } from './store';
 import type { OwnerId } from '@khala/contracts/messaging/index';
 
@@ -8,12 +8,24 @@ export function rejoinIdentity(record: JoinRecord): string | undefined {
   return 'session.' + createHash('sha256').update(JSON.stringify([record.roomId, record.harness, record.sessionId, record.rejoinSecretHash])).digest('hex');
 }
 export const rejoinApprovalKey = (identity: string) => `agent-rejoin-approval.v1.${identity}`;
-export type RejoinApproval = { v: 1; ownerId: OwnerId; ownerLabel: string; generation: number; secretHash?: string; revoked?: true };
+export const REJOIN_SECRET_GRACE_MS = 24 * 60 * 60 * 1000;
+export function nextRejoinSecret(secret: string, identity: string, generation: number): string {
+  return createHmac('sha256', secret).update('khala.agent.rejoin.rotation.v1\0').update(identity)
+    .update('\0').update(String(generation)).digest('base64url');
+}
+export type RejoinApproval = {
+  v: 1; ownerId: OwnerId; ownerLabel: string; generation: number;
+  successorIdentity?: string; graceUntil?: string; previousIdentity?: string; revoked?: true;
+};
 export function validRejoinApproval(value: unknown): value is RejoinApproval {
   if (!value || typeof value !== 'object') return false;
   const r = value as RejoinApproval;
+  const successorValid = (!Object.hasOwn(r, 'successorIdentity') && !Object.hasOwn(r, 'graceUntil'))
+    || typeof r.successorIdentity === 'string' && /^session\.[a-f0-9]{64}$/u.test(r.successorIdentity)
+    && typeof r.graceUntil === 'string' && Number.isFinite(Date.parse(r.graceUntil));
   return r.v === 1 && typeof r.ownerId === 'string' && r.ownerId.length > 0 && typeof r.ownerLabel === 'string'
     && r.ownerLabel.length > 0 && (!Object.hasOwn(r, 'revoked') || r.revoked === true)
-    && (!Object.hasOwn(r, 'secretHash') || typeof r.secretHash === 'string' && /^[a-f0-9]{64}$/u.test(r.secretHash))
+    && successorValid
+    && (!Object.hasOwn(r, 'previousIdentity') || typeof r.previousIdentity === 'string' && /^session\.[a-f0-9]{64}$/u.test(r.previousIdentity))
     && Number.isSafeInteger(r.generation) && r.generation >= 0;
 }
