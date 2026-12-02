@@ -330,6 +330,8 @@ export function createDemo(options: DemoOptions = {}) {
           return () => set.delete(listener);
         },
         loadOlder: async () => null,
+        loadInitialBacklog: async () => {},
+        isHydratingBacklog: () => false,
         setReaderAtLatest: () => undefined,
         dispose: () => undefined,
       };

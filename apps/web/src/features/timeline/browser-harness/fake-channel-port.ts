@@ -49,6 +49,11 @@ export function createFakeChannelPort(empty = false) {
   ];
   if (empty) { history.length = 0; recent = []; }
   let historyCalls = 0;
+  if (new URLSearchParams(location.search).has('busy')) {
+    history.length = 0;
+    for (let i = 499; i >= 0; i -= 1) history.push(makeItem(`busy_${i}`, i % 5 === 0 ? agent : alice, `Busy encrypted history ${i}`));
+    recent = [makeItem('busy_live', alice, 'Latest busy channel message.')];
+  }
   let releaseHistory: (() => void) | undefined;
   let delayHistory = false;
   let generation = 1;

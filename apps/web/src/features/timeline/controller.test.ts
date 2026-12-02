@@ -110,6 +110,55 @@ describe('createTimelineController', () => {
     controller.dispose();
   });
 
+  it('hydrates the newest bounded backlog before reporting the initial transcript ready', async () => {
+    const history = Array.from({ length: 650 }, (_, index) => item(`E${index}`, 'alice', `message ${index}`));
+    let calls = 0;
+    const port: Pick<ChannelPort, 'observe' | 'timeline'> = {
+      observe: () => () => {},
+      timeline: async ({ cursor, limit }) => {
+        calls += 1;
+        const end = cursor === null ? history.length : Number(cursor);
+        const start = Math.max(0, end - limit);
+        return ok({ items: history.slice(start, end), nextCursor: start > 0 ? String(start) : null, snapshotRevision: 'rev_1' });
+      },
+    };
+    const controller = createTimelineController(port as ChannelPort, roomId, { generation: 1, pageSize: 50 });
+    expect(controller.getSnapshot().phase).toBe('loading');
+    await controller.loadInitialBacklog();
+    expect(controller.getSnapshot().items).toHaveLength(500);
+    expect(controller.getSnapshot().items[0]?.ref.eventId).toBe('E150');
+    expect(controller.getSnapshot().phase).toBe('ready');
+    expect(controller.getSnapshot().nextCursor).not.toBeNull();
+    expect(calls).toBe(10);
+    controller.dispose();
+  });
+
+  it('keeps deep-link history requests behind initial backlog hydration', async () => {
+    const history = Array.from({ length: 650 }, (_, index) => item(`E${index}`, 'alice', `message ${index}`));
+    let calls = 0;
+    let releaseFirstPage: (() => void) | undefined;
+    const port: Pick<ChannelPort, 'observe' | 'timeline'> = {
+      observe: () => () => {},
+      timeline: async ({ cursor, limit }) => {
+        calls += 1;
+        if (calls === 1) await new Promise<void>(resolve => { releaseFirstPage = resolve; });
+        const end = cursor === null ? history.length : Number(cursor);
+        const start = Math.max(0, end - limit);
+        return ok({ items: history.slice(start, end), nextCursor: start > 0 ? String(start) : null, snapshotRevision: 'rev_1' });
+      },
+    };
+    const controller = createTimelineController(port as ChannelPort, roomId, { generation: 1, pageSize: 50 });
+    const hydration = controller.loadInitialBacklog();
+    await Promise.resolve();
+    const deepLinkRead = controller.loadOlder();
+    expect(calls).toBe(1);
+    releaseFirstPage?.();
+    await Promise.all([hydration, deepLinkRead]);
+    expect(calls).toBe(10);
+    expect(controller.getSnapshot().items).toHaveLength(500);
+    controller.dispose();
+  });
+
   it('stops a name scan when history repeats its cursor', async () => {
     let reads = 0;
     const port: Pick<ChannelPort, 'observe' | 'timeline'> = {
