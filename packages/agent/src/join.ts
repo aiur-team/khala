@@ -102,6 +102,9 @@ export async function requestJoin(input: { link: string; harness: HarnessId; lab
     }
   }
   if (response.status !== 201) {
+    if (rejoin && (code === 'rejoin_unavailable' || input.roomId !== undefined && response.status === 404 && code === 'route_not_found')) {
+      throw new KhalaClientError('link_unavailable', 'reinvite_needed', { reason: 'reinvite_needed' });
+    }
     if (response.status === 400 && code === 'invalid_link') throw new KhalaClientError('invalid_link', 'invalid_link');
     if (response.status === 400 && (code === 'invalid_label' || code === 'invalid_harness')) fail(code);
     if (response.status === 404) {
@@ -117,7 +120,8 @@ export async function requestJoin(input: { link: string; harness: HarnessId; lab
   if (!nonempty(joinId) || !nonempty(pollSecret) || !nonempty(confirmUrl)
     || !confirm || confirm.origin !== origin || confirm.pathname !== '/agent/confirm'
     || !nonempty(expiresAt) || !Number.isFinite(Date.parse(expiresAt))) fail('protocol');
-  return { joinId, pollSecret, confirmUrl, expiresAt, origin, ...(body['autoConfirmed'] === true ? { autoConfirmed: true as const } : {}) };
+  return { joinId, pollSecret, confirmUrl, expiresAt, origin, ...(body['autoConfirmed'] === true ? { autoConfirmed: true as const } : {}),
+    ...(typeof body['rejoinSecret'] === 'string' ? { rejoinSecret: body['rejoinSecret'] } : {}) };
 }
 
 function endpoint(input: JoinSession, path: string): URL {

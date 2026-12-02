@@ -43,7 +43,7 @@ async function fixture(state: JoinRecord['state'] = 'pending') {
   expect(await joins.create(record)).toBe('created');
   const ref = 'inv_abcdefgh', digests = createDigests(secret);
   await store.compareAndSet({ key: digests.inviteKey(ref), expectedRevision: null, operationId: 'invite', next: { value: { v: 1, roomId: credentials.roomId, creatorOwnerId: 'owner', inviteRefDigest: digests.inviteRef(ref), policyRevision: 1, policy: { v: 1, kind: 'link', history: 'none' }, status: 'active', expiresAt: null, lastAuthorizedOperationDigest: null }, expiresAt: null } });
-  const deps = { store, clock, random: randomBytes, joins, origin, secret, roomName: vi.fn(async () => 'Channel'), inviteAgent: vi.fn(async () => true) };
+  const deps = { store, clock, random: randomBytes, joins, origin, secret, roomName: vi.fn(async () => 'Channel'), inviteAgent: vi.fn(async () => true), announceRejoin: vi.fn(async () => true) };
   const request = (method = 'GET', query = `joinId=${joinId}`, bearer: string | null = `Bearer ${pollSecret}`) => new Request(`${origin}/api/agent/join/poll?${query}`, { method, headers: bearer === null ? {} : { authorization: bearer } });
   const createRequest = (body: unknown = { link: `${origin}/join/${ref}`, harness: 'codex', label: ' Agent ' }, contentType = 'application/json') => new Request(`${origin}/api/agent/join`, { method: 'POST', headers: { 'content-type': contentType }, body: typeof body === 'string' ? body : JSON.stringify(body) });
   return { deps, joins, store, record, joinId, pollSecret, request, createRequest, handlers: createAgentJoinAgentHandlers(deps), advance: (ms: number) => { now += ms; } };
@@ -161,6 +161,28 @@ it('returns the same refusal for a wrong secret and an unknown rejoin identity',
   expect(unknownSession.status).toBe(404);
   expect(await unknownSession.json()).toEqual({ error: 'rejoin_unavailable' });
 });
+it('refuses revoked approvals and removes staged joins when auto-confirm fails', async () => {
+  const f = await fixture();
+  const rejoinSecret = 'S'.repeat(43), sessionId = 'thread-refusal';
+  const identity = rejoinIdentity({ ...f.record, roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecretHash: hashPollSecret(rejoinSecret) });
+  if (!identity) throw Error('missing rejoin identity');
+  const key = rejoinApprovalKey(identity);
+  await f.store.compareAndSet({ key, expectedRevision: null, operationId: 'grant-revoked', next: {
+    value: { v: 1, ownerId: 'owner', ownerLabel: 'Agent', generation: 0, revoked: true }, expiresAt: null,
+  } });
+  const request = () => new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) });
+  expect(await (await f.handlers.rejoin(request())).json()).toEqual({ error: 'rejoin_unavailable' });
+
+  const revoked = await f.store.read(key);
+  if (revoked.kind !== 'record') throw Error('missing approval');
+  await f.store.compareAndSet({ key, expectedRevision: revoked.record.revision, operationId: 'grant-active',
+    next: { value: { v: 1, ownerId: 'owner', ownerLabel: 'Agent', generation: 0 }, expiresAt: null } });
+  const refusing = createAgentJoinAgentHandlers({ ...f.deps, autoConfirm: async () => false });
+  const remove = vi.spyOn(f.joins, 'remove');
+  expect(await (await refusing.rejoin(request())).json()).toEqual({ error: 'rejoin_unavailable' });
+  expect(remove).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^[A-Za-z0-9_-]{22}$/u));
+});
 it('rate limits rejoin by IP and by registered identity', async () => {
   const byIp = await fixture();
   const malformed = () => new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: {
@@ -176,7 +198,7 @@ it('rate limits rejoin by IP and by registered identity', async () => {
   for (let index = 0; index < 10; index++) expect((await byIdentity.handlers.rejoin(request(index))).status).toBe(404);
   expect((await byIdentity.handlers.rejoin(request(10))).status).toBe(429);
 });
-it('auto-confirms a rejoin from the registered identity without requiring an invite', async () => {
+it('keeps rejoin retryable after a lost response, then invalidates the prior secret when the replacement is used', async () => {
   const f = await fixture();
   const rejoinSecret = 'S'.repeat(43), sessionId = 'thread-1';
   const identity = rejoinIdentity({ ...f.record, roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecretHash: hashPollSecret(rejoinSecret) });
@@ -193,16 +215,86 @@ it('auto-confirms a rejoin from the registered identity without requiring an inv
       state: 'confirmed', sealedCredentials: sealCredentials(secret, joinId, credentials) }, 'confirm')).kind === 'applied';
   });
   let tick = Date.parse('2026-10-01T12:00:00.000Z');
-  const handlers = createAgentJoinAgentHandlers({ ...f.deps, clock: () => tick++, autoConfirm });
+  const handlers = createAgentJoinAgentHandlers({ ...f.deps, clock: () => tick++, autoConfirm: async id => {
+    const ok = await autoConfirm(id);
+    const read = await f.joins.read(id);
+    if (read.kind === 'found') await f.joins.replace(id, read.revision, { ...read.record, rejoinApproval: { ownerLabel: 'Agent', generation: 0 } }, 'approval');
+    return ok;
+  }, announceRejoin: async () => {
+    const old = await f.store.read(rejoinApprovalKey(identity));
+    if (old.kind !== 'record' || !validRejoinApproval(old.record.value) || !old.record.value.successorIdentity) return false;
+    return (await f.store.read(rejoinApprovalKey(old.record.value.successorIdentity))).kind === 'record';
+  } });
   const response = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) }));
   expect(response.status).toBe(201);
   expect(autoConfirm).toHaveBeenCalledOnce();
   const result = await response.json() as AgentJoinCreated;
   expect(result.autoConfirmed).toBe(true);
+  expect(result.rejoinSecret).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+  expect(result.rejoinSecret).not.toBe(rejoinSecret);
+  const nextIdentity = rejoinIdentity({ ...f.record, roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecretHash: hashPollSecret(result.rejoinSecret!) });
+  expect(nextIdentity).toBeDefined();
+  expect(await f.store.read(rejoinApprovalKey(nextIdentity!))).toMatchObject({ kind: 'record', record: { value: { ownerId: 'owner' } } });
+  expect(await f.store.read(rejoinApprovalKey(identity))).toMatchObject({ kind: 'record', record: { value: { successorIdentity: nextIdentity } } });
+  const oldApproval = await f.store.read(rejoinApprovalKey(identity));
+  if (oldApproval.kind !== 'record' || !validRejoinApproval(oldApproval.record.value)) throw Error('missing old approval');
+  expect(oldApproval.record.value.revoked).toBeUndefined();
   const record = await f.joins.read(result.joinId);
   expect(record.kind).toBe('found');
   if (record.kind === 'found') expect(record.record).not.toHaveProperty('sealedInvite');
+  // The first 201 was lost before the client saved it. Replaying the old secret returns
+  // the same replacement, while preserving the old approval until that replacement is used.
+  const replay = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) }));
+  expect(replay.status).toBe(201);
+  expect((await replay.json() as AgentJoinCreated).rejoinSecret).toBe(result.rejoinSecret);
+  const useReplacement = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret: result.rejoinSecret, label: 'Agent' }) }));
+  expect(useReplacement.status).toBe(201);
+  expect(await f.store.read(rejoinApprovalKey(identity))).toMatchObject({ kind: 'record', record: { value: { revoked: true } } });
+  f.advance(24 * 60 * 60 * 1000 + 1);
+  const expiredRetry = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) }));
+  expect(expiredRetry.status).toBe(404);
+});
+it('lets concurrent retries of the same old secret converge on one replacement', async () => {
+  const f = await fixture();
+  const rejoinSecret = 'C'.repeat(43), sessionId = 'thread-race';
+  const identity = rejoinIdentity({ ...f.record, roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecretHash: hashPollSecret(rejoinSecret) });
+  if (!identity) throw Error('missing rejoin identity');
+  await f.store.compareAndSet({ key: rejoinApprovalKey(identity), expectedRevision: null, operationId: 'grant-race',
+    next: { value: { v: 1, ownerId: 'owner', ownerLabel: 'Agent', generation: 0 }, expiresAt: null } });
+  let waiting = 0;
+  let release!: () => void;
+  const barrier = new Promise<void>(resolve => { release = resolve; });
+  const handlers = createAgentJoinAgentHandlers({ ...f.deps, autoConfirm: async id => {
+    const read = await f.joins.read(id);
+    if (read.kind !== 'found') return false;
+    const confirmed = await f.joins.replace(id, read.revision, { ...read.record, ownerId: 'owner', agentUserId: credentials.userId,
+      state: 'confirmed', sealedCredentials: sealCredentials(secret, id, credentials) }, 'confirm');
+    if (confirmed.kind !== 'applied') return false;
+    waiting++;
+    if (waiting === 2) release();
+    await barrier;
+    const current = await f.joins.read(id);
+    return current.kind === 'found' && (await f.joins.replace(id, current.revision,
+      { ...current.record, rejoinApproval: { ownerLabel: 'Agent', generation: 0 } }, 'race-approval')).kind === 'applied';
+  } });
+  const request = (ip: string) => new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: {
+    'content-type': 'application/json', 'x-forwarded-for': ip,
+  }, body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) });
+  const [left, right] = await Promise.all([handlers.rejoin(request('192.0.2.1')), handlers.rejoin(request('192.0.2.2'))]);
+  expect(left.status).toBe(201);
+  expect(right.status).toBe(201);
+  const leftBody = await left.json() as AgentJoinCreated;
+  const rightBody = await right.json() as AgentJoinCreated;
+  expect(leftBody.rejoinSecret).toBe(rightBody.rejoinSecret);
+  const successor = rejoinIdentity({ ...f.record, roomId: credentials.roomId, harness: 'codex', sessionId,
+    rejoinSecretHash: hashPollSecret(leftBody.rejoinSecret!) });
+  expect(successor).toBeDefined();
+  expect(await f.store.read(rejoinApprovalKey(successor!))).toMatchObject({ kind: 'record', record: { value: { generation: 1, previousIdentity: identity } } });
+  expect(f.deps.announceRejoin).toHaveBeenCalledTimes(2);
 });
 it('uses the channel-name fallback and handles ready write failures', async () => {
   const f = await fixture('claimed');
