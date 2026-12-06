@@ -164,7 +164,8 @@ export function harness(overrides: Partial<AdmissionServiceOptions> = {}) {
     origin: ORIGIN,
     allowedOrigins: [ORIGIN],
     secret: SECRET,
-    inviteLifetimeMs: 3600_000,
+    // Tests pass `inviteLifetimeMs: undefined as never` to exercise the service default.
+    ...('inviteLifetimeMs' in overrides ? {} : { inviteLifetimeMs: 3600_000 }),
     ...overrides,
   });
   return {

@@ -13,7 +13,7 @@ import {
   type CallbackRejection,
   type MutationAuthorization,
 } from '../../auth/index';
-import type { AdmissionService } from '../../invitations/index';
+import { type AdmissionService, inviteLifetimeError } from '../../invitations/index';
 import type { RouteRegistration } from '../../runtime/handler';
 import type { MatrixSessionIssuer, MatrixChannelAdministration } from './matrix';
 import type { BrowserSenderVerifier } from './browser-sender';
@@ -289,13 +289,16 @@ export function createHumanHandlers(
         const authority = await authorized(auth, request);
         if (isResponse(authority)) return authority;
         const value = await readJsonObject(request);
-        if (value === null || !(hasExactKeys(value, ['operationId', 'roomId'])
-          || hasExactKeys(value, ['operationId', 'roomId', 'policy']))) return json(400, { code: 'invalid_request' });
+        if (value === null || !hasExactKeys(value, ['operationId', 'roomId',
+          ...('policy' in value ? ['policy'] : []), ...('lifetimeMs' in value ? ['lifetimeMs'] : [])])) return json(400, { code: 'invalid_request' });
         const operationId = identifier(value.operationId);
         const roomId = decodeRoomId(value.roomId);
         const policy = value.policy === undefined ? undefined : admissionPolicy(value.policy);
         if (operationId === null || !roomId.ok || policy === null) return json(400, { code: 'invalid_request' });
-        const result = await admission.share({ operationId, roomId: roomId.value, ...(policy ? { policy } : {}) });
+        const lifetimeError = value.lifetimeMs === undefined ? null : inviteLifetimeError(value.lifetimeMs);
+        if (lifetimeError) return json(400, { code: 'invalid_lifetime', message: lifetimeError });
+        const result = await admission.share({ operationId, roomId: roomId.value, ...(policy ? { policy } : {}),
+          ...(value.lifetimeMs === undefined ? {} : { lifetimeMs: value.lifetimeMs as number }) });
         return result.kind === 'ok' ? json(200, result) : responseForOperationFailure(result);
       }),
     },

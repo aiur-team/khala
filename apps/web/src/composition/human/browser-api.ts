@@ -367,8 +367,8 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
       const decoded = response && decodeHumanChannelLinkResult(await jsonObject(response));
       return decoded?.ok ? decoded.value : { v: 1, kind: 'unavailable' };
     },
-    async personal(roomId, signal) {
-      const response = await mutation(LINK_PERSONAL_PATH, { v: 1, roomId }, signal);
+    async personal(roomId, signal, lifetimeMs) {
+      const response = await mutation(LINK_PERSONAL_PATH, { v: 1, roomId, ...(lifetimeMs === undefined ? {} : { lifetimeMs }) }, signal);
       const decoded = response && decodePersonalChannelLinkResult(await jsonObject(response));
       return decoded?.ok && (decoded.value.kind !== 'personal_link' || new URL(decoded.value.shareUrl).origin === origin)
         ? decoded.value : { v: 1, kind: 'unavailable' };

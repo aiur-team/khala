@@ -953,7 +953,7 @@ describe('behaviour', { concurrency: 1 }, () => {
       await withFixture(at1440(state), async page => {
         for (const selector of OMIT) if (await page.locator(selector).count()) present.push(`${state}: ${selector}`);
         if (state === 'pop-invite') {
-          const disabled = await page.locator('.kh-pop .kh-seg button').evaluateAll(list => list.map(control =>
+          const disabled = await page.locator('.kh-pop .kh-seg[aria-label="Type"] button, .kh-pop .kh-seg[aria-label="History"] button').evaluateAll(list => list.map(control =>
             (control.hasAttribute('disabled') || control.getAttribute('aria-disabled') === 'true') && control.getAttribute('title') === 'Coming soon'));
           assert.ok(disabled.length >= 4 && disabled.every(Boolean), 'invite Type / History are disabled “Coming soon”');
         }
