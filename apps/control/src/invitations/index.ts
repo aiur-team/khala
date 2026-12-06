@@ -18,7 +18,7 @@ import type {
 import { admitInvite } from './admit';
 import { inspectInvite } from './inspect';
 import { type Digests, createDigests, validateOrigin } from './internal';
-import type { AdmissionHistory, AdmissionPolicy } from './policy';
+import { type AdmissionHistory, type AdmissionPolicy, DEFAULT_INVITE_LIFETIME_MS, inviteLifetimeError } from './policy';
 import { personalLink } from './personal';
 import { revokeInvite, shareInvite } from './share';
 
@@ -27,7 +27,10 @@ export type ShareInput = Readonly<{
   roomId: RoomId;
   /** Omitted means the product default: anyone with the link, no earlier history. */
   policy?: AdmissionPolicy;
+  /** Omitted means the service default. Validate with `inviteLifetimeError` first. */
+  lifetimeMs?: number;
 }>;
+
 
 export interface InvitationAuthority {
   canShare(
@@ -84,8 +87,11 @@ export type AdmissionServiceOptions = Readonly<{
   allowedOrigins: readonly string[];
   /** Deployment secret for purpose-separated HMACs. At least 32 bytes. */
   secret: string | Uint8Array;
-  /** Business expiry retained in the record so inspection can distinguish it from revocation. */
-  inviteLifetimeMs: number | null;
+  /**
+   * Default lifetime of a new link (default 24 hours, at most 7 days). Business expiry is
+   * retained in the record so inspection can distinguish it from revocation. Every link expires.
+   */
+  inviteLifetimeMs?: number;
   /** Fixed stage codes only; no room, owner, operation or invitation data. */
   diagnostic?: (stage: ShareDiagnosticStage) => void;
 }>;
@@ -96,12 +102,12 @@ export type ShareDiagnosticStage =
   | 'invite_read_unavailable' | 'invite_record_invalid'
   | 'invite_write_unavailable' | 'invite_write_unknown' | 'invite_write_mismatch';
 
-export type AdmissionRuntime = AdmissionServiceOptions & Readonly<{ origin: string; digests: Digests }>;
+export type AdmissionRuntime = AdmissionServiceOptions & Readonly<{ origin: string; digests: Digests; inviteLifetimeMs: number }>;
 
 export interface AdmissionService extends AdmissionPort {
   share(input: ShareInput, options?: CallOptions): Promise<OperationResult<ShareGrant, AdmissionRejection>>;
   /** Stable for one authenticated human and room; membership is rechecked on every call. */
-  personalLink(roomId: RoomId, options?: CallOptions): Promise<OperationResult<ShareGrant, AdmissionRejection>>;
+  personalLink(roomId: RoomId, options?: CallOptions, lifetimeMs?: number): Promise<OperationResult<ShareGrant, AdmissionRejection>>;
   revoke(
     input: Readonly<{ operationId: string; inviteRef: string }>,
     options?: CallOptions,
@@ -109,17 +115,17 @@ export interface AdmissionService extends AdmissionPort {
 }
 
 export function createAdmissionService(options: AdmissionServiceOptions): AdmissionService {
-  if (options.inviteLifetimeMs !== null && (!Number.isSafeInteger(options.inviteLifetimeMs) || options.inviteLifetimeMs <= 0)) {
-    throw new Error('inviteLifetimeMs must be a positive safe integer or null');
-  }
+  const inviteLifetimeMs = options.inviteLifetimeMs === undefined ? DEFAULT_INVITE_LIFETIME_MS : options.inviteLifetimeMs;
+  if (inviteLifetimeError(inviteLifetimeMs)) throw new Error('inviteLifetimeMs must be a positive safe integer of at most 7 days; links always expire');
   const runtime: AdmissionRuntime = {
     ...options,
+    inviteLifetimeMs,
     origin: validateOrigin(options.origin, options.allowedOrigins),
     digests: createDigests(options.secret),
   };
   return {
     share: (input, callOptions) => shareInvite(runtime, input, callOptions),
-    personalLink: (roomId, callOptions) => personalLink(runtime, roomId, callOptions),
+    personalLink: (roomId, callOptions, lifetimeMs) => personalLink(runtime, roomId, callOptions, lifetimeMs),
     inspect: (inviteRef: string, callOptions?: CallOptions): Promise<InviteState> => inspectInvite(runtime, inviteRef, callOptions),
     admit: (
       input: Readonly<{ operationId: string; inviteRef: string; deviceId: DeviceId }>,
@@ -131,6 +137,10 @@ export function createAdmissionService(options: AdmissionServiceOptions): Admiss
 
 export {
   DEFAULT_ADMISSION_POLICY,
+  DEFAULT_INVITE_LIFETIME_MS,
+  INVITE_LIFETIME_ERROR,
+  MAX_INVITE_LIFETIME_MS,
+  inviteLifetimeError,
   type AdmissionHistory,
   type AdmissionPolicy,
 } from './policy';

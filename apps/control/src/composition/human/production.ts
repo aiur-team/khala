@@ -14,7 +14,6 @@ import { createMatrixBrowserSenderVerifier } from './browser-sender';
 
 const SESSION_TTL_MS = 8 * 60 * 60 * 1_000;
 const LOGIN_TTL_MS = 10 * 60 * 1_000;
-const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
 
 function productionDiagnostic(event: 'runtime' | AuthDiagnostic['event'] | 'share', stage: string, httpStatus?: number): void {
   // The stage is selected from finite internal codes. Never include a request,
@@ -64,7 +63,6 @@ export function createProductionHumanServiceLoader(dependencies: ProductionHuman
           origin: active.env.publicAppOrigin,
           allowedOrigins: [active.env.publicAppOrigin],
           secret: active.env.invitationHmacSecret,
-          inviteLifetimeMs: INVITE_TTL_MS,
           diagnostic: (stage: ShareDiagnosticStage) => productionDiagnostic('share', stage),
         }),
         messaging: active.matrix.sessions,

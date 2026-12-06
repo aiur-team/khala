@@ -9,7 +9,7 @@ import type {
 import { ok, outcomeUnknown, rejected, sameJsonValue, unavailable } from '@khala/contracts/messaging/index';
 import type { AdmissionRuntime, ShareInput } from './index';
 import { currentPrincipal, safeRead, writeAndResolve } from './internal';
-import { type InviteRecord, readInviteRecord, storePolicy } from './policy';
+import { type InviteRecord, inviteLifetimeError, readInviteRecord, storePolicy } from './policy';
 
 export async function shareInvite(
   runtime: AdmissionRuntime,
@@ -24,6 +24,7 @@ export async function shareInvite(
   if (identity === 'auth_required') { diagnostic('identity_required'); return rejected('auth_required'); }
   if (identity === 'unavailable') { diagnostic('identity_unavailable'); return unavailable(); }
   if (expectedOwnerId !== undefined && identity.principal.ownerId !== expectedOwnerId) return rejected('identity_mismatch');
+  if (input.lifetimeMs !== undefined && inviteLifetimeError(input.lifetimeMs)) return rejected('forbidden');
   const policy = storePolicy(input.policy, runtime.digests);
   if (!policy) { diagnostic('policy_invalid'); return rejected('forbidden'); }
   let authority: 'allowed' | 'forbidden' | 'unavailable';
@@ -51,7 +52,7 @@ export async function shareInvite(
   if (removals === 'unavailable') return unavailable();
   const removal = removals?.owners[identity.principal.ownerId];
   if (removal && !removal.complete) return rejected('forbidden');
-  const expiresAt = runtime.inviteLifetimeMs === null ? null : new Date(runtime.clock() + runtime.inviteLifetimeMs).toISOString();
+  const expiresAt = new Date(runtime.clock() + (input.lifetimeMs ?? runtime.inviteLifetimeMs)).toISOString();
   const value: InviteRecord = {
     v: 1,
     roomId: input.roomId,

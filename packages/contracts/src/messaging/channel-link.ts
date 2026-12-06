@@ -5,7 +5,8 @@ import { decodeChannelAccessRequest, MAX_CHANNEL_URL_BYTES, type ChannelAccessRe
 import { decodeRoomId, type RoomId } from './ids';
 
 export type HumanChannelLinkResolveRequest = Readonly<{ v: 1; channelUrl: string }>;
-export type PersonalChannelLinkRequest = Readonly<{ v: 1; roomId: RoomId }>;
+/** `lifetimeMs` applies only when a new link is minted; an unexpired link keeps its own expiry. */
+export type PersonalChannelLinkRequest = Readonly<{ v: 1; roomId: RoomId; lifetimeMs?: number }>;
 export type AgentChannelLinkRequest = Extract<ChannelAccessRequest, { kind: 'channel_url' }>;
 
 /** A channel link is one exact-origin share URL, without a query or fragment. */
@@ -25,10 +26,13 @@ export function decodeHumanChannelLinkResolveRequest(input: unknown, origin: str
 
 export function decodePersonalChannelLinkRequest(input: unknown): Decoded<PersonalChannelLinkRequest> {
   return decodeWith(() => {
-    const r = object(input, '', ['v', 'roomId']);
+    const withLifetime = typeof input === 'object' && input !== null && Object.hasOwn(input, 'lifetimeMs');
+    const r = object(input, '', withLifetime ? ['v', 'roomId', 'lifetimeMs'] : ['v', 'roomId']);
     const room = decodeRoomId(r.field('roomId'));
     if (!room.ok) fail(r.at('roomId'), 'invalid_value');
-    return { v: version(r.field('v'), r.at('v')), roomId: room.value };
+    const lifetimeMs = r.field('lifetimeMs');
+    if (withLifetime && typeof lifetimeMs !== 'number') fail(r.at('lifetimeMs'), 'wrong_type');
+    return { v: version(r.field('v'), r.at('v')), roomId: room.value, ...(withLifetime ? { lifetimeMs: lifetimeMs as number } : {}) };
   });
 }
 

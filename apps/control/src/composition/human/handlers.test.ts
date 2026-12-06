@@ -271,6 +271,21 @@ describe('admission route handlers', () => {
     expect(unavailableHistory.status).toBe(200);
     expect(state.admission.share).toHaveBeenLastCalledWith({ operationId: 'operation_history', roomId: 'room_1', policy: { v: 1, kind: 'link', history: 'full' } });
 
+    const week = await route(registrations, SHARE_PATH).handle(request(SHARE_PATH, {
+      method: 'POST', body: JSON.stringify({ operationId: 'operation_week', roomId: 'room_1', lifetimeMs: 604_800_000 }),
+    }));
+    expect(week.status).toBe(200);
+    expect(state.admission.share).toHaveBeenLastCalledWith({ operationId: 'operation_week', roomId: 'room_1', lifetimeMs: 604_800_000 });
+    const calls = vi.mocked(state.admission.share).mock.calls.length;
+    for (const lifetimeMs of [691_200_000, 0, -1, '86400000']) {
+      const refused = await route(registrations, SHARE_PATH).handle(request(SHARE_PATH, {
+        method: 'POST', body: JSON.stringify({ operationId: 'operation_long', roomId: 'room_1', lifetimeMs }),
+      }));
+      expect(refused.status).toBe(400);
+      expect(await body(refused)).toEqual({ code: 'invalid_lifetime', message: expect.stringContaining('at most 7 days') });
+    }
+    expect(state.admission.share).toHaveBeenCalledTimes(calls);
+
     const admit = await route(registrations, ADMIT_PATH).handle(request(ADMIT_PATH, {
       method: 'POST', body: JSON.stringify({ operationId: 'operation_2', inviteRef: 'invite_1', deviceId: 'device_1' }),
     }));
