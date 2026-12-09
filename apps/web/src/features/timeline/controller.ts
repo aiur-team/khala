@@ -12,6 +12,8 @@ import { isCurrentGeneration, type OperationResult } from '@khala/contracts/mess
 import type { TimelinePhase } from './model';
 
 const DEFAULT_PAGE_SIZE = 50;
+/** Backfill a bounded busy-channel backlog after the first page renders; older history stays paginated. */
+export const INITIAL_BACKLOG_LIMIT = 500;
 
 /** Presentation-only projection; unavailable events have no authenticated participant or content. */
 export type TimelineRow = Readonly<{ kind: 'message'; item: TimelineItem }>
@@ -47,6 +49,10 @@ export interface TimelineController {
   subscribe(listener: () => void): () => void;
   /** Prepends one older page. A no-op once `dispose()` has run. */
   loadOlder(): Promise<OperationResult<TimelinePage, ChannelRejection> | null>;
+  /** Loads the first history page, then backfills up to the newest 500 rows. Runs once per controller. */
+  loadInitialBacklog(): Promise<void>;
+  /** True until the initial backlog has finished backfilling. */
+  isHydratingBacklog(): boolean;
   /** Reads the permitted history for stable agent-name attribution without expanding visible pages. */
   scanNameHistory?(): Promise<void>;
   /** Tells the controller whether the reader is scrolled to the newest item. */
@@ -69,6 +75,8 @@ export function createTimelineController(
   let recentRows: readonly TimelineRow[] | null = null;
   let nextCursor: string | null = null;
   let phase: TimelinePhase = 'loading';
+  let hydratingBacklog = true;
+  let initialBacklog: Promise<void> | null = null;
   let newMessageCount = 0;
   let readerAtLatest = true;
   const countedUnavailable = new Set<EventId>();
@@ -225,6 +233,32 @@ export function createTimelineController(
     return request;
   }
 
+  function loadInitialBacklog(): Promise<void> {
+    if (disposed) return Promise.resolve();
+    // Each page goes through loadOlder, so it waits for a name scan and its
+    // publication is marked as history rather than counted as new arrivals.
+    initialBacklog ??= (async () => {
+      try {
+        const backlogLimit = pageSize < DEFAULT_PAGE_SIZE ? pageSize : INITIAL_BACKLOG_LIMIT;
+        while (!disposed) {
+          const requestedCursor = nextCursor;
+          const result = await loadOlder();
+          // null means a cached page was revealed (or the controller was disposed).
+          if (result !== null && (result.kind !== 'ok' || result.value.nextCursor === requestedCursor)) break;
+          if ((hiddenOlder.length === 0 && nextCursor === null) || mergedItems().length >= backlogLimit) break;
+        }
+      } finally {
+        hydratingBacklog = false;
+        notify();
+      }
+    })();
+    return initialBacklog;
+  }
+
+  function isHydratingBacklog(): boolean {
+    return hydratingBacklog;
+  }
+
   async function performLoadOlder(): Promise<OperationResult<TimelinePage, ChannelRejection> | null> {
     if (hiddenOlder.length > 0) {
       const reveal = hiddenOlder.slice(-pageSize);
@@ -327,5 +361,5 @@ export function createTimelineController(
     disposeObserve();
   }
 
-  return { getSnapshot, subscribe, loadOlder, scanNameHistory, setReaderAtLatest, dispose };
+  return { getSnapshot, subscribe, loadOlder, loadInitialBacklog, isHydratingBacklog, scanNameHistory, setReaderAtLatest, dispose };
 }

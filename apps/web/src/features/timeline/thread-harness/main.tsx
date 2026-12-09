@@ -37,7 +37,7 @@ const data: TimelineData = {
   ],
 };
 const controller: TimelineController = {
-  getSnapshot: () => data, subscribe: () => () => {}, loadOlder: async () => null, setReaderAtLatest: () => {}, dispose: () => {},
+  getSnapshot: () => data, subscribe: () => () => {}, loadOlder: async () => null, loadInitialBacklog: async () => {}, isHydratingBacklog: () => false, setReaderAtLatest: () => {}, dispose: () => {},
 };
 const port: Pick<ChannelPort, 'send'> = { send: async () => ({ kind: 'unavailable', retryable: true }) };
 const failed = { load: () => [{ clientTxnId: 'txn_failed', content: { v: 1 as const, kind: 'text' as const, body: 'Merged?' }, phase: 'failed' as const }], save: () => {} };

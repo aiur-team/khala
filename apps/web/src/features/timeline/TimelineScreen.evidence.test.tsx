@@ -30,7 +30,7 @@ function item(eventId: string, body = `body of ${eventId}`): TimelineItem {
 
 function timeline(eventIds: readonly string[]): TimelineController {
   const data: TimelineData = { phase: 'ready', items: eventIds.map(eventId => item(eventId)), nextCursor: null, newMessageCount: 0, membership: null };
-  return { getSnapshot: () => data, subscribe: () => () => {}, loadOlder: async () => null, setReaderAtLatest: () => {}, dispose: () => {} };
+  return { getSnapshot: () => data, subscribe: () => () => {}, loadOlder: async () => null, loadInitialBacklog: async () => {}, isHydratingBacklog: () => false, setReaderAtLatest: () => {}, dispose: () => {} };
 }
 
 function evidence(status: ReceiptEvidenceStatus, facts: readonly WireFact[] = []): ReceiptEvidenceController {

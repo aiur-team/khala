@@ -11,14 +11,27 @@ const navigation: NavigationItem[] = [{ id: 'timeline', label: 'Conversation', h
 const params = new URLSearchParams(location.search);
 const harness = createFakeChannelPort(params.has('empty'));
 // Sparse raw pages exercise viewport filling; cached mode uses real name scanning.
-const baseController = createTimelineController(harness.port, harness.roomId, { generation: 1, pageSize: params.has('sparse') ? 1 : 20 });
+const baseController = createTimelineController(harness.port, harness.roomId, { generation: 1, pageSize: params.has('sparse') ? 1 : params.has('busy') ? 50 : 20 });
 const controller = params.has('cached') ? baseController : { ...baseController, scanNameHistory: async () => {} };
+const hydrationStartedAt = performance.now();
+let firstPageAt: number | null = null;
+let hydrationSettledAt: number | null = null;
+let hydrationNotifications = 0;
+baseController.subscribe(() => {
+  hydrationNotifications += 1;
+  if (firstPageAt === null && baseController.getSnapshot().phase === 'ready' && baseController.getSnapshot().items.length > 1) firstPageAt = performance.now();
+  if (!baseController.isHydratingBacklog() && hydrationSettledAt === null) hydrationSettledAt = performance.now();
+});
 
 declare global {
   interface Window {
     __timelineHarness: {
       readEvents: string[];
       historyCalls: () => number;
+      hydratingBacklog: () => boolean;
+      rows: () => number;
+      items: () => number;
+      hydrationMetrics: () => Readonly<{ firstPageMs: number | null; elapsedMs: number | null; notifications: number }>;
       delayHistory: () => void;
       releaseHistory: () => void;
       showUnavailable: () => void;
@@ -36,6 +49,10 @@ const readEvents: string[] = [];
 window.__timelineHarness = {
   readEvents,
   historyCalls: harness.historyCalls,
+  hydratingBacklog: baseController.isHydratingBacklog,
+  rows: () => baseController.getSnapshot().rows?.length ?? 0,
+  items: () => baseController.getSnapshot().items.length,
+  hydrationMetrics: () => ({ firstPageMs: firstPageAt === null ? null : firstPageAt - hydrationStartedAt, elapsedMs: hydrationSettledAt === null ? null : hydrationSettledAt - hydrationStartedAt, notifications: hydrationNotifications }),
   delayHistory: harness.delayHistory,
   releaseHistory: harness.releaseHistory,
   showUnavailable: harness.showUnavailable,

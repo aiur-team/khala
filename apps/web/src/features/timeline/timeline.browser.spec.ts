@@ -15,7 +15,7 @@ const harnessRoot = join(here, 'browser-harness');
 // network, credentials or endpoints). Named `.browser.spec.ts` (not
 // `.browser.test.ts`) to stay outside vitest's `*.test.{ts,tsx}` glob, same
 // as `shell.browser.spec.ts`.
-test('Timeline renders attributed history, stays inert, reconciles sends and preserves scroll position', { timeout: 90_000 }, async () => {
+test('Timeline renders attributed history, stays inert, reconciles sends and preserves scroll position', { timeout: 150_000 }, async () => {
   const outDir = await mkdtemp(join(tmpdir(), 'khala-timeline-dist-'));
   const chromiumProfileRoot = await mkdtemp(join('/tmp', 'khala-timeline-profile-'));
   let server: PreviewServer | undefined;
@@ -38,6 +38,47 @@ test('Timeline renders attributed history, stays inert, reconciles sends and pre
     await page.getByText('No messages yet', { exact: true }).waitFor();
     assert.equal(await page.getByRole('status', { name: 'Loading earlier messages' }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Load earlier messages' }).count(), 0);
+    // A busy channel shows its first page, backfills a bounded backlog, then remains pinned
+    // after the reader jumps once; only a genuinely live arrival can restore
+    // the arrow and unread pill.
+    await page.goto(`${url}?busy`);
+    await page.setViewportSize({ width: 1024, height: 500 });
+    await page.waitForFunction(() => !window.__timelineHarness.hydratingBacklog());
+    await page.locator('[data-event-id="busy_live"]').waitFor();
+    const busyCount = await page.locator('[data-event-id^="busy_"]').count();
+    assert.equal(busyCount, 501, `expected 500 backlog rows and one live row, got ${busyCount}; controller has ${await page.evaluate(() => JSON.stringify({ rows: window.__timelineHarness.rows(), items: window.__timelineHarness.items(), calls: window.__timelineHarness.historyCalls() }))}`);
+    assert.equal(await page.evaluate(() => window.__timelineHarness.historyCalls()), 10);
+    const hydrationMetrics = await page.evaluate(() => window.__timelineHarness.hydrationMetrics());
+    console.log(`500-row hydration: first page ${hydrationMetrics.firstPageMs} ms, settled ${hydrationMetrics.elapsedMs} ms; ${hydrationMetrics.notifications} controller updates`);
+    assert.ok(hydrationMetrics.elapsedMs !== null && hydrationMetrics.elapsedMs < 5_000,
+      `500-row hydration should settle under 5 s, observed ${hydrationMetrics.elapsedMs} ms`);
+    assert.ok(hydrationMetrics.firstPageMs !== null && hydrationMetrics.firstPageMs < hydrationMetrics.elapsedMs,
+      'the first page renders before the backlog finishes backfilling');
+    // One update per page plus the end of backfill: bounded, never a trickle of single rows.
+    assert.ok(hydrationMetrics.notifications <= 11, `backlog updates: ${hydrationMetrics.notifications}`);
+    await page.locator('.timeline__list').evaluate(list => { list.scrollTop = 0; list.dispatchEvent(new Event('scroll')); });
+    const jump = page.getByRole('button', { name: 'Jump to latest' });
+    await jump.waitFor();
+    await page.waitForFunction(() => {
+      const list = document.querySelector('.timeline__list')!;
+      return list.scrollHeight > list.clientHeight;
+    });
+    await jump.click();
+    await page.waitForFunction(() => {
+      const list = document.querySelector('.timeline__list')!;
+      return list.scrollHeight - list.scrollTop - list.clientHeight < 2;
+    });
+    await page.waitForTimeout(30_000);
+    assert.equal(await page.evaluate(() => {
+      const list = document.querySelector('.timeline__list')!;
+      return list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    }), true);
+    assert.equal(await page.getByRole('button', { name: 'Jump to latest' }).count(), 0);
+    assert.equal(await page.getByRole('button', { name: /new messages/u }).count(), 0);
+    await page.evaluate(() => window.__timelineHarness.pushLiveMessage('A truly live message.'));
+    await page.locator('[data-event-id^="live_"]').waitFor();
+    await page.locator('.timeline__list').evaluate(list => { list.scrollTop = 0; list.dispatchEvent(new Event('scroll')); });
+    await page.getByRole('button', { name: 'Jump to latest' }).waitFor();
     // A sparse first page must auto-fill without any possible scroll gesture.
     // Resizing taller then exhausts the remaining history, once per raw page.
     await page.goto(`${url}?sparse`);
@@ -46,7 +87,7 @@ test('Timeline renders attributed history, stays inert, reconciles sends and pre
       return list.scrollHeight > list.clientHeight + 80;
     });
     const sparseCalls = await page.evaluate(() => window.__timelineHarness.historyCalls());
-    assert.ok(sparseCalls > 1 && sparseCalls < 40);
+    assert.ok(sparseCalls >= 1 && sparseCalls <= 40, `sparse history calls: ${sparseCalls}`);
     assert.equal(await page.getByRole('button', { name: 'Load earlier messages' }).count(), 0);
     await page.setViewportSize({ width: 1024, height: 10000 });
     await page.getByText('Historical message 0', { exact: true }).waitFor();

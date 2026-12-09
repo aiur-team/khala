@@ -38,6 +38,8 @@ function fakeController(data: Omit<TimelineData, 'membership'> & Partial<Pick<Ti
     getSnapshot: () => full,
     subscribe: () => () => {},
     loadOlder: async () => null,
+    loadInitialBacklog: async () => {},
+    isHydratingBacklog: () => false,
     setReaderAtLatest: () => {},
     dispose: () => {},
   };
