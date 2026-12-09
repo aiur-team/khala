@@ -2,10 +2,10 @@ import { isHarnessId } from '@khala/contracts/m1/harness';
 import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
-import os from 'node:os';
 import path from 'node:path';
 import { type AgentCredentials, type Harness } from '@khala/contracts/m1/agent-join';
 import { readProcess, type ProcessReader } from './harness/proc';
+import { stateRoot } from './wake/shared/binding';
 
 export type AgentState = 'idle' | 'joining' | 'connected' | 'send_failed' | 'disconnected';
 /** `displayName` is the agent's own current name in the channel; hooks show it as `you=`. */
@@ -38,12 +38,8 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
   }
 }
 
-export function stateRoot(env: NodeJS.ProcessEnv = process.env): string {
-  const base = env.XDG_STATE_HOME && path.isAbsolute(env.XDG_STATE_HOME)
-    // Windows: the profile directory, never a HOME that Git Bash may export for some processes only.
-    ? env.XDG_STATE_HOME : path.join(WINDOWS ? os.homedir() : env.HOME ?? os.homedir(), '.local', 'state');
-  return path.join(base, 'khala');
-}
+// The companion extension bundles wake-shared, so the state root lives there.
+export { stateRoot };
 export function filesForDir(dir: string): SessionFiles {
   return { dir, mode: path.join(dir, 'mode.json'), join: path.join(dir, 'join.json'), session: path.join(dir, 'session.json'), inbox: path.join(dir, 'inbox.jsonl'), cursor: path.join(dir, 'cursor.json'), status: path.join(dir, 'status.json') };
 }
