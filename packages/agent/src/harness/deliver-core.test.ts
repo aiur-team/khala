@@ -10,6 +10,10 @@ import { openSessionDir, writeJsonAtomic, type SessionFiles } from '../state';
 import { appendEntries, readCursor } from '../inbox';
 import { readActivity, writeActivity, usageLimited } from '../activity';
 import { STOP_NUDGE } from './adapter';
+import { createHash } from 'node:crypto';
+import { stateRoot } from '../state';
+import { cursorSessionId } from '../cursor';
+import { readWorkspaceBinding } from '../wake/shared/binding';
 
 let root: string, files: SessionFiles, io: HookIO;
 let stdout: string, stderr: string;
@@ -152,6 +156,24 @@ it.each(['codex', 'claude', 'cursor'] as const)('leaves both wake files unchange
   expect(after).toEqual(before);
   await expect(fs.stat(path.join(active.dir, 'wake.lock'))).rejects.toMatchObject({ code: 'ENOENT' });
   expect((await readActivity(active)).state).toBe('busy');
+});
+
+it('binds a Cursor workspace to its joined session directory on a prompt', async () => {
+  const active = await openSessionDir('cursor', cursorSessionId('/work/Bound'), io.env);
+  expect(await deliverCore(JSON.stringify({ hook_event_name: 'beforeSubmitPrompt', conversation_id: 'c',
+    workspace_roots: ['/work/Bound'], prompt: 'hi' }), adapterFor('cursor')!, io)).toBe(0);
+  const file = path.join(root, 'khala', 'cursor', '.by-workspace', createHash('sha256').update('/work/Bound').digest('hex') + '.json');
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ sessionDir: active.dir, at: instant.toISOString() });
+  if (process.platform !== 'win32') expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  // The companion reads the same file for the URI form VS Code reports.
+  expect(await readWorkspaceBinding(stateRoot(io.env), 'cursor', 'file:///work/Bound/')).toEqual({ sessionDir: active.dir, at: instant.toISOString() });
+  expect(stderr).toBe('');
+});
+it('binds no workspace for an unjoined window or an adapter without a workspace source', async () => {
+  await deliverCore(JSON.stringify({ hook_event_name: 'beforeSubmitPrompt', conversation_id: 'c', workspace_roots: ['/work/unjoined'] }), adapterFor('cursor')!, io);
+  const codec: DeliverCodec = { ...adapterFor('codex')!.codec!, parse: () => ({ sessionId: 'session', event: 'prompt', continuation: false, workspace: '/work/codex' }) };
+  await deliverCore('prompt', { ...adapterFor('codex')!, codec }, io);
+  for (const harness of ['cursor', 'codex']) await expect(fs.stat(path.join(root, 'khala', harness, '.by-workspace'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
 it.each(['claude', 'codex', 'cursor'])('does not walk processes or create hook mappings for registered %s hooks', async harness => {

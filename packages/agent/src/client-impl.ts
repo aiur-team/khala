@@ -680,9 +680,20 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
             if (signal.aborted) releaseAbort();
           });
           const request = restore?.localCredentials ? Promise.resolve({ ...attempt.created, origin: new URL(link).origin, autoConfirmed: true as const })
-            : api.requestJoin({ link, harness: options.harness, label, ...(restore ? { roomId: restore.roomId } : {}), ...(rejoinSecret === undefined ? {} : { sessionId: options.sessionId, rejoinSecret }) }, { ...(options.env ? { env: options.env } : {}), ...(restore ? { fetch: (input, init) => (options.fetch ?? fetch)(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }) } : fetchDeps) });
+            : api.requestJoin({ link, harness: options.harness, label, ...(restore && !restore.localCredentials ? { roomId: restore.roomId } : {}), ...(rejoinSecret === undefined ? {} : { sessionId: options.sessionId, rejoinSecret }) }, { ...(options.env ? { env: options.env } : {}), ...(restore ? { fetch: (input, init) => (options.fetch ?? fetch)(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }) } : fetchDeps) });
           const created = await Promise.race([request, aborted]).finally(() => { if (releaseAbort) signal.removeEventListener('abort', releaseAbort); });
           if (closed) throw new KhalaClientError('not_connected');
+          if (restore && created.rejoinSecret && validAgentRejoinSecret(created.rejoinSecret)) {
+            rejoinSecret = created.rejoinSecret;
+            savedSecret = created.rejoinSecret;
+            await writeStateFile(dir, 'rejoin.json', { secret: created.rejoinSecret });
+            for (const ref of refs()) {
+              const authorization = await readStateFile<ResumeAuthorization>(ref.files.dir, 'resume.json');
+              if (authorization && authorization.roomId === ref.roomId) {
+                await writeStateFile(ref.files.dir, 'resume.json', { ...authorization, secretHash: secretHash() });
+              }
+            }
+          }
           if (restore && created.autoConfirmed !== true) {
             // Old control has no cancellation endpoint. Abandon this unconfirmed
             // request without polling; it expires server-side. Keep authorization

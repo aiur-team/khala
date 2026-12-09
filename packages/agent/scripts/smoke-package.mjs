@@ -103,6 +103,17 @@ try {
   const script = path.join(prefix, ...(windows ? [] : ['lib']), 'node_modules', 'khala-cli', 'dist', 'khala.mjs');
   await fs.access(path.join(path.dirname(script), 'iterm2_send.py'));
   console.log('ok packaged iTerm2 helper');
+  const vsix = path.join(path.dirname(script), 'khala-companion.vsix');
+  assert.equal((await fs.readFile(vsix)).subarray(0, 2).toString(), 'PK', 'the companion .vsix is missing from the package');
+  console.log('ok packaged companion .vsix');
+  if (!windows) {
+    // A stand-in `code` CLI proves the installed bundle hands its own .vsix to the editor.
+    const log = path.join(root, 'code-args.txt');
+    await fs.writeFile(path.join(binDir, 'code'), `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\n`, { mode: 0o755 });
+    check('khala install companion', bin, ['install', 'companion', '--editor', 'code']);
+    assert.deepEqual((await fs.readFile(log, 'utf8')).trim().split('\n'), ['--install-extension', vsix, '--force']);
+    await fs.rm(path.join(binDir, 'code'));
+  }
   // Exercise the installed bundle's actual SQLite-backed Rust store in two fresh processes.
   // Looking up its shared chunk keeps this check tied to the code shipped in the tarball.
   const dist = path.dirname(script);

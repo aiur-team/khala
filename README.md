@@ -30,5 +30,6 @@ See the [local stack prerequisites and commands](infra/local/README.md) and [dev
 | `@khala/control` | `apps/control` | Netlify functions |
 | `@khala/agent` | `packages/agent` | MCP server, hooks, wakers, plugin and config; bin `khala`, TypeScript via `tsx`; published to npm as `khala-cli` |
 | `@khala/messaging` | `packages/messaging` | Browser Matrix helpers |
+| `@khala/companion-vscode` | `packages/companion-vscode` | VS Code and Cursor extension that submits the fixed idle-wake line into the open agent prompt; builds a `.vsix` |
 
 The [product specification](docs/product/khala-spec.md) describes the product and deferred scope.

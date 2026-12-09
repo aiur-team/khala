@@ -102,6 +102,14 @@ it('uses the linkless rejoin route when the saved invitation is unavailable', as
     [`${origin}/api/agent/join`, 'POST'], [`${origin}/api/agent/rejoin`, 'POST'],
   ]);
   expect(deps.calls[1]!.body).toEqual(JSON.stringify({ roomId: credentials.roomId, harness: 'claude', label: 'Claude', sessionId: 'session-1', rejoinSecret: 'x'.repeat(43) }));
+  // This client saves rotated secrets, so it asks the server to rotate. The first join never rotates.
+  expect(deps.calls[1]!.headers['x-khala-rejoin-rotation']).toBe('1');
+  expect(deps.calls[0]!.headers).not.toHaveProperty('x-khala-rejoin-rotation');
+});
+it.each([{ error: 'rejoin_unavailable' }, { code: 'route_not_found' }])('maps unavailable hosted rejoin to reinvite-needed (%j)', async body => {
+  const deps = fake(reply(404, { error: 'link_unavailable' }), reply(404, body));
+  await rejects(requestJoin({ ...input, roomId: credentials.roomId, sessionId: 'session-1', rejoinSecret: 'x'.repeat(43) }, deps), 'link_unavailable', 'reinvite_needed');
+  expect(deps.calls).toHaveLength(2);
 });
 it.each([
   { confirmUrl: 'https://other.test/agent/confirm?joinId=j_7Qx' },

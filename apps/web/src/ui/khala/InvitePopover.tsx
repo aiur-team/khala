@@ -1,7 +1,7 @@
 // The Invite popover (RECREATION-SPEC §12.3, M1 column): the live channel
 // link with a copy button, the channel's Approve joins switch, and the M2 invite options shown locked.
 
-import { useEffect, useId, useRef } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { CopyResult } from '../share-link';
 import { CopyIcon, LockIcon } from './icons';
 import { Segmented } from './Segmented';
@@ -24,7 +24,39 @@ export type CopyableLink = Readonly<{
   copying: boolean;
   copied: 'idle' | 'copied' | 'failed';
   copy(): Promise<CopyResult | null>;
+  /** UTC RFC 3339 expiry of `url`; null or absent when unknown or the link never expires. */
+  expiresAt?: string | null;
+  /** Mints a new link that lives `lifetimeMs`; the previous link keeps its own expiry. */
+  renew?(lifetimeMs: number): Promise<string | null>;
 }>;
+
+const HOUR = 60 * 60 * 1_000;
+/** New links default to 24 hours; the server refuses more than 7 days. */
+export const LINK_LIFETIMES = [
+  { value: '1h', label: '1 h', ms: HOUR },
+  { value: '24h', label: '24 h', ms: 24 * HOUR },
+  { value: '3d', label: '3 d', ms: 72 * HOUR },
+  { value: '7d', label: '7 d', ms: 168 * HOUR },
+] as const;
+type LinkLifetime = typeof LINK_LIFETIMES[number]['value'];
+
+/** The link's expiry, and the lifetime picker when the link can be renewed. */
+export function LinkExpiry({ link }: Readonly<{ link: CopyableLink }>) {
+  const [lifetime, setLifetime] = useState<LinkLifetime>('24h');
+  const renew = link.renew;
+  return <>
+    {renew ? <div className="kh-f"><span>Expires in</span>
+      <Segmented label="Link lifetime" value={lifetime} title="A new link; earlier links keep their own expiry"
+        options={LINK_LIFETIMES.map(({ value, label }) => ({ value, label }))}
+        onChange={value => {
+          if (value === lifetime || link.status === 'busy') return;
+          setLifetime(value);
+          void renew(LINK_LIFETIMES.find(option => option.value === value)!.ms);
+        }} />
+    </div> : null}
+    {link.url && link.expiresAt ? <span className="kh-hint">Link expires {new Date(link.expiresAt).toLocaleString()}</span> : null}
+  </>;
+}
 
 /** Copies the link and toasts `Copied`; a failure leaves the fallback field to the caller. */
 export async function copyWithToast(link: Pick<CopyableLink, 'copy'>, toast: (text: string) => void): Promise<void> {
@@ -70,6 +102,7 @@ export function InvitePopover({ link, approval }: Readonly<{ link: CopyableLink;
       <Segmented label="History" locked title={COMING_SOON} value="join"
         options={[{ value: 'full', label: 'Full' }, { value: 'join', label: 'From join' }]} />
     </div>
+    <LinkExpiry link={link} />
     <span className="kh-hint kh-touch-hint">{TOUCH_HINT}</span>
     <div className="kh-link">
       <code>{link.url ?? (link.error ? 'Link unavailable' : 'Preparing link…')}</code>

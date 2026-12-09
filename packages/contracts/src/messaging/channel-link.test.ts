@@ -29,5 +29,8 @@ describe('channel-link result contract', () => {
   it('requires a versioned personal-link request with a room ID', () => {
     expect(decodePersonalChannelLinkRequest({ v: 1, roomId: '!room:example.test' }).ok).toBe(true);
     expect(decodePersonalChannelLinkRequest({ v: 1, roomId: '!room:example.test', ownerId: 'owner_a' }).ok).toBe(false);
+    expect(decodePersonalChannelLinkRequest({ v: 1, roomId: '!room:example.test', lifetimeMs: 3_600_000 }))
+      .toEqual({ ok: true, value: { v: 1, roomId: '!room:example.test', lifetimeMs: 3_600_000 } });
+    expect(decodePersonalChannelLinkRequest({ v: 1, roomId: '!room:example.test', lifetimeMs: '3600000' }).ok).toBe(false);
   });
 });

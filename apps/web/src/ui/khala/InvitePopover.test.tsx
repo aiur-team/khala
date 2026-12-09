@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { APPROVE_JOINS_HINT, copyWithToast, InvitePopover, TOUCH_HINT, type ApproveJoins, type CopyableLink } from './InvitePopover';
+import { APPROVE_JOINS_HINT, copyWithToast, InvitePopover, LINK_LIFETIMES, TOUCH_HINT, type ApproveJoins, type CopyableLink } from './InvitePopover';
 import { ToastProvider } from './Toast';
 
 const link = (overrides: Partial<CopyableLink> = {}): CopyableLink => ({
@@ -16,6 +16,16 @@ describe('InvitePopover', () => {
     const html = render(link());
     expect(html).toContain('<div class="kh-link"><code>https://khala.aiur.team/c/release</code>');
     expect(html).toContain('data-tip="Copy link" aria-label="Copy link"');
+  });
+
+  it('shows the expiry and a 1 h to 7 d lifetime picker defaulting to 24 h when the link can be renewed', () => {
+    expect(render(link())).not.toContain('Link lifetime');
+    const html = render(link({ expiresAt: '2026-12-06T12:00:00Z', renew: async () => null }));
+    expect(html).toContain('aria-label="Link lifetime"');
+    for (const value of ['1h', '24h', '3d', '7d']) expect(html).toContain(`data-v="${value}"`);
+    expect(html).toMatch(/aria-checked="true" class="on" data-v="24h"/);
+    expect(html).toContain(`Link expires ${new Date('2026-12-06T12:00:00Z').toLocaleString()}`);
+    expect(LINK_LIFETIMES.find(option => option.value === '7d')!.ms).toBe(604_800_000);
   });
 
   it('toasts Copied after a successful copy only', async () => {

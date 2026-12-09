@@ -5,14 +5,14 @@ import { AddAgentPopover } from '../../ui/khala/AddAgentPopover';
 import { CopyFallback, InvitePopover, type ApproveJoins, type CopyableLink } from '../../ui/khala/InvitePopover';
 import type { HumanChannelLinks } from '../../composition/human/channel-links';
 
-type ShareState = Readonly<{ operationId: string; url: string | null; status: 'idle' | 'busy' | 'ready' | 'error'; error: string | null }>;
-const fresh = (): ShareState => ({ operationId: crypto.randomUUID(), url: null, status: 'idle', error: null });
+type ShareState = Readonly<{ operationId: string; url: string | null; expiresAt: string | null; status: 'idle' | 'busy' | 'ready' | 'error'; error: string | null }>;
+const fresh = (): ShareState => ({ operationId: crypto.randomUUID(), url: null, expiresAt: null, status: 'idle', error: null });
 
 // Each popover open remounts the hook, so links are kept in memory per link source and channel until they expire.
 const linkCache = new WeakMap<object, Map<RoomId, Readonly<{ url: string; expiresAt: string | null }>>>();
-function cachedLink(source: object, roomId: RoomId): string | null {
+function cachedLink(source: object, roomId: RoomId): Readonly<{ url: string; expiresAt: string | null }> | null {
   const hit = linkCache.get(source)?.get(roomId);
-  return hit && (hit.expiresAt === null || Date.parse(hit.expiresAt) > Date.now()) ? hit.url : null;
+  return hit && (hit.expiresAt === null || Date.parse(hit.expiresAt) > Date.now()) ? hit : null;
 }
 function cacheLink(source: object, roomId: RoomId, url: string, expiresAt: string | null) {
   const rooms = linkCache.get(source) ?? new Map();
@@ -37,8 +37,8 @@ export function useChannelLink(admission: ChannelLinkSource['admission'], channe
   { onCopy = copyShareLink, eager = false }: Readonly<{ onCopy?: ((url: string) => Promise<CopyResult>) | undefined; eager?: boolean }> = {}): ChannelLink {
   const source = channelLinks ?? admission;
   const [link, setLink] = useState<ShareState>(() => {
-    const url = cachedLink(source, roomId);
-    return url ? { ...fresh(), url, status: 'ready' } : fresh();
+    const hit = cachedLink(source, roomId);
+    return hit ? { ...fresh(), ...hit, status: 'ready' } : fresh();
   });
   const [copied, setCopied] = useState<'idle' | 'copied' | 'failed'>('idle');
   const [copying, setCopying] = useState(false);
@@ -46,28 +46,29 @@ export function useChannelLink(admission: ChannelLinkSource['admission'], channe
   useEffect(() => () => { if (copiedTimer.current) clearTimeout(copiedTimer.current); }, []);
   useEffect(() => { if (channelLinks || eager) void share(); }, []);
 
-  async function share(): Promise<string | null> {
-    const current = link;
+  /** `lifetimeMs` mints a new link with that lifetime; without it an unexpired link is reused. */
+  async function share(lifetimeMs?: number): Promise<string | null> {
+    const current = lifetimeMs === undefined ? link : { ...fresh(), url: null };
     const set = setLink;
-    if (current.status === 'busy') return null;
+    if (link.status === 'busy') return null;
     if (current.url) return current.url;
     set({ ...current, status: 'busy', error: null });
     try {
       if (channelLinks) {
-        const result = await channelLinks.personal(roomId);
+        const result = await channelLinks.personal(roomId, undefined, lifetimeMs);
         if (result.kind === 'personal_link') {
           cacheLink(source, roomId, result.shareUrl, result.expiresAt);
-          set({ ...current, status: 'ready', url: result.shareUrl, error: null });
+          set({ ...current, status: 'ready', url: result.shareUrl, expiresAt: result.expiresAt, error: null });
           return result.shareUrl;
         }
         set({ ...current, status: 'error', url: null, error: result.kind });
         return null;
       }
       const result = await admission.share({ operationId: current.operationId, roomId,
-        policy: { v: 1, kind: 'link', history: 'none' } });
+        policy: { v: 1, kind: 'link', history: 'none' }, ...(lifetimeMs === undefined ? {} : { lifetimeMs }) });
       if (result.kind === 'ok') {
         cacheLink(source, roomId, result.value.shareUrl, result.value.expiresAt);
-        set({ ...current, status: 'ready', url: result.value.shareUrl, error: null });
+        set({ ...current, status: 'ready', url: result.value.shareUrl, expiresAt: result.value.expiresAt, error: null });
         return result.value.shareUrl;
       }
       // An unknown outcome retries the same operation ID; rejected operations get a fresh one.
@@ -93,7 +94,8 @@ export function useChannelLink(admission: ChannelLinkSource['admission'], channe
     return result;
   }
 
-  return { url: link.url, status: link.status, error: link.error, copying, copied, copy };
+  return { url: link.url, expiresAt: link.expiresAt, status: link.status, error: link.error, copying, copied, copy,
+    renew: lifetimeMs => share(lifetimeMs) };
 }
 
 type Administration = Pick<ChannelAdministrationPort, 'approveJoins' | 'setApproveJoins'>;
