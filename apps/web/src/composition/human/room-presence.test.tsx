@@ -89,3 +89,34 @@ it('retries a failed poll and keeps refreshing the full roster', async () => {
   } finally { controller.dispose(); }
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it('abandons a participant read that never resolves and resumes polling after the deadline', async () => {
+  vi.useFakeTimers();
+  const publish = vi.fn();
+  const signals: AbortSignal[] = [];
+  const read = vi.fn(async (_roomId: RoomId, signal?: AbortSignal) => {
+    signals.push(signal!);
+    const call = read.mock.calls.length;
+    if (call === 1) return [bob, agent];
+    // The member read ignores its signal and never settles.
+    if (call === 2) return new Promise<readonly ParticipantView[]>(() => {});
+    return [bob, alice, agent];
+  });
+  const controller = createChannelController(hostedPresence({ generation: 1, roomParticipants: read }, publish), { roomId, generation: 1 });
+  try {
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    // Ticks inside the deadline wait for the in-flight read.
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(signals[1]!.aborted).toBe(false);
+    // The first tick at or past 30 s aborts the hung read and starts a fresh one.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(signals[1]!.aborted).toBe(true);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(publish).toHaveBeenLastCalledWith([bob, alice, agent]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(read).toHaveBeenCalledTimes(4);
+  } finally { controller.dispose(); }
+  expect(vi.getTimerCount()).toBe(0);
+});
