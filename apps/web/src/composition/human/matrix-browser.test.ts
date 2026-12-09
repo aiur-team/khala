@@ -854,3 +854,99 @@ describe('device rotation (#1416)', () => {
     expect(events.map(event => event.kind)).toEqual(['undecryptable', 'message']);
   });
 });
+
+it('projects a history page once and asks control only for new senders (#1452)', async () => {
+  const decoded = decodeContentLimits({ maxBodyBytes: 32_768, maxDisplayNameBytes: 255, maxRoomTitleBytes: 255 });
+  if (!decoded.ok) throw new Error('limits');
+  const roomId = '!room:example.test' as RoomId;
+  const senders = ['@agent-0123abcd-abc123:example.test', '@agent-0123abcd-def456:example.test'];
+  const message = (index: number) => {
+    const event = new MatrixEvent({ event_id: `$e${index}`, type: 'm.room.message', sender: senders[index % 2]!, origin_server_ts: index,
+      content: { msgtype: 'm.text', body: `message ${index}`, device_id: 'KH_AGENT' } });
+    vi.spyOn(event, 'getClaimedEd25519Key').mockReturnValue('agent-key');
+    return event;
+  };
+  const live: MatrixEvent[] = [message(0), message(1)];
+  const room = { roomId, name: 'Channel', hasEncryptionStateEvent: () => true, getMyMembership: () => 'join', getMember: () => null,
+    getLastLiveEvent: () => live.at(-1), getLiveTimeline: () => ({ getEvents: () => live }) } as unknown as Room;
+  const crypto = { getUserDeviceInfo: vi.fn(async (users: string[]) => new Map(users.map(user =>
+    [user, new Map([['KH_AGENT', { deviceId: 'KH_AGENT', getFingerprint: () => 'agent-key' }]])]))) };
+  const bus = new EventEmitter();
+  const client = Object.assign(bus, { getRoom: () => room, getUserId: () => '@owner:example.test', getDeviceId: () => 'KH_WEB_1',
+    getAccessToken: () => 'token', decryptEventIfNeeded: vi.fn(), getCrypto: () => crypto,
+    getSyncState: () => SyncState.Syncing, getSyncStateData: () => null }) as unknown as MatrixClient;
+  const resolve = vi.fn(async (userIds: readonly string[]) => new Map(userIds.map((userId, index) => [userId, {
+    participantId: `agent_${userId.slice(-18, -13)}_${index}` as never, ownerId: 'owner_1' as never, kind: 'agent' as const,
+    displayName: 'Claude', deviceIds: [] } satisfies ParticipantView])));
+  const substrate = new MatrixSubstrate({ active: { client, generation: 1, principal: { verifiedEmail: 'o@example.test' } } } as never,
+    decoded.value, { resolve });
+  const project = vi.spyOn(substrate as unknown as { events: () => Promise<unknown> }, 'events');
+  const listener = vi.fn();
+  const dispose = substrate.subscribe(roomId, listener);
+  await vi.waitFor(() => expect(listener).toHaveBeenCalled());
+  expect(project).toHaveBeenCalledOnce();
+  expect(resolve).toHaveBeenCalledOnce();
+  // A backward page inserts 50 events from the same two senders, one Timeline event each.
+  for (let index = 2; index < 52; index += 1) {
+    live.unshift(message(index));
+    bus.emit(RoomEvent.Timeline, live[0], room, true);
+  }
+  await vi.waitFor(() => expect(listener.mock.calls.at(-1)![0].events).toHaveLength(52));
+  expect(resolve).toHaveBeenCalledOnce();
+  // The page's 50 insertions re-project the live timeline in one run plus one follow-up, not once per event.
+  expect(project).toHaveBeenCalledTimes(3);
+  dispose();
+});
+
+it('retries a participant lookup that failed instead of keeping the failure (#1452)', async () => {
+  const decoded = decodeContentLimits({ maxBodyBytes: 32_768, maxDisplayNameBytes: 255, maxRoomTitleBytes: 255 });
+  if (!decoded.ok) throw new Error('limits');
+  const sender = '@agent-0123abcd-abc123:example.test';
+  const event = new MatrixEvent({ event_id: '$e', type: 'm.room.message', sender, origin_server_ts: 1,
+    content: { msgtype: 'm.text', body: 'hello', device_id: 'KH_AGENT' } });
+  vi.spyOn(event, 'getClaimedEd25519Key').mockReturnValue('agent-key');
+  const crypto = { getUserDeviceInfo: vi.fn(async () => new Map([[sender, new Map([['KH_AGENT', { deviceId: 'KH_AGENT', getFingerprint: () => 'agent-key' }]])]])) };
+  const client = { getRoom: () => null, getUserId: () => '@owner:example.test', getDeviceId: () => 'KH_WEB_1',
+    getAccessToken: () => 'token', decryptEventIfNeeded: vi.fn(), getCrypto: () => crypto } as unknown as MatrixClient;
+  const participant: ParticipantView = { participantId: 'agent_1' as never, ownerId: 'owner_1' as never, kind: 'agent', displayName: 'Claude', deviceIds: [] };
+  const resolve = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(new Map([[sender, participant]]));
+  const substrate = new MatrixSubstrate({ active: { client, generation: 1, principal: { verifiedEmail: 'o@example.test' } } } as never,
+    decoded.value, { resolve });
+  const project = () => (substrate as unknown as { events: (events: readonly MatrixEvent[], roomId: RoomId) => Promise<readonly { kind: string }[]> })
+    .events([event], '!room:example.test' as RoomId);
+  await expect(project()).rejects.toThrow('Matrix participant attribution unavailable');
+  await expect(project()).resolves.toHaveLength(1);
+  await project();
+  expect(resolve).toHaveBeenCalledTimes(2);
+});
+
+it('skips an event from a sender control does not map and keeps rendering later events (#1452)', async () => {
+  const decoded = decodeContentLimits({ maxBodyBytes: 32_768, maxDisplayNameBytes: 255, maxRoomTitleBytes: 255 });
+  if (!decoded.ok) throw new Error('limits');
+  const known = '@agent-0123abcd-abc123:example.test';
+  const unmapped = '@bridge:elsewhere.test';
+  const message = (id: string, sender: string) => {
+    const event = new MatrixEvent({ event_id: id, type: 'm.room.message', sender, origin_server_ts: 1,
+      content: { msgtype: 'm.text', body: id, device_id: 'KH_AGENT' } });
+    vi.spyOn(event, 'getClaimedEd25519Key').mockReturnValue('agent-key');
+    return event;
+  };
+  const crypto = { getUserDeviceInfo: vi.fn(async (users: string[]) => new Map(users.map(user =>
+    [user, new Map([['KH_AGENT', { deviceId: 'KH_AGENT', getFingerprint: () => 'agent-key' }]])]))) };
+  const client = { getRoom: () => null, getUserId: () => '@owner:example.test', getDeviceId: () => 'KH_WEB_1',
+    getAccessToken: () => 'token', decryptEventIfNeeded: vi.fn(), getCrypto: () => crypto } as unknown as MatrixClient;
+  const participant: ParticipantView = { participantId: 'agent_1' as never, ownerId: 'owner_1' as never, kind: 'agent', displayName: 'Claude', deviceIds: [] };
+  // Control answers, but leaves the unmapped sender out.
+  const resolve = vi.fn(async (userIds: readonly string[]) => new Map(userIds.filter(id => id === known).map(id => [id, participant])));
+  const substrate = new MatrixSubstrate({ active: { client, generation: 1, principal: { verifiedEmail: 'o@example.test' } } } as never,
+    decoded.value, { resolve });
+  const project = (events: readonly MatrixEvent[]) => (substrate as unknown as {
+    events: (events: readonly MatrixEvent[], roomId: RoomId) => Promise<readonly { kind: string; eventId?: string }[]> })
+    .events(events, '!room:example.test' as RoomId);
+  const first = [message('$a', unmapped), message('$b', known)];
+  expect((await project(first)).map(event => event.eventId)).toEqual(['$b']);
+  const later = await project([...first, message('$c', known)]);
+  expect(later.map(event => event.eventId)).toEqual(['$b', '$c']);
+  // The absent answer is kept like a found one: no request per pass.
+  expect(resolve).toHaveBeenCalledOnce();
+});
