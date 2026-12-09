@@ -8,6 +8,11 @@ export type Harness = HarnessId;
 // POST /api/agent/join            (no auth; rate-limited per IP)
 export type AgentJoinRequest = { link: string; harness: Harness; label: string; sessionId?: string; rejoinSecret?: string };   // label 1..40 chars, validateAgentName rules
 export type AgentRejoinRequest = { roomId: string; harness: Harness; sessionId: string; rejoinSecret: string; label: string };
+// POST /api/agent/rejoin rotates the rejoin secret only when the request carries this header set to '1';
+// the 201 then returns the next secret in `rejoinSecret`. Clients released before rotation never save a
+// rotated secret, so without the header the secret stays as it is. A header, not a body field: control
+// planes released before rotation reject unknown body fields but ignore unknown headers.
+export const AGENT_REJOIN_ROTATION_HEADER = 'x-khala-rejoin-rotation';
 export type AgentJoinCreated = { joinId: string; pollSecret: string; confirmUrl: string; expiresAt: string; autoConfirmed?: true; rejoinSecret?: string }; // 201
 // errors: 400 invalid_link | invalid_label | invalid_harness ; 404 link_unavailable ; 429 rate_limited
 
