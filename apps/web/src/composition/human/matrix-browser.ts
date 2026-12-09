@@ -605,12 +605,44 @@ export async function sendRoomMessage(
   }
 }
 
+/**
+ * How long a projection reuses a participant lookup. Every timeline event
+ * re-projects the whole live timeline, so uncached lookups made each history
+ * page cost one control request per event; known senders now cost none.
+ */
+const PARTICIPANT_LOOKUP_TTL_MS = 60_000;
+const LOOKUP_FAILED = Symbol('lookup failed');
+
 export class MatrixSubstrate implements RoomSubstrate {
+  // ponytail: entries for ended sessions are never evicted; fine while a tab sees a handful of rooms and sessions.
+  private readonly lookups = new Map<string, Readonly<{ at: number; value: Promise<unknown> }>>();
+
   constructor(
     private readonly runtime: MatrixRuntime,
     private readonly limits: ContentLimits,
     private readonly participants: ParticipantResolver,
   ) {}
+
+  /**
+   * Resolves each key at most once per TTL; concurrent callers share the request. A key the answer
+   * leaves out is kept as `undefined`. A failed request (null or thrown) is not kept and fails every key it covered.
+   */
+  private cachedLookups<T>(keys: readonly string[], load: (missing: readonly string[]) => Promise<ReadonlyMap<string, T> | null>):
+    Promise<(T | undefined)[] | null> {
+    const now = Date.now();
+    const missing = keys.filter(key => { const hit = this.lookups.get(key); return !hit || now - hit.at >= PARTICIPANT_LOOKUP_TTL_MS; });
+    if (missing.length > 0) {
+      const request = load(missing);
+      for (const key of missing) {
+        const value = request.then(found => found === null ? LOOKUP_FAILED : found.get(key));
+        this.lookups.set(key, { at: now, value });
+        const forget = () => { if (this.lookups.get(key)?.value === value) this.lookups.delete(key); };
+        value.then(found => { if (found === LOOKUP_FAILED) forget(); }, forget);
+      }
+    }
+    return Promise.all(keys.map(key => this.lookups.get(key)!.value as Promise<T | undefined | typeof LOOKUP_FAILED>))
+      .then(values => values.includes(LOOKUP_FAILED) ? null : values as (T | undefined)[]);
+  }
 
   private active(): ActiveClient {
     if (this.runtime.active === null) throw new Error('Matrix client unavailable');
@@ -680,7 +712,12 @@ export class MatrixSubstrate implements RoomSubstrate {
       historyDiagnostic('history_participants');
       throw new Error('Matrix participant session unavailable');
     }
-    const mappings = await this.participants.resolve(senders, undefined, roomId, undefined, session).catch(error => {
+    const scope = `${active.generation}\n${roomId}\nsender\n`;
+    const mappings = await this.cachedLookups(senders.map(sender => scope + sender), async keys => {
+      const found = await this.participants.resolve(keys.map(key => key.slice(scope.length)), undefined, roomId, undefined, session);
+      return found && new Map([...found].map(([sender, view]) => [scope + sender, view]));
+      // A sender control leaves out is skipped below, as before; only a failed request fails the page.
+    }).then(views => views && new Map(senders.flatMap((sender, index) => views[index] ? [[sender, views[index]] as const] : []))).catch(error => {
       historyDiagnostic('history_participants');
       throw error;
     });
@@ -730,7 +767,14 @@ export class MatrixSubstrate implements RoomSubstrate {
       if (projected) projectedEvents.push(projected);
     }
     return attachNameTargets(projectedEvents,
-      targetId => this.participants.resolve([], undefined, roomId, [targetId], session),
+      targetId => {
+        const key = `${active.generation}\n${roomId}\ntarget\n${targetId}`;
+        // The whole answer is kept, so a lookup that omits the target still rejects that claim, not the page.
+        return this.cachedLookups([key], async () => {
+          const found = await this.participants.resolve([], undefined, roomId, [targetId], session);
+          return found && new Map([[key, found]]);
+        }).then(found => found?.[0] ?? null);
+      },
       () => this.runtime.active === active).catch(error => {
       historyDiagnostic('history_participants');
       throw error;
@@ -777,7 +821,7 @@ export class MatrixSubstrate implements RoomSubstrate {
     const abort = new AbortController();
     let publishEpoch = 0;
     let held = false;
-    const publish = () => {
+    const publish = (): Promise<void> | undefined => {
       if (disposed || this.runtime.active !== active) return;
       held = isCatchingUp(active.client);
       if (held) return;
@@ -792,7 +836,7 @@ export class MatrixSubstrate implements RoomSubstrate {
         return;
       }
       const source = [...room.getLiveTimeline().getEvents()];
-      void this.events(source, roomId).then(events => {
+      return this.events(source, roomId).then(events => {
         const ignoredEventIds = source.flatMap(event => {
           const id = event.getId();
           return id && event.getType() === CHANNEL_EVENT_TYPE && !event.isDecryptionFailure() && !decodeChannelEvent(event.getContent()).ok
@@ -803,16 +847,29 @@ export class MatrixSubstrate implements RoomSubstrate {
         }
       }).catch(() => undefined);
     };
+    // A history page arrives as one Timeline event per row, then one Decrypted
+    // event per row across later tasks. Each publish re-projects the whole live
+    // timeline, so run one at a time and fold everything that arrives meanwhile
+    // into a single follow-up.
+    let publishing: Promise<void> | null = null;
+    let republish = false;
+    const schedulePublish = () => {
+      if (publishing) { republish = true; return; }
+      publishing = Promise.resolve().then(publish).finally(() => {
+        publishing = null;
+        if (republish) { republish = false; schedulePublish(); }
+      });
+    };
     const receive = (_event: MatrixEvent, eventRoom: Room | undefined) => {
-      if (eventRoom?.roomId === roomId) publish();
+      if (eventRoom?.roomId === roomId) schedulePublish();
     };
     active.client.on(RoomEvent.Timeline, receive);
     const disposeDecryption = subscribeRoomDecryption(active.client, roomId,
-      () => !disposed && this.runtime.active === active, publish);
-    const membershipChanged = () => publish();
+      () => !disposed && this.runtime.active === active, schedulePublish);
+    const membershipChanged = () => schedulePublish();
     active.client.on(RoomEvent.MyMembership, membershipChanged);
     // The whole backlog renders in one update once catch-up ends.
-    const synced = () => { if (held) publish(); };
+    const synced = () => { if (held) schedulePublish(); };
     active.client.on(ClientEvent.Sync, synced);
     void waitForEncryptedRoom(active.client, roomId, abort.signal).then(publish).catch(() => undefined);
     return () => {

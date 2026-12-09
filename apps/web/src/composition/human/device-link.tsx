@@ -4,7 +4,6 @@
 // server-side key backup, which the server holds only encrypted. No recovery key, no escrow (P14 revised).
 
 import { useSyncExternalStore } from 'react';
-import { createRoot } from 'react-dom/client';
 import type { MatrixClient } from 'matrix-js-sdk';
 import {
   CryptoEvent,
@@ -71,6 +70,16 @@ export type DeviceLink = Readonly<{
 
 let activeDeviceLink: DeviceLink | null = null;
 let syncRequestedBeforeReady = false;
+const activeListeners = new Set<() => void>();
+function setActiveDeviceLink(link: DeviceLink | null): void {
+  activeDeviceLink = link;
+  for (const listener of activeListeners) listener();
+}
+const readActiveDeviceLink = () => activeDeviceLink;
+function subscribeActiveDeviceLink(listener: () => void): () => void {
+  activeListeners.add(listener);
+  return () => { activeListeners.delete(listener); };
+}
 
 /** Starts the existing self-verification flow from the channel menu. */
 export function requestDeviceSync(): void {
@@ -181,21 +190,25 @@ export function DeviceLinkPrompt({ link }: Readonly<{ link: DeviceLink }>) {
   return <section className="kh-devlink" role="dialog" aria-label="Device approval">{body}</section>;
 }
 
+/**
+ * The running device link's prompt. The owner shell renders it inside `.khala-app`, the root that
+ * scopes the theme tokens and button styles; mounted anywhere else the card has no background (#1442).
+ */
+export function ActiveDeviceLinkPrompt() {
+  const link = useSyncExternalStore(subscribeActiveDeviceLink, readActiveDeviceLink, readActiveDeviceLink);
+  return link ? <DeviceLinkPrompt link={link} /> : null;
+}
+
 /** Starts device approval for this signed-in device. */
 export async function startDeviceLink(client: LinkClient, crypto: LinkCrypto, crossSigning: CrossSigningResult): Promise<() => void> {
   const link = await createDeviceLink(client, crypto, crossSigning);
-  activeDeviceLink = link;
+  setActiveDeviceLink(link);
   if (syncRequestedBeforeReady) {
     syncRequestedBeforeReady = false;
     link.unlock();
   }
-  const host = document.createElement('div');
-  // Inside the content root, so the theme tokens and button styles apply.
-  (document.querySelector('.khala-content-root') ?? document.body).append(host);
-  const root = createRoot(host);
-  root.render(<DeviceLinkPrompt link={link} />);
   return () => {
-    if (activeDeviceLink === link) activeDeviceLink = null;
-    link.dispose(); root.unmount(); host.remove();
+    if (activeDeviceLink === link) setActiveDeviceLink(null);
+    link.dispose();
   };
 }

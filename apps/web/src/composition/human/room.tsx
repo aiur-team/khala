@@ -26,7 +26,9 @@ import { guardedListeningModeSetter } from './listening-modes';
 import { useProfile } from '../../features/profile/ProfileProvider';
 import { useLiveSync } from './sync-status';
 
-function hostedPresence(context: Parameters<HumanRoomRenderer>[0], onParticipants: (participants: readonly ParticipantView[]) => void): ChannelUiPort {
+const ROSTER_READ_DEADLINE_MS = 30_000;
+
+export function hostedPresence(context: Pick<Parameters<HumanRoomRenderer>[0], 'generation' | 'roomParticipants' | 'describeParticipant' | 'presence'>, onParticipants: (participants: readonly ParticipantView[]) => void): ChannelUiPort {
   let readEpoch = 0;
   const agents: ChannelUiPort['agents'] = async (roomId, signal) => {
     const epoch = ++readEpoch;
@@ -49,13 +51,19 @@ function hostedPresence(context: Parameters<HumanRoomRenderer>[0], onParticipant
     subscribeAgents(roomId, listener) {
       let epoch = 0;
       let request: AbortController | null = null;
+      let startedAt = 0;
       const timer = setInterval(() => {
+        // A full directory read can take longer than this interval. Aborting it
+        // on every tick would keep the human roster stale indefinitely, but the
+        // signal cannot cancel the member read, so a hung one is dropped after a deadline.
+        if (request && Date.now() - startedAt < ROSTER_READ_DEADLINE_MS) return;
         request?.abort();
-        request = new AbortController();
+        const controller = request = new AbortController();
+        startedAt = Date.now();
         const current = ++epoch;
-        void agents(roomId, request.signal).then(snapshot => {
-          if (current === epoch && !request?.signal.aborted) listener(snapshot);
-        }).catch(() => {});
+        void agents(roomId, controller.signal).then(snapshot => {
+          if (current === epoch && !controller.signal.aborted) listener(snapshot);
+        }).catch(() => {}).finally(() => { if (request === controller) request = null; });
       }, 5_000);
       return () => { ++epoch; request?.abort(); clearInterval(timer); };
     },
