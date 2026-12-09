@@ -611,6 +611,7 @@ export async function sendRoomMessage(
  * page cost one control request per event; known senders now cost none.
  */
 const PARTICIPANT_LOOKUP_TTL_MS = 60_000;
+const LOOKUP_FAILED = Symbol('lookup failed');
 
 export class MatrixSubstrate implements RoomSubstrate {
   // ponytail: entries for ended sessions are never evicted; fine while a tab sees a handful of rooms and sessions.
@@ -622,21 +623,25 @@ export class MatrixSubstrate implements RoomSubstrate {
     private readonly participants: ParticipantResolver,
   ) {}
 
-  /** Resolves each key at most once per TTL; concurrent callers share the request, and a failed lookup is not kept. */
+  /**
+   * Resolves each key at most once per TTL; concurrent callers share the request. A key the answer
+   * leaves out is kept as `undefined`. A failed request (null or thrown) is not kept and fails every key it covered.
+   */
   private cachedLookups<T>(keys: readonly string[], load: (missing: readonly string[]) => Promise<ReadonlyMap<string, T> | null>):
-    Promise<(T | null)[]> {
+    Promise<(T | undefined)[] | null> {
     const now = Date.now();
     const missing = keys.filter(key => { const hit = this.lookups.get(key); return !hit || now - hit.at >= PARTICIPANT_LOOKUP_TTL_MS; });
     if (missing.length > 0) {
       const request = load(missing);
       for (const key of missing) {
-        const value = request.then(found => found?.get(key) ?? null);
+        const value = request.then(found => found === null ? LOOKUP_FAILED : found.get(key));
         this.lookups.set(key, { at: now, value });
         const forget = () => { if (this.lookups.get(key)?.value === value) this.lookups.delete(key); };
-        value.then(found => { if (found === null) forget(); }, forget);
+        value.then(found => { if (found === LOOKUP_FAILED) forget(); }, forget);
       }
     }
-    return Promise.all(keys.map(key => this.lookups.get(key)!.value as Promise<T | null>));
+    return Promise.all(keys.map(key => this.lookups.get(key)!.value as Promise<T | undefined | typeof LOOKUP_FAILED>))
+      .then(values => values.includes(LOOKUP_FAILED) ? null : values as (T | undefined)[]);
   }
 
   private active(): ActiveClient {
@@ -711,8 +716,8 @@ export class MatrixSubstrate implements RoomSubstrate {
     const mappings = await this.cachedLookups(senders.map(sender => scope + sender), async keys => {
       const found = await this.participants.resolve(keys.map(key => key.slice(scope.length)), undefined, roomId, undefined, session);
       return found && new Map([...found].map(([sender, view]) => [scope + sender, view]));
-    }).then(views => views.some(view => view === null) ? null
-      : new Map(senders.map((sender, index) => [sender, views[index]!]))).catch(error => {
+      // A sender control leaves out is skipped below, as before; only a failed request fails the page.
+    }).then(views => views && new Map(senders.flatMap((sender, index) => views[index] ? [[sender, views[index]] as const] : []))).catch(error => {
       historyDiagnostic('history_participants');
       throw error;
     });
@@ -768,7 +773,7 @@ export class MatrixSubstrate implements RoomSubstrate {
         return this.cachedLookups([key], async () => {
           const found = await this.participants.resolve([], undefined, roomId, [targetId], session);
           return found && new Map([[key, found]]);
-        }).then(([found]) => found ?? null);
+        }).then(found => found?.[0] ?? null);
       },
       () => this.runtime.active === active).catch(error => {
       historyDiagnostic('history_participants');

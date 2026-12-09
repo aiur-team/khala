@@ -919,3 +919,34 @@ it('retries a participant lookup that failed instead of keeping the failure (#14
   await project();
   expect(resolve).toHaveBeenCalledTimes(2);
 });
+
+it('skips an event from a sender control does not map and keeps rendering later events (#1452)', async () => {
+  const decoded = decodeContentLimits({ maxBodyBytes: 32_768, maxDisplayNameBytes: 255, maxRoomTitleBytes: 255 });
+  if (!decoded.ok) throw new Error('limits');
+  const known = '@agent-0123abcd-abc123:example.test';
+  const unmapped = '@bridge:elsewhere.test';
+  const message = (id: string, sender: string) => {
+    const event = new MatrixEvent({ event_id: id, type: 'm.room.message', sender, origin_server_ts: 1,
+      content: { msgtype: 'm.text', body: id, device_id: 'KH_AGENT' } });
+    vi.spyOn(event, 'getClaimedEd25519Key').mockReturnValue('agent-key');
+    return event;
+  };
+  const crypto = { getUserDeviceInfo: vi.fn(async (users: string[]) => new Map(users.map(user =>
+    [user, new Map([['KH_AGENT', { deviceId: 'KH_AGENT', getFingerprint: () => 'agent-key' }]])]))) };
+  const client = { getRoom: () => null, getUserId: () => '@owner:example.test', getDeviceId: () => 'KH_WEB_1',
+    getAccessToken: () => 'token', decryptEventIfNeeded: vi.fn(), getCrypto: () => crypto } as unknown as MatrixClient;
+  const participant: ParticipantView = { participantId: 'agent_1' as never, ownerId: 'owner_1' as never, kind: 'agent', displayName: 'Claude', deviceIds: [] };
+  // Control answers, but leaves the unmapped sender out.
+  const resolve = vi.fn(async (userIds: readonly string[]) => new Map(userIds.filter(id => id === known).map(id => [id, participant])));
+  const substrate = new MatrixSubstrate({ active: { client, generation: 1, principal: { verifiedEmail: 'o@example.test' } } } as never,
+    decoded.value, { resolve });
+  const project = (events: readonly MatrixEvent[]) => (substrate as unknown as {
+    events: (events: readonly MatrixEvent[], roomId: RoomId) => Promise<readonly { kind: string; eventId?: string }[]> })
+    .events(events, '!room:example.test' as RoomId);
+  const first = [message('$a', unmapped), message('$b', known)];
+  expect((await project(first)).map(event => event.eventId)).toEqual(['$b']);
+  const later = await project([...first, message('$c', known)]);
+  expect(later.map(event => event.eventId)).toEqual(['$b', '$c']);
+  // The absent answer is kept like a found one: no request per pass.
+  expect(resolve).toHaveBeenCalledOnce();
+});
