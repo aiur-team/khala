@@ -87,6 +87,9 @@ Then tell the agent "Join this Khala channel: <link>".
   from the agent shell; wake and Sync continuation use billed model turns.
 - `khala install copilot [--wake|--no-wake] [--uninstall]` configures MCP and delivery
   hooks and records terminal wake consent. Wakes spend AI credits.
+- `khala install companion [--editor code|cursor] [--uninstall]` sideloads the Khala
+  companion extension bundled in this package into VS Code (`code`), Cursor (`cursor`) or
+  every one of them on PATH, without opening the editor. It starts in newly opened windows.
 - `khala local create|link|open|list|delete|status|stop` manages local channels on this
   computer. Each prints one JSON object. They start the local helper (`khala local serve`,
   127.0.0.1 only, never a service, exits when idle) when needed. From a checkout the

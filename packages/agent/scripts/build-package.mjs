@@ -97,4 +97,9 @@ const web = spawnSync('pnpm', ['--filter', '@khala/web', 'build:local'], { cwd: 
 if (web.status !== 0) throw new Error('pnpm --filter @khala/web build:local failed');
 await fs.cp(fileURLToPath(new URL('../../../apps/web/dist-local', import.meta.url)), `${dist}/web`, { recursive: true });
 
+// The companion editor extension ships inside the package for `khala install companion`.
+const companion = spawnSync('pnpm', ['--filter', '@khala/companion-vscode', 'build'], { cwd: agent, stdio: 'inherit' });
+if (companion.status !== 0) throw new Error('pnpm --filter @khala/companion-vscode build failed');
+await fs.copyFile(fileURLToPath(new URL('../../companion-vscode/dist/khala-companion.vsix', import.meta.url)), `${dist}/khala-companion.vsix`);
+
 console.log(`built ${manifest.name}@${manifest.version} into ${dist}`);

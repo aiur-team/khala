@@ -119,7 +119,19 @@ jobs:
 
       - run: pnpm --filter @khala/agent typecheck
       - run: pnpm --filter @khala/agent test
+      - run: pnpm --filter @khala/companion-vscode typecheck
+      - run: pnpm --filter @khala/companion-vscode test
+      # The agent build also builds the companion .vsix and bundles it into khala-cli.
       - run: pnpm --filter @khala/agent build
+      # Lists what vsce packages and publishes, without reaching a marketplace.
+      - name: Dry-run the companion package
+        working-directory: packages/companion-vscode/dist/vsix
+        run: ../../node_modules/.bin/vsce ls --no-dependencies
+      - uses: actions/upload-artifact@v4
+        with:
+          name: khala-companion-vsix
+          path: packages/companion-vscode/dist/khala-companion.vsix
+          if-no-files-found: error
       - run: pnpm --filter khala-opencode typecheck
       - run: pnpm --filter khala-opencode test
       - run: pnpm --filter khala-opencode build
@@ -309,3 +321,42 @@ jobs:
             [ "$SECONDS" -lt "$deadline" ] || exit 1
             sleep 5
           done
+
+  # The companion .vsix (same version as khala-cli) goes to the VS Code Marketplace and
+  # Open VSX on a stable release only. The job waits for approval on the protected
+  # `editor-marketplaces` environment, which holds VSCE_PAT and OVSX_PAT. A missing token
+  # skips that marketplace with a warning, so interim tags still ship khala-cli; users
+  # sideload the .vsix from khala-cli with `khala install companion` either way.
+  publish-companion:
+    name: publish companion (${{ needs.setup.outputs.channel }})
+    # After npm accepts khala-cli, so a marketplace never carries a version npm rejected.
+    needs: [setup, build, smoke, publish]
+    if: needs.setup.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: editor-marketplaces
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          name: khala-companion-vsix
+          path: companion
+      - name: Publish to the VS Code Marketplace
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ -z "$VSCE_PAT" ]; then
+            echo "::warning::Skipping the VS Code Marketplace: VSCE_PAT is not set on the editor-marketplaces environment."
+            exit 0
+          fi
+          npx -y @vscode/vsce@3.9.2 publish --packagePath companion/khala-companion.vsix
+      - name: Publish to Open VSX
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -z "$OVSX_PAT" ]; then
+            echo "::warning::Skipping Open VSX: OVSX_PAT is not set on the editor-marketplaces environment."
+            exit 0
+          fi
+          npx -y ovsx@1.4.0 publish companion/khala-companion.vsix
