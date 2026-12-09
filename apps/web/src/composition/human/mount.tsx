@@ -18,7 +18,7 @@ import { KhalaApp } from '../../ui/khala/KhalaApp';
 import { CopyIcon, LogOutIcon, PlusIcon } from '../../ui/khala/icons';
 import { NewChannelPopover } from '../../ui/khala/NewChannelPopover';
 import { SettingsMenu } from '../../ui/khala/SettingsMenu';
-import { requestDeviceSync } from './device-link';
+import { ActiveDeviceLinkPrompt, requestDeviceSync } from './device-link';
 import { useToast } from '../../ui/khala/Toast';
 import { copyShareLink } from '../../ui/share-link';
 import { ProfileProvider, useProfile } from '../../features/profile/ProfileProvider';
@@ -298,7 +298,10 @@ function OwnerShell({ application, routes, chrome, context, navigateRoute, local
       username={username} color={color} onEditProfile={() => setEditingProfile(true)}
       {...(openArchived ? { onOpenArchived: openArchived } : {})}
       {...(local ? {} : { onSignOut: signOut, signingOut })} />}
-    overlay={editingProfile ? <ProfileDialog ownerId={context.principal.ownerId} onClose={closeProfile} /> : undefined}
+    overlay={<>
+      <ActiveDeviceLinkPrompt />
+      {editingProfile ? <ProfileDialog ownerId={context.principal.ownerId} onClose={closeProfile} /> : null}
+    </>}
     list={<ConversationList conversations={withHarnesses(conversations ?? [], context.describeMatrixUser)} selectedId={route.kind === 'channel' ? route.roomId : null}
       query={query} onQueryChange={setQuery} viewerOwnerId={context.principal.ownerId} viewerInitials={viewerInitials}
       {...(setArchived && openArchived ? { onArchive: (id: string) => { setArchiveFailed(false); void archiveChannel(setArchived, id, true).then(ok => setArchiveFailed(!ok)); }, onOpenArchived: openArchived } : {})}
