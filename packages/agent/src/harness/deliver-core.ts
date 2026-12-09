@@ -1,13 +1,15 @@
 import { decideDelivery, MAX_FRAME_BYTES, selectFrame as selectListenerFrame } from '@khala/listener';
 import type { Harness } from '@khala/contracts/m1/agent-join';
 import * as fs from 'node:fs/promises';
+import path from 'node:path';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
-import { sessionFiles, readStatus, readJson, TERMINAL_SESSION_DETAILS, StateError, type StatusFile, type SessionFiles } from '../state';
+import { sessionFiles, readStatus, readJson, TERMINAL_SESSION_DETAILS, StateError, ensureStateDir, stateRoot, writeJsonAtomic, type StatusFile, type SessionFiles } from '../state';
 import { unread, advanceCursor, readCursor, readEntries, wakeStart, markNudged, type Cursor } from '../inbox';
 import { listChannels, type ChannelRef } from '../channels';
 import { readActivity, writeActivity, markUsageLimit, clearUsageLimit } from '../activity';
 import { wakeDisableNotice } from '../wake/status';
 import { settleAttempts } from '../wake/shared/nonce';
+import { workspaceBindingFile, type WorkspaceBinding } from '../wake/shared/binding';
 import { capturePane } from '../wake/terminal/capture';
 import { readListeningMode } from '../mode';
 import { isWakeEntry, wakesAgent } from '../events/receive';
@@ -162,6 +164,14 @@ async function activeFiles(adapter: HarnessAdapter, sessionId: string | undefine
   return null;
 }
 
+/** The companion extension finds its window's session directory through this file. */
+async function bindWorkspace(harness: string, workspace: string, files: SessionFiles, io: HookIO): Promise<void> {
+  const file = workspaceBindingFile(stateRoot(io.env), harness, workspace);
+  if (!file) return;
+  await ensureStateDir(path.dirname(file));
+  await writeJsonAtomic(file, { sessionDir: files.dir, at: io.now().toISOString() } satisfies WorkspaceBinding);
+}
+
 /** Shared state flow: dialects decide how payloads and stdout represent it. */
 export async function deliverCore(stdin: string, adapter: HarnessAdapter, io: HookIO): Promise<number> {
   const codec = adapter.codec;
@@ -185,6 +195,10 @@ export async function deliverCore(stdin: string, adapter: HarnessAdapter, io: Ho
         // A limited turn delivers nothing; any later tool call or Stop proves the agent works again.
         if (input.event === 'limit') { await markUsageLimit(files, io.now); return 0; }
         if (input.event === 'tool' || input.event === 'stop') await clearUsageLimit(files);
+        if (input.event === 'prompt' && input.workspace !== undefined && adapter.sessionSources.some(source => source.kind === 'workspace')) {
+          try { await bindWorkspace(adapter.id, input.workspace, files, io); }
+          catch { diagnostic(io, 'workspace_binding_failed'); }
+        }
         if (adapter.verifyWake) {
           try { await adapter.verifyWake(stdin, files, io.now().getTime()); }
           catch { diagnostic(io, 'wake_verification_failed'); }
