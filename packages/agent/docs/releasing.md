@@ -63,12 +63,16 @@ Code Marketplace (`vsce publish`) and Open VSX (`ovsx publish`). Operator setup,
 
 - Create the GitHub environment `editor-marketplaces` on `aiur-team/khala` with a required
   reviewer, so every marketplace publish waits for approval.
+- Give the environment a deployment-branch rule that allows only tags matching `v*`, so
+  no branch run can reach its secrets.
 - Add two environment secrets, each scoped to the `khala` publisher only: `VSCE_PAT`, an
   Azure DevOps token with the Marketplace **Manage** scope, and `OVSX_PAT`, an Open VSX
   access token for the `khala` namespace. Give each the shortest expiry the service allows,
   at most 90 days, and record the expiry date here when you rotate it:
   - `VSCE_PAT` expires: not yet created
   - `OVSX_PAT` expires: not yet created
+- Keep both tokens on the environment only. Do not also create them as repository
+  secrets, which every workflow run could read without approval.
 - Rotate a token before it expires: create the new one, replace the secret, then revoke
   the old one.
 

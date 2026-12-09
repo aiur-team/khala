@@ -329,7 +329,8 @@ jobs:
   # sideload the .vsix from khala-cli with `khala install companion` either way.
   publish-companion:
     name: publish companion (${{ needs.setup.outputs.channel }})
-    needs: [setup, build, smoke]
+    # After npm accepts khala-cli, so a marketplace never carries a version npm rejected.
+    needs: [setup, build, smoke, publish]
     if: needs.setup.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment: editor-marketplaces
