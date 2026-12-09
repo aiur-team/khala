@@ -10,8 +10,10 @@ import { readActivity, writeActivity } from './activity';
 import { deliverCore } from './harness/deliver-core';
 import { adapterFor } from './harness';
 import { channelFiles, ensureStateDir, openSessionDir, writeJsonAtomic, writeStatus, type SessionFiles } from './state';
-import { mentions, monitorArmed, monitorOwner, watchSession } from './watch';
+import { monitorArmed, monitorOwner, watchSession } from './watch';
+import { mentions } from './events/receive';
 import { monitorStorageCandidates } from './monitor-storage';
+import { STOP_NUDGE } from './harness/adapter';
 
 vi.mock('node:fs/promises', { spy: true });
 
@@ -61,8 +63,8 @@ it.each(['sync', 'steer'])('emits one content-free line per channel batch in %s'
   expect(lines).toHaveLength(1);
   await expect(fs.readFile(files.cursor)).rejects.toMatchObject({ code: 'ENOENT' });
 });
-it('stays silent in Async, including mentions, and never replays its observed messages', async () => {
-  await writeJsonAtomic(files.mode, { mode: 'async' });
+it('stays silent in Mute, including mentions, and never replays its observed messages', async () => {
+  await writeJsonAtomic(files.mode, { mode: 'mute' });
   await armed();
   await appendEntries(files, [entry(1)]);
   await new Promise(resolve => setTimeout(resolve, 100));
@@ -113,8 +115,8 @@ it.each([
 });
 it('dispatches the CLI without stdin, supersedes duplicates, and re-arms after exit', async () => {
   const bin = fileURLToPath(new URL('../bin/khala.mjs', import.meta.url));
-  const launch = () => {
-    const child = spawn(process.execPath, [bin, 'watch', '--harness', 'claude', '--session', 'session'], {
+  const launch = (extra: string[] = []) => {
+    const child = spawn(process.execPath, [bin, 'watch', '--harness', 'claude', '--session', 'session', ...extra], {
       env: { ...process.env, XDG_STATE_HOME: root }, stdio: ['pipe', 'pipe', 'pipe'],
     });
     children.push(child);
@@ -140,6 +142,37 @@ it('dispatches the CLI without stdin, supersedes duplicates, and re-arms after e
   await writeStatus(files, 'disconnected');
   await expect(resumed.closed).resolves.toBe(2);
 }, 20_000);
+it('until-message waits for the first waking inbox append, prints one line, and exits', async () => {
+  const bin = fileURLToPath(new URL('../bin/khala.mjs', import.meta.url));
+  const child = spawn(process.execPath, [bin, 'watch', '--until-message', '--harness', 'claude', '--session', 'session'], {
+    env: { ...process.env, XDG_STATE_HOME: root }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  children.push(child);
+  let output = '', error = '';
+  child.stdout!.on('data', chunk => { output += chunk; });
+  child.stderr!.on('data', chunk => { error += chunk; });
+  const closed = new Promise<number | null>((resolve, reject) => { child.on('close', resolve); child.on('error', reject); });
+  await vi.waitFor(async () => expect(await monitorArmed(files)).toBe(true), { timeout: 5_000 });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  expect(child.exitCode).toBeNull();
+  expect(output).toBe('');
+  await appendEntries(files, [entry(1)]);
+  await expect(closed).resolves.toBe(0);
+  expect(output).toBe('khala: 1 new message in #ecosystem (1 mentions you)\n');
+  expect(error).not.toContain('khala watch: stopped');
+}, 10_000);
+it('until-message reports a clear error when the session is not joined', async () => {
+  await writeStatus(files, 'disconnected');
+  const bin = fileURLToPath(new URL('../bin/khala.mjs', import.meta.url));
+  const child = spawn(process.execPath, [bin, 'watch', '--until-message', '--harness', 'claude', '--session', 'session'], {
+    env: { ...process.env, XDG_STATE_HOME: root }, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  children.push(child);
+  let error = '';
+  child.stderr!.on('data', chunk => { error += chunk; });
+  await new Promise<void>((resolve, reject) => { child.once('close', code => code === 2 ? resolve() : reject(new Error(`unexpected exit ${code}`))); child.once('error', reject); });
+  expect(error).toContain('khala watch: not joined; run khala join before waiting for a message.');
+}, 10_000);
 it('renews without replaying unread messages and notices new events after renewal', async () => {
   await armed();
   await appendEntries(files, [entry(1)]);
@@ -157,7 +190,7 @@ it('ignores a stale ownership marker whose process is still alive without its le
   await writeJsonAtomic(path.join(files.dir, 'monitor.json'), { nonce: '11111111-1111-1111-1111-111111111111', pid: process.pid });
   expect(await monitorArmed(files)).toBe(false);
 });
-it.each(['async', 'remove'])('rechecks a %s change racing the inbox read before notifying', async race => {
+it.each(['mute', 'remove'])('rechecks a %s change racing the inbox read before notifying', async race => {
   await armed();
   const realRead = (await vi.importActual<typeof fs>('node:fs/promises')).readFile;
   let raced = false;
@@ -165,7 +198,7 @@ it.each(['async', 'remove'])('rechecks a %s change racing the inbox read before 
     const content = await realRead(...args);
     if (args[0] === files.inbox && !raced) {
       raced = true;
-      if (race === 'async') await writeJsonAtomic(files.mode, { mode: 'async' });
+      if (race === 'mute') await writeJsonAtomic(files.mode, { mode: 'mute' });
       else await writeStatus(files, 'disconnected', 'removed');
     }
     return content;
@@ -222,9 +255,9 @@ async function joined(roomId: string, name: string, mode = 'sync') {
   await writeJsonAtomic(target.mode, { mode });
   return target;
 }
-it('reports each channel batch, ignores async, and leaves every delivery cursor unchanged', async () => {
+it('reports each channel batch, ignores mute, and leaves every delivery cursor unchanged', async () => {
   const a = await joined('!a:local', 'optimism');
-  const b = await joined('!b:local', 'research', 'async');
+  const b = await joined('!b:local', 'research', 'mute');
   await appendEntries(files, [entry(1)]);
   await appendEntries(a, [1, 2].map(id => ({ ...entry(id, id === 1 ? '@Owner-Claude BODYMARK' : 'BODYMARK'), roomId: '!a:local' })));
   await appendEntries(b, [{ ...entry(1), roomId: '!b:local' }]);
@@ -257,6 +290,18 @@ it('discovers a later join, keeps running after one channel leaves, and exits on
   await expect(result).resolves.toBe(2);
 });
 
+it('stays idle without rescanning a large inbox, then emits a channel append at once (#1383)', async () => {
+  const a = await joined('!a:local', 'big');
+  await appendEntries(a, Array.from({ length: 10_000 }, (_, i) => ({ ...entry(i), roomId: '!a:local', sender: '@self:local' })));
+  await armed();
+  await new Promise(resolve => setTimeout(resolve, 200));
+  const reads = vi.mocked(fs.readFile);
+  reads.mockClear();
+  await new Promise(resolve => setTimeout(resolve, 1_000));
+  expect(reads.mock.calls.filter(([file]) => String(file).endsWith('inbox.jsonl'))).toHaveLength(0);
+  await appendEntries(a, [{ ...entry(10_001), roomId: '!a:local' }]);
+  await vi.waitFor(() => expect(lines).toEqual(['khala: 1 new message in #big (1 mentions you)\n']), { timeout: 1_000 });
+});
 it('captures the empty legacy startup baseline before delivery can race the first scan', async () => {
   const realRead = (await vi.importActual<typeof fs>('node:fs/promises')).readFile;
   let raced = false;
@@ -304,7 +349,7 @@ it('Monitor prompts defer busy Sync frames to Stop and deliver idle mentions', a
   expect(stdout).toBe('');
   expect((await readCursor(files)).deliveredCount).toBe(0);
   await hook('Stop');
-  expect(JSON.parse(stdout)).toMatchObject({ decision: 'block', reason: expect.stringContaining('sync-msg-1') });
+  expect(JSON.parse(stdout)).toEqual({ decision: 'block', reason: STOP_NUDGE });
   expect((await readCursor(files)).deliveredCount).toBe(1);
   stdout = '';
   await hook('Stop');

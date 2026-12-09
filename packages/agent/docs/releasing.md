@@ -53,3 +53,28 @@ with a warning. The installer uses MCP-only mode when the matching plugin
 version is unavailable, so this prerequisite must be checked before shipping
 plugin support. A registry lookup failure also skips publication; inspect the
 workflow warning rather than treating the CLI publication as plugin success.
+
+## Companion editor extension
+
+`packages/companion-vscode` builds `khala-companion.vsix` with the `khala-cli` version, and
+the package build bundles it into `khala-cli`, so `khala install companion` sideloads it with
+no marketplace. On a stable release the `publish-companion` job also publishes it to the VS
+Code Marketplace (`vsce publish`) and Open VSX (`ovsx publish`). Operator setup, once:
+
+- Create the GitHub environment `editor-marketplaces` on `aiur-team/khala` with a required
+  reviewer, so every marketplace publish waits for approval.
+- Give the environment a deployment-branch rule that allows only tags matching `v*`, so
+  no branch run can reach its secrets.
+- Add two environment secrets, each scoped to the `khala` publisher only: `VSCE_PAT`, an
+  Azure DevOps token with the Marketplace **Manage** scope, and `OVSX_PAT`, an Open VSX
+  access token for the `khala` namespace. Give each the shortest expiry the service allows,
+  at most 90 days, and record the expiry date here when you rotate it:
+  - `VSCE_PAT` expires: not yet created
+  - `OVSX_PAT` expires: not yet created
+- Keep both tokens on the environment only. Do not also create them as repository
+  secrets, which every workflow run could read without approval.
+- Rotate a token before it expires: create the new one, replace the secret, then revoke
+  the old one.
+
+A missing secret skips that marketplace with a warning, so an interim release still
+publishes `khala-cli`. The U37 stable release requires both.

@@ -1,7 +1,8 @@
 import { withMembershipLease } from '../../invitations/membership-lock';
 import { roomAgents } from '../../agent-join/session-status';
 import { CHANNEL_EVENT_TYPE, encodeChannelEvent } from '@khala/contracts/m1/channel-event';
-import { readRoomRemovals, recordRemoval, completeRemoval } from '../../invitations/removals';
+import { readRoomRemovals, recordRemoval, completeRemoval, agentRemoved, setAgentRemoved } from '../../invitations/removals';
+import { readApproveJoins, writeApproveJoins } from '../../invitations/approve-joins';
 import { decodeHumanInitialsRecord, humanInitialsRecordKey } from '@khala/contracts/m1/initials';
 import { createHash, createHmac } from 'node:crypto';
 import {
@@ -77,6 +78,12 @@ export type MatrixParticipant = Participant;
 export interface MatrixChannelAdministration {
   creator(principal: AuthPrincipal, roomId: RoomId): Promise<{ kind: 'ok'; ownerId: OwnerId } | { kind: 'forbidden' | 'unavailable' }>;
   removeHuman(principal: AuthPrincipal, roomId: RoomId, ownerId: OwnerId): Promise<{ kind: 'ok' | 'forbidden' | 'not_found' | 'unavailable' }>;
+  /** Kicks one agent and revokes its session. Its owner or the channel creator only (#1396). */
+  removeAgent(principal: AuthPrincipal, roomId: RoomId, userId: string): Promise<{ kind: 'ok' | 'forbidden' | 'not_found' | 'unavailable' }>;
+  /** Any member reads the channel's Approve joins setting; `owner` says whether they may change it. */
+  approveJoins(principal: AuthPrincipal, roomId: RoomId): Promise<{ kind: 'ok'; on: boolean; owner: boolean } | { kind: 'forbidden' | 'unavailable' }>;
+  /** Only the channel creator changes it. */
+  setApproveJoins(principal: AuthPrincipal, roomId: RoomId, on: boolean): Promise<{ kind: 'ok' | 'forbidden' | 'unavailable' }>;
 }
 
 export type MatrixHumanServices = Readonly<{
@@ -88,6 +95,9 @@ export type MatrixHumanServices = Readonly<{
   /** Recheck a bound owner's live Matrix membership without accepting a caller-supplied principal. */
   inspectOwnerMembership(ownerId: OwnerId, roomId: RoomId): Promise<GatewayInspection>;
   revokeAgentSession(userId: string, roomId: RoomId): Promise<boolean>;
+  /** Invites a ready agent into the room as its owner; true when it is now invited or joined. */
+  inviteAgentAsOwner(ownerId: OwnerId, roomId: RoomId, userId: string): Promise<boolean>;
+  announceAgentRejoin(ownerId: OwnerId, roomId: RoomId, joinId: string, label: string): Promise<boolean>;
   roomName(ownerId: OwnerId, roomId: RoomId): Promise<string | null>;
   /** The joined members of a channel the owner is in, with the names they hold there; `null` when unavailable. */
   roomMembers(ownerId: OwnerId, roomId: RoomId): Promise<readonly Readonly<{ userId: string; name: string }>[] | null>;
@@ -720,6 +730,44 @@ export function createMatrixHumanServices(options: MatrixHumanOptions): MatrixHu
       const ownerId = creatorUser ? ownerFromMatrixUserId(creatorUser, serverName) : null;
       return ownerId ? { kind: 'ok', ownerId } : { kind: 'unavailable' };
     },
+    async approveJoins(principal, roomId) {
+      const creator = await administration.creator(principal, roomId);
+      if (creator.kind !== 'ok') return creator;
+      const on = await readApproveJoins(options.store, roomId);
+      return on === 'unavailable' ? { kind: 'unavailable' } : { kind: 'ok', on, owner: creator.ownerId === principal.ownerId };
+    },
+    async setApproveJoins(principal, roomId, on) {
+      const creator = await administration.creator(principal, roomId);
+      if (creator.kind !== 'ok') return creator;
+      if (creator.ownerId !== principal.ownerId) return { kind: 'forbidden' };
+      return { kind: await writeApproveJoins(options.store, roomId, on) ? 'ok' : 'unavailable' };
+    },
+    async removeAgent(principal, roomId, userId) {
+      const creator = await administration.creator(principal, roomId);
+      if (creator.kind !== 'ok') return creator;
+      const read = await options.store.read(agentOwnerRecordKey(userId));
+      if (read.kind === 'unavailable') return { kind: 'unavailable' };
+      const decoded = read.kind === 'record' ? decodeAgentOwnerRecord(read.record.value) : null;
+      if (!decoded?.ok || decoded.value.matrixUserId !== userId) return { kind: 'not_found' };
+      if (decoded.value.ownerId !== principal.ownerId && creator.ownerId !== principal.ownerId) return { kind: 'forbidden' };
+      const session = await controlLogin(creator.ownerId);
+      if (!session) return { kind: 'unavailable' };
+      const headers = { authorization: `Bearer ${session.accessToken}`, 'content-type': 'application/json' };
+      const member = await request(`/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/state/m.room.member/${encodeURIComponent(userId)}`, { headers });
+      const membership = member.ok ? safeObject(await body(member))?.membership : member.status === 404 ? null : undefined;
+      if (membership === undefined) return { kind: 'unavailable' };
+      if (membership !== 'join' && membership !== 'invite') {
+        const removed = await agentRemoved(options.store, roomId, userId);
+        return removed === 'unavailable' ? { kind: 'unavailable' } : { kind: removed ? 'ok' : 'not_found' };
+      }
+      // Record first: session status then reports removed and saved rejoin approval stops re-adding it.
+      if (!await setAgentRemoved(options.store, roomId, userId, true)) return { kind: 'unavailable' };
+      const kicked = await request(`/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/kick`, {
+        method: 'POST', headers, body: JSON.stringify({ user_id: userId }),
+      });
+      if (!kicked.ok || !await revokeAgent(userId, roomId)) return { kind: 'unavailable' };
+      return { kind: 'ok' };
+    },
     async removeHuman(principal, roomId, ownerId) {
       return withMembershipLease(options.store, roomId, ownerId, async lease => {
       const creator = await administration.creator(principal, roomId);
@@ -826,6 +874,32 @@ export function createMatrixHumanServices(options: MatrixHumanOptions): MatrixHu
         // Room-scoped display names: a per-channel name is the member's own m.room.member displayname here.
         return Object.keys(joined).map(userId => ({ userId, name: displayName(safeObject(joined[userId])?.display_name, userId) }));
       } catch { return null; }
+    },
+    async inviteAgentAsOwner(ownerId, roomId, userId) {
+      try {
+        const session = await controlLogin(ownerId);
+        if (!session) return false;
+        const room = `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}`;
+        const headers = { authorization: `Bearer ${session.accessToken}` };
+        const member = await request(`${room}/state/m.room.member/${encodeURIComponent(userId)}`, { headers });
+        const membership = member.status === 200 ? (await body(member))?.membership : null;
+        if (membership === 'invite' || membership === 'join') return true;
+        const invited = await request(`${room}/invite`, { method: 'POST',
+          headers: { ...headers, accept: 'application/json', 'content-type': 'application/json' }, body: JSON.stringify({ user_id: userId }) });
+        return invited.status === 200;
+      } catch { return false; }
+    },
+    async announceAgentRejoin(ownerId, roomId, joinId, label) {
+      try {
+        const session = await controlLogin(ownerId);
+        if (!session) return false;
+        const event = encodeChannelEvent({ kind: 'member', summary: `${label} rejoined after a token reset`, status: 'info', source: { system: 'khala' } });
+        if (!event.ok) return false;
+        const transaction = createHash('sha256').update(JSON.stringify(['rejoin', roomId, joinId])).digest('hex');
+        const response = await request(`/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/send/${CHANNEL_EVENT_TYPE}/${transaction}`,
+          { method: 'PUT', headers: { authorization: `Bearer ${session.accessToken}`, 'content-type': 'application/json' }, body: JSON.stringify(event.value) });
+        return response.status === 200;
+      } catch { return false; }
     },
     roomName: async (ownerId, roomId) => {
       const session = await controlLogin(ownerId);

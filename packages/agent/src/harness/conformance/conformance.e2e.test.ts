@@ -8,7 +8,7 @@ import { harnessInfo } from '@khala/contracts/m1/harness';
 import { defaultAgentName } from '@khala/contracts/m1/names';
 import { ADAPTERS, adapterFor } from '../index';
 import { cursorSessionId } from '../../cursor';
-import { channelFiles, stateRoot } from '../../state';
+import { channelFiles, readStatus, stateRoot } from '../../state';
 import { readCursor, unread } from '../../inbox';
 import { writeActivity } from '../../activity';
 import { readWakeState, writeWakeSettings } from '../../wake/shared';
@@ -63,10 +63,13 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
       let channel!: LocalChannelCreated;
       let userId!: string;
       let transaction = 0;
-      const status = async () => data(await agent.call('khala_status'));
-      const publish = async (text: string) => {
-        expect(data(await peer.call('khala_send', { text }))).toHaveProperty('eventId');
-        await eventually(async () => (await inbox(agent)).some(entry => entry.body === text));
+      const status = async () => data(await agent.call('status'));
+      // #1300: in sync, the peer agent's message wakes or re-opens a Stop only when it names the agent.
+      // The name comes from the status file: status would add terminal probes to the wake-call log.
+      const publish = async (text: string, addressed = true) => {
+        const body = addressed ? `@${(await readStatus(files()))?.displayName} ${text}` : text;
+        expect(data(await peer.call('send', { text: body }))).toHaveProperty('eventId');
+        await eventually(async () => (await inbox(agent)).some(entry => entry.body === body));
       };
       const setMode = async (next: 'async' | 'sync' | 'steer') => {
         expect((await admin(world!, 'POST', `/api/local/channels/${encodeURIComponent(channel.roomId)}/mode`,
@@ -78,8 +81,8 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
       await row('join (local)', async () => {
         const created = await cli(world!, 'create', 'conformance');
         expect(created.code).toBe(0); channel = created.data as LocalChannelCreated;
-        expect(data(await peer.call('khala_join', { link: channel.selfLink }))).toMatchObject({ state: 'connected' });
-        expect(data(await agent.call('khala_join', { link: channel.shareLink }))).toMatchObject({ state: 'connected' });
+        expect(data(await peer.call('join', { link: channel.selfLink }))).toMatchObject({ state: 'connected' });
+        expect(data(await agent.call('join', { link: channel.shareLink }))).toMatchObject({ state: 'connected' });
         const joined = await status(); userId = joined.agentUserId as string;
         // The peer is also Claude, so the local name allocator gives this
         // second Claude the documented collision suffix.
@@ -93,42 +96,42 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
           fileURLToPath(new URL('./hosted-mcp.mjs', import.meta.url)));
         try {
           if (harness === 'copilot') await hook(hosted, 'prompt');
-          expect(data(await hosted.call('khala_join', { link: 'https://khala.example/join/abcdefgh' }))).toMatchObject({ state: 'awaiting_confirmation' });
-          await eventually(async () => data(await hosted.call('khala_status')).state === 'connected');
-          expect(data(await hosted.call('khala_status'))).toMatchObject({ displayName: defaultAgentName('kevin', harness), you: defaultAgentName('kevin', harness) });
+          expect(data(await hosted.call('join', { link: 'https://khala.example/join/abcdefgh' }))).toMatchObject({ state: 'awaiting_confirmation' });
+          await eventually(async () => data(await hosted.call('status')).state === 'connected');
+          expect(data(await hosted.call('status'))).toMatchObject({ displayName: defaultAgentName('kevin', harness), you: defaultAgentName('kevin', harness) });
         } finally { await hosted.close(); }
       });
       await row('read', async () => {
         await publish('tier-b-read'); const before = await readCursor(files());
-        const read = data(await agent.call('khala_read', { limit: 100 }));
-        expect(read.messages).toEqual(expect.arrayContaining([expect.objectContaining({ body: 'tier-b-read', senderLabel: 'kevin-Claude' })]));
+        const read = data(await agent.call('read', { limit: 100 }));
+        expect(read.messages).toEqual(expect.arrayContaining([expect.objectContaining({ body: expect.stringMatching(/ tier-b-read$/), senderLabel: 'kevin-Claude' })]));
         expect(await readCursor(files())).toEqual(before);
       });
       await row('send', async () => {
-        expect(data(await agent.call('khala_send', { text: 'tier-b-own' }))).toHaveProperty('eventId');
+        expect(data(await agent.call('send', { text: 'tier-b-own' }))).toHaveProperty('eventId');
         await eventually(async () => (await inbox(peer)).some(entry => entry.body === 'tier-b-own'));
         expect((await inbox(agent)).some(entry => entry.body === 'tier-b-own')).toBe(false);
       });
       await row('you=', async () => {
         const you = (await status()).you;
-        expect(data(await agent.call('khala_read')).you).toBe(you);
+        expect(data(await agent.call('read')).you).toBe(you);
         await setMode('sync');
         const output = await hook(agent, 'stop');
-        if (capabilities.sync) expect(output.frame).toContain(` you="${you}" `);
+        if (capabilities.sync) expect(output.frame).toContain(driver.syncNudge ?? ` you="${you}" `);
         else expect(output.kind).toBe('none');
       });
       await row('rename event', async () => {
         expect((await admin(world!, 'POST', `/api/local/agents/${encodeURIComponent(userId)}/name`, { name: 'Reviewer' })).status).toBe(200);
         await eventually(async () => (await status()).you === 'Reviewer');
         await publish('tier-b-renamed');
-        expect(data(await agent.call('khala_read')).you).toBe('Reviewer');
+        expect(data(await agent.call('read')).you).toBe('Reviewer');
         const output = await hook(agent, 'stop');
-        if (capabilities.sync) { expect(output.frame).toContain(' you="Reviewer" '); expect(output.frame).toContain(' is now Reviewer'); }
+        if (capabilities.sync) for (const text of driver.syncNudge ? [driver.syncNudge] : [' you="Reviewer" ', ' is now Reviewer']) expect(output.frame).toContain(text);
         else expect(output.kind).toBe('none');
       });
       await row('rejoin', async () => {
         await agent.close(); agent = await McpProcess.start(world!, adapter, driver);
-        expect(data(await agent.call('khala_join', { link: channel.shareLink }))).toMatchObject({ state: 'connected' });
+        expect(data(await agent.call('join', { link: channel.shareLink }))).toMatchObject({ state: 'connected' });
         expect((await status()).agentUserId).toBe(userId); expect((await status()).you).toBe('Reviewer');
       });
       await row('steer', async () => {
@@ -136,7 +139,7 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
         const output = await hook(agent, 'tool');
         expect(output.kind).toBe(capabilities.steer ? 'context' : 'none');
         if (capabilities.steer) expect(output.frame).toContain('tier-b-steer');
-        else expect((await unread(files())).entries.some(entry => entry.body === 'tier-b-steer')).toBe(true);
+        else expect((await unread(files())).entries.some(entry => entry.body.endsWith(' tier-b-steer'))).toBe(true);
       }, !capabilities.steer);
       await row('sync', async () => {
         await setMode('sync'); await publish('tier-b-sync');
@@ -144,10 +147,10 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
         const output = await hook(agent, 'stop');
         if (!capabilities.sync) {
           expect(output.kind).toBe('none');
-          expect((await unread(files())).entries.some(entry => entry.body === 'tier-b-sync')).toBe(true);
+          expect((await unread(files())).entries.some(entry => entry.body.endsWith(' tier-b-sync'))).toBe(true);
           return;
         }
-        expect(output.kind).toBe('continue'); expect(output.frame).toContain('tier-b-sync');
+        expect(output.kind).toBe('continue'); expect(output.frame).toContain(driver.syncNudge ?? 'tier-b-sync');
         expect((await hook(agent, 'stop')).kind).toBe('none');
         await publish('tier-b-continuation');
         expect((await hook(agent, 'stop', { continuation: true })).kind).toBe(driver.syncGuard === 'cursor' ? 'continue' : 'none');
@@ -155,9 +158,21 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
       }, !capabilities.sync);
       await row('async', async () => {
         await setMode('async'); await publish('tier-b-async');
-        const before = await readCursor(files());
+        const before = await unread(files());
+        expect(before.entries.some(entry => entry.body.endsWith(' tier-b-async'))).toBe(true);
+        // publish addresses the agent: async emits one constant nudge, never the body.
+        const nudgeEvent = adapter.codec ? adapter.codec.promptAcceptsContext ? 'prompt' : 'stop' : undefined;
+        for (const event of ['prompt', 'tool', 'stop'] as const) {
+          const output = await hook(agent, event);
+          if (event === nudgeEvent) expect(output).toEqual({
+            kind: event === 'prompt' && harness !== 'opencode' ? 'context' : 'continue', frame: driver.syncNudge,
+          });
+          else expect(output.kind).toBe('none');
+        }
+        expect(await readCursor(files())).toEqual(nudgeEvent ? { ...before.cursor,
+          nudgedCount: before.cursor.deliveredCount + before.entries.length } : before.cursor);
+        expect((await unread(files())).entries).toEqual(before.entries);
         for (const event of ['prompt', 'tool', 'stop'] as const) expect((await hook(agent, event)).kind).toBe('none');
-        expect(await readCursor(files())).toEqual(before);
       });
       const nativeWakeReason: Record<string, string> = {
         opencode: 'NOT RUN: U10 native OpenCode plugin acknowledgement has no spawned-process fixture',
@@ -173,8 +188,8 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
         if (harness === 'copilot') await hook(agent, 'prompt');
         peer = world.claude;
         channel = (await cli(world, 'create', 'wake-conformance')).data as LocalChannelCreated;
-        expect(data(await peer.call('khala_join', { link: channel.selfLink }))).toMatchObject({ state: 'connected' });
-        expect(data(await agent.call('khala_join', { link: channel.shareLink }))).toMatchObject({ state: 'connected' });
+        expect(data(await peer.call('join', { link: channel.selfLink }))).toMatchObject({ state: 'connected' });
+        expect(data(await agent.call('join', { link: channel.shareLink }))).toMatchObject({ state: 'connected' });
         userId = (await status()).agentUserId as string;
         // Start with async suppression on a clean wake budget.
         await setMode('async'); await hook(agent, 'prompt'); await hook(agent, 'stop');
@@ -184,7 +199,8 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
         }
         await writeActivity(agent.files, 'idle', () => new Date(Date.now() - 31_000));
         const quiet = await wakeCalls(world);
-        await publish('tier-b-async-wake'); await delay(2200);
+        // Direct mentions may wake in async; ordinary traffic must stay quiet.
+        await publish('tier-b-async-wake', false); await delay(2200);
         expect(await wakeCalls(world)).toEqual(quiet); expect(await readWakeState(agent.files.dir)).toEqual({});
         await writeActivity(agent.files, 'busy');
         await setMode('sync'); await hook(agent, 'prompt'); await hook(agent, 'stop');
@@ -197,7 +213,7 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
           // A fresh MCP clears the ladder's in-memory pending batch. Drain the
           // busy backlog while consent exists, then restore an eligible prompt.
           await agent.close(); agent = await McpProcess.start(world!, adapter, wakeDriver);
-          expect(data(await agent.call('khala_join', { link: channel.shareLink }))).toMatchObject({ state: 'connected' });
+          expect(data(await agent.call('join', { link: channel.shareLink }))).toMatchObject({ state: 'connected' });
           await hook(agent, 'prompt'); await hook(agent, 'stop');
           await prepareTmux(agent);
           await writeActivity(agent.files, 'idle', () => new Date(Date.now() - 31_000));
@@ -211,7 +227,7 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
           await writeWakeSettings(stateRoot(world!.env), { consent: { [`${harness}/terminal`]: { at: new Date().toISOString() } }, off: {} });
           await eventually(async () => (await wakeCalls(world!)).slice(noConsentCalls.length).some(call => call.command === 'tmux' && call.argv.at(-1) === 'Enter'));
           await agent.close(); agent = await McpProcess.start(world!, adapter, wakeDriver);
-          expect(data(await agent.call('khala_join', { link: channel.shareLink }))).toMatchObject({ state: 'connected' });
+          expect(data(await agent.call('join', { link: channel.shareLink }))).toMatchObject({ state: 'connected' });
         }
         await hook(agent, 'prompt'); await hook(agent, 'stop');
         if (terminalWake) {
@@ -221,7 +237,7 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
         // Exercise the 30s safety boundary without spending 30s per harness.
         await writeActivity(agent.files, 'idle', () => new Date(Date.now() - 31_000));
         const before = await wakeCalls(world!);
-        expect(data(await agent.call('khala_send', { text: 'tier-b-self-idle' }))).toHaveProperty('eventId');
+        expect(data(await agent.call('send', { text: 'tier-b-self-idle' }))).toHaveProperty('eventId');
         await eventually(async () => (await inbox(peer)).some(entry => entry.body === 'tier-b-self-idle'));
         await delay(2200); expect(await wakeCalls(world!)).toEqual(before);
         await publish('tier-b-idle');
@@ -249,7 +265,7 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
           JSON.stringify({ source: 'USER_EXPLICIT', type: 'USER_INPUT', content: line }) + '\n');
         const prompt = await hook(agent, 'prompt', { promptText: line });
         if (adapter.codec?.promptAcceptsContext) expect(prompt.frame).toContain('tier-b-idle');
-        else expect((await hook(agent, 'stop')).frame).toContain('tier-b-idle');
+        else expect((await hook(agent, 'stop')).frame).toContain(wakeDriver.syncNudge ?? 'tier-b-idle');
         await eventually(async () => (await readWakeState(agent.files.dir))[harness === 'codex' ? 'queue' : 'terminal']?.failures === 0);
       }, harnessInfo(harness).idleWake === 'none');
     } finally {

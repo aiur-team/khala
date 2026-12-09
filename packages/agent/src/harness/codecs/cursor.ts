@@ -1,9 +1,9 @@
-import type { DeliverCodec } from '../adapter';
+import { STOP_NUDGE, type DeliverCodec } from '../adapter';
 import { CURSOR_DEFAULT_SESSION, cursorSessionId } from '../../cursor';
 
 const events = { beforeSubmitPrompt: 'prompt', postToolUse: 'tool', stop: 'stop' } as const;
 
-/** Cursor prompt hooks only record activity; stop and tool hooks can inject context. */
+/** Cursor prompt hooks only record activity; tool hooks inject context; stop only nudges. */
 export const cursorCodec: DeliverCodec = {
   promptDeliversWithoutWake: false,
   promptAcceptsContext: false,
@@ -24,6 +24,6 @@ export const cursorCodec: DeliverCodec = {
   noop: kind => JSON.stringify(kind === 'prompt' ? { continue: true } : {}) + '\n',
   render(kind, frame) {
     if (kind === 'prompt') return cursorCodec.noop(kind);
-    return JSON.stringify(kind === 'stop' ? { followup_message: frame } : { additional_context: frame }) + '\n';
+    return JSON.stringify(kind === 'stop' ? { followup_message: STOP_NUDGE } : { additional_context: frame }) + '\n';
   },
 };

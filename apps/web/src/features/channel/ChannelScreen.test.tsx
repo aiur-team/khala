@@ -5,6 +5,8 @@ import type { OwnerId, ParticipantId } from '@khala/contracts/messaging/ids';
 import { KhalaApp } from '../../ui/khala/KhalaApp';
 import { renderMessageContent } from '../timeline/message-renderer';
 import { ChannelScreen, Recent, type ChannelScreenProps } from './ChannelScreen';
+import { agentLiveness, stoppedTip } from './AgentPresencePanel';
+import { colorOf } from '../../ui/khala/human-colors';
 import type { ChannelAgentView, ChannelController, ChannelView } from './controller';
 
 const mira = 'owner_mira' as OwnerId;
@@ -156,7 +158,7 @@ describe('ChannelScreen roster', () => {
   it('makes the viewer’s agent modes live, on the reported mode', () => {
     const own = liveRow('agent_own');
     expect(own).toContain('class="kh-seg ic" role="radiogroup" aria-label="Listening mode for Claude"');
-    expect(own.match(/role="radio"/g)).toHaveLength(3);
+    expect(own.match(/role="radio"/g)).toHaveLength(4);
     expect(own).not.toContain('disabled');
     expect(own).not.toContain('title="Coming soon"');
     expect(own).toMatch(/aria-checked="true" class="on" data-v="steer"/);
@@ -172,7 +174,7 @@ describe('ChannelScreen roster', () => {
   });
 
   it('shows another person’s agent’s actual mode read-only', () => {
-    expect(liveRow('agent_theo')).toContain('class="kh-mode-ro" role="img" data-tip="Async · on demand" aria-label="Async · on demand"');
+    expect(liveRow('agent_theo')).toContain('class="kh-mode-ro" role="img" data-tip="Async · pings only" aria-label="Async · pings only"');
     expect(liveRow('agent_theo')).not.toContain('kh-seg');
     expect(row('agent_theo')).toContain('class="kh-mode-ro" role="img" data-tip="Sync · next turn"');
   });
@@ -219,5 +221,72 @@ describe('ChannelScreen Recent in Khala', () => {
     let received: unknown;
     render({ phase: 'ready', agents: [] }, { renderTimeline: (_open, _invite, onMentionRoster) => { received = onMentionRoster; return null; } });
     expect(typeof received).toBe('function');
+  });
+});
+
+describe('ChannelScreen roster presence', () => {
+  const away = Date.now() - 2 * 3_600_000 - 60_000;
+  const rows = (agents: ChannelAgentView[]) => {
+    const html = render({ phase: 'ready', agents });
+    const roster = html.slice(html.indexOf('id="kh-roster"'));
+    return { html, row: (id: string) => roster.slice(roster.lastIndexOf('<button', roster.indexOf(`data-kh-agent="${id}"`))).split('</button>')[0]! };
+  };
+  it('dots online, away and stopped agents, greys a stopped one, and omits the dot while unknown', () => {
+    const { html, row } = rows([{ ...agent('agent_on', mira, 'Claude'), connection: 'connected' },
+      { ...agent('agent_off', theo, 'Codex'), connection: 'offline', awaySince: away },
+      { ...agent('agent_away', theo, 'Gemini'), connection: 'offline', awaySince: away, awayReason: 'usage limit' }, agent('agent_new', theo, 'Muse')]);
+    expect(row('agent_on')).toContain('class="kh-st on"');
+    expect(row('agent_on')).not.toContain('kh-off');
+    expect(row('agent_off')).toContain('class="kh-st off"');
+    expect(row('agent_off')).toContain('class="kh-rai kh-off"');
+    expect(row('agent_off')).toContain('title="Not running — last seen 2h ago"');
+    expect(row('agent_away')).toContain('class="kh-st away"');
+    expect(row('agent_away')).toContain('Away — usage limit · 2h');
+    expect(row('agent_away')).not.toContain('kh-off');
+    expect(row('agent_new')).not.toContain('class="kh-st ');
+    expect(row('agent_new')).not.toContain('kh-off');
+    expect(html.slice(0, html.indexOf('id="kh-roster"'))).not.toContain('class="kh-st ');
+  });
+  it('greys a hard-killed agent (no reason) and un-greys it once presence says connected', () => {
+    const killed = rows([{ ...agent('agent_k', mira, 'Claude'), connection: 'offline', awaySince: away }]).row('agent_k');
+    expect(killed).toContain('kh-rai kh-off');
+    expect(killed).toContain('Not running — last seen 2h ago');
+    const back = rows([{ ...agent('agent_k', mira, 'Claude'), connection: 'connected' }]).row('agent_k');
+    expect(back).not.toContain('kh-off');
+    expect(back).not.toContain('Not running');
+  });
+  it('labels minutes, hours and days, and tells away from stopped', () => {
+    const at = (ms: number, awayReason?: string) => agentLiveness({ ...agent('a', mira), connection: 'offline', awaySince: 0, ...(awayReason ? { awayReason } : {}) }, ms);
+    expect([at(5 * 60_000), at(3 * 3_600_000), at(3 * 86_400_000)].map(item => item?.text))
+      .toEqual(['Not running — last seen 5m ago', 'Not running — last seen 3h ago', 'Not running — last seen 3d ago']);
+    expect(at(5 * 60_000, 'usage limit')).toEqual({ state: 'away', text: 'Away — usage limit · 5m' });
+    expect(agentLiveness({ ...agent('a', mira), connection: 'connected' })).toBeNull();
+    expect(stoppedTip({ ...agent('a', mira), connection: 'offline', awaySince: 0, awayReason: 'usage limit' }, 60_000)).toBeUndefined();
+  });
+});
+
+describe('per-channel colours (#1308)', () => {
+  const describe_ = (participantId: string): Participant | undefined => participantId.startsWith('agent_')
+    ? { kind: 'agent', participantId, matrixUserId: `@${participantId}:hs`, ownerId: mira, displayName: participantId, ownerLabel: 'Mira', harness: 'codex' }
+    : undefined;
+  const rosterHue = (html: string, participantId: string) =>
+    Number(new RegExp(`data-kh-human="${participantId}"[^>]*><span class="kh-av kh-hav" style="--oh:(\\d+)`).exec(html)?.[1]);
+  const agentFill = (html: string, participantId: string) =>
+    new RegExp(`data-kh-agent="${participantId}"><span class="kh-av kh-aav" style="[^"]*--hc:(#[0-9a-f]{6})`).exec(html)?.[1];
+
+  it('draws the viewer in their channel colour and each agent in its own colour, honouring a stored choice', () => {
+    const channelColors = (ownerId: string) => ownerId === mira ? { color: 'teal' as const, agents: { '@agent_b:hs': 'teal.1' as const } } : null;
+    const html = render({ phase: 'ready', agents: [agent('agent_a', mira), agent('agent_b', mira), agent('agent_c', mira)] },
+      { viewerColor: 'blue', describeParticipant: describe_, channelColors });
+    expect(rosterHue(html, 'p_mira')).toBe(182);
+    const fills = ['agent_a', 'agent_b', 'agent_c'].map(id => agentFill(html, id));
+    expect(new Set(fills).size).toBe(3);
+    expect(fills.every(Boolean)).toBe(true);
+    expect(fills[1]).toBe(colorOf('teal.1').tint);
+  });
+
+  it('shows the Colors button only with a save handler', () => {
+    expect(render({ phase: 'ready', agents: [] })).not.toContain('Colors in this channel');
+    expect(render({ phase: 'ready', agents: [] }, { onSetChannelColors: async () => 'sent' })).toContain('aria-label="Colors in this channel"');
   });
 });

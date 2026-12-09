@@ -1,14 +1,17 @@
-import { recordRemoval } from '../invitations/removals';
+import { recordRemoval, setAgentRemoved } from '../invitations/removals';
+import { createAgentSessionStatusHandler } from './session-status';
+import { writeApproveJoins } from '../invitations/approve-joins';
 import { randomBytes } from 'node:crypto';
 import { expect, it, vi } from 'vitest';
 import { ownerAgentsKey } from '@khala/contracts/m1/names';
+import { harnessInfo } from '@khala/contracts/m1/harness';
 import { profileRecordKey } from '@khala/contracts/m1/profile';
 import { agentOwnerRecordKey } from '@khala/contracts/m1/participants';
 import type { AuthPrincipal, OwnerId, RoomId } from '@khala/contracts/messaging/index';
 import type { Authentication, MutationAuthorization } from '../auth/index';
-import type { GatewayInspection } from '../invitations/index';
+import type { AdmissionService, GatewayInspection } from '../invitations/index';
 import { createControlStore } from '../runtime/control-store';
-import { createJoinStore, hashPollSecret, openCredentials, type JoinRecord } from './store';
+import { createJoinStore, hashPollSecret, openCredentials, sealInvite, type JoinRecord } from './store';
 import { agentIdentity, type AgentProvisioner } from './provision';
 import { renameAgent } from './rename';
 import { createAgentJoinHumanHandlers } from './human-routes';
@@ -16,13 +19,14 @@ import { durableStores } from './testing/store';
 const secret = 'invitation-secret-with-more-than-32-bytes';
 const credentials = { homeserver: 'https://matrix.test', userId: '@agent:matrix.test', accessToken: 'token', deviceId: 'DEVICE', roomId: '!room:matrix.test' };
 
-async function fixture(options: { username?: string; harness?: string; email?: string } = {}) {
+async function fixture(options: { username?: string; harness?: string; email?: string; invite?: boolean; issuer?: string; label?: string } = {}) {
   let now = Date.parse('2026-10-01T12:00:00.000Z'); const clock = () => now;
   const blobs = durableStores();
   const store = createControlStore({ records: blobs.storeFor('records'), operations: blobs.storeFor('operations'), clock });
   const joins = createJoinStore({ store, clock, random: randomBytes });
   const joinId = randomBytes(16).toString('base64url');
-  const record: JoinRecord = { joinId, pollSecretHash: hashPollSecret('poll'), roomId: credentials.roomId, channelName: 'Channel', label: 'Claude', harness: options.harness ?? 'claude', state: 'pending', createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 600000).toISOString() };
+  const record: JoinRecord = { joinId, pollSecretHash: hashPollSecret('poll'), roomId: credentials.roomId, channelName: 'Channel', label: options.label ?? harnessInfo(options.harness ?? 'claude').modelName, harness: options.harness ?? 'claude', state: 'pending', createdAt: new Date(now).toISOString(), expiresAt: new Date(now + 600000).toISOString(),
+    ...(options.invite ? { sealedInvite: sealInvite(secret, joinId, 'inv_abcdefgh') } : {}), ...(options.issuer ? { issuerOwnerId: options.issuer } : {}) };
   expect(await joins.create(record)).toBe('created');
   let ownerId = 'owner' as OwnerId;
   const principal = () => ({ ownerId, verifiedEmail: options.email ?? 'maya99@x' } as AuthPrincipal);
@@ -33,13 +37,18 @@ async function fixture(options: { username?: string; harness?: string; email?: s
     requireHumanMutation: vi.fn(async (): Promise<MutationAuthorization> => ({ kind: 'authorized', context: { principal: principal(), csrfToken: 'csrf' } })),
   };
   const roomNames: string[] = [];
+  const admission = {
+    inspect: vi.fn<AdmissionService['inspect']>(async () => 'eligible'),
+    admit: vi.fn<AdmissionService['admit']>(async () => ({ kind: 'ok', value: { outcome: 'joined', room: {} as never } })),
+  };
   const deps = { auth, joins, store, clock, random: randomBytes, sealSecret: secret,
+    admissionFor: vi.fn(async () => admission),
     roomMemberNames: vi.fn(async (): Promise<readonly string[] | null> => [...roomNames]),
     inspectMembership: vi.fn(async (): Promise<GatewayInspection> => ({ kind: 'joined', historyReady: true })),
     provisioner: { setDisplayName: vi.fn(async () => true), agentUserId: vi.fn<AgentProvisioner['agentUserId']>(() => credentials.userId), provision: vi.fn<AgentProvisioner['provision']>(async () => ({ kind: 'ok' as const, credentials })) },
   };
   const request = (method = 'GET', query = `joinId=${joinId}`) => new Request(`https://khala.test/api/human/agent-join?${query}`, { method });
-  return { deps, joins, store, record, joinId, request, roomNames, handlers: createAgentJoinHumanHandlers(deps), advance: () => { now += 600000; }, owner: (id: string) => { ownerId = id as OwnerId; } };
+  return { deps, admission, joins, store, record, joinId, request, roomNames, handlers: createAgentJoinHumanHandlers(deps), advance: () => { now += 600000; }, owner: (id: string) => { ownerId = id as OwnerId; } };
 }
 it('confirms, seals credentials and creates a permanent owner map through the real store', async () => {
   const f = await fixture();
@@ -84,7 +93,7 @@ it('checks authorization before looking up joins and maps auth rejections', asyn
   expect((await f.handlers.status(f.request())).status).toBe(401);
   f.deps.auth.authenticateRequest.mockResolvedValue({ kind: 'unavailable' }); expect((await f.handlers.view(f.request())).status).toBe(503);
 });
-it('enforces methods, exact query parameters, membership and expiry', async () => {
+it('enforces methods, exact query parameters and membership, and reports expiry on confirm', async () => {
   const f = await fixture();
   expect((await f.handlers.view(f.request('POST'))).status).toBe(405);
   expect((await f.handlers.confirm(f.request())).status).toBe(405);
@@ -93,13 +102,15 @@ it('enforces methods, exact query parameters, membership and expiry', async () =
   f.deps.inspectMembership.mockResolvedValue({ kind: 'unavailable' }); expect((await f.handlers.status(f.request())).status).toBe(503);
   f.deps.inspectMembership.mockResolvedValue({ kind: 'joined', historyReady: true }); f.advance();
   expect(await (await f.handlers.view(f.request())).json()).toMatchObject({ state: 'expired' });
-  expect((await f.handlers.confirm(f.request('POST'))).status).toBe(404);
+  { const expired = await f.handlers.confirm(f.request('POST')); expect(expired.status).toBe(200); expect(await expired.json()).toMatchObject({ state: 'expired' }); }
+  // A non-member learns nothing about an expired request.
+  f.deps.inspectMembership.mockResolvedValue({ kind: 'absent' }); expect((await f.handlers.confirm(f.request('POST'))).status).toBe(403);
 });
-it('maps claimed to confirmed and keeps ready visible after expiry', async () => {
+it('reports claimed and ready as they are, even after expiry', async () => {
   for (const state of ['claimed', 'ready'] as const) {
     const f = await fixture(); const read = await f.joins.read(f.joinId); if (read.kind !== 'found') throw Error();
     await f.joins.replace(f.joinId, read.revision, { ...read.record, state, ownerId: 'owner', agentUserId: credentials.userId }, 'test'); f.advance();
-    expect(await (await f.handlers.status(f.request())).json()).toMatchObject({ state: state === 'claimed' ? 'confirmed' : 'ready', agentUserId: credentials.userId });
+    expect(await (await f.handlers.status(f.request())).json()).toMatchObject({ state, agentUserId: credentials.userId });
     expect((await f.handlers.confirm(f.request('POST'))).status).toBe(200);
     expect(f.deps.provisioner.provision).not.toHaveBeenCalled();
   }
@@ -140,7 +151,7 @@ it('fails closed on an unresolved final confirmation conflict', async () => {
 it('shows expired confirmed records with identity and refuses confirmation', async () => {
   const f = await fixture(); await f.handlers.confirm(f.request('POST')); f.advance();
   expect(await (await f.handlers.status(f.request())).json()).toMatchObject({ state: 'expired', agentUserId: credentials.userId });
-  expect((await f.handlers.confirm(f.request('POST'))).status).toBe(404);
+  { const expired = await f.handlers.confirm(f.request('POST')); expect(expired.status).toBe(200); expect(await expired.json()).toMatchObject({ state: 'expired' }); }
 });
 
 it('assigns the profile-based name, previews it and persists the owner index', async () => {
@@ -191,7 +202,7 @@ it('does not fail confirmation when the owner index is unavailable', async () =>
 it('refuses confirmation if provisioning crosses the join deadline', async () => {
   const f = await fixture({ username: 'Kevin' });
   f.deps.provisioner.provision.mockImplementationOnce(async () => { f.advance(); return { kind: 'ok', credentials }; });
-  expect((await f.handlers.confirm(f.request('POST'))).status).toBe(404);
+  { const expired = await f.handlers.confirm(f.request('POST')); expect(expired.status).toBe(200); expect(await expired.json()).toMatchObject({ state: 'expired' }); }
 });
 
 it('keeps one hosted identity and its rename across fresh join requests for the same session', async () => {
@@ -204,7 +215,10 @@ it('keeps one hosted identity and its rename across fresh join requests for the 
   expect(identityId).toMatch(/^session\.[a-f0-9]{64}$/);
   expect(await renameAgent(f.deps, 'owner' as OwnerId, credentials.userId, 'Reviewer')).toBe('ok');
   const nextId = randomBytes(16).toString('base64url');
-  await f.joins.create({ ...f.record, joinId: nextId, sessionId: 'thread-1', rejoinSecretHash: hashPollSecret('S'.repeat(43)) });
+  // A session title set after the first join never renames the existing agent.
+  await f.joins.create({ ...f.record, joinId: nextId, label: 'New-Title', sessionId: 'thread-1', rejoinSecretHash: hashPollSecret('S'.repeat(43)) });
+  // The confirm page shows the name the rejoin will get, not the new title.
+  expect(await (await f.handlers.view(f.request('GET', `joinId=${nextId}`))).json()).toMatchObject({ state: 'pending', label: 'Reviewer' });
   const rejoined = await f.handlers.confirm(f.request('POST', `joinId=${nextId}`));
   expect(rejoined.status).toBe(200);
   expect(await rejoined.json()).toMatchObject({ label: 'Reviewer', agentUserId: credentials.userId });
@@ -305,6 +319,13 @@ it('previews and confirms the lowest free number when someone in the channel hol
   expect(f.deps.provisioner.provision).toHaveBeenCalledWith(expect.objectContaining({ label: 'Kevin-Codex-2' }));
   expect(f.deps.roomMemberNames).toHaveBeenCalledWith('owner', credentials.roomId);
 });
+it('previews and confirms the session-title label, numbered when someone in the channel holds it', async () => {
+  const f = await fixture({ username: 'Kevin', harness: 'codex', label: 'PC-Kevin' });
+  f.roomNames.push('pc-kevin');
+  expect(await (await f.handlers.view(f.request())).json()).toMatchObject({ state: 'pending', label: 'PC-Kevin-2' });
+  expect(await (await f.handlers.confirm(f.request('POST'))).json()).toMatchObject({ state: 'confirmed', label: 'PC-Kevin-2' });
+  expect(f.deps.provisioner.provision).toHaveBeenCalledWith(expect.objectContaining({ label: 'PC-Kevin-2' }));
+});
 it('lets the same default name exist in another channel', async () => {
   const f = await fixture({ username: 'Kevin', harness: 'codex' });
   // Another owner's Kevin-Codex in some other channel is invisible here: only this channel's members count.
@@ -341,7 +362,7 @@ it('auto-confirms a saved hosted session after one human approval, even after jo
     policy: { v: 1, kind: 'link', history: 'none' }, status: 'active', expiresAt: null, lastAuthorizedOperationDigest: null,
   }, expiresAt: null } });
   const agents = () => createAgentJoinAgentHandlers({ ...f.deps, origin: 'https://khala.test', secret,
-    roomName: async () => 'Channel', autoConfirm: createAgentJoinHumanHandlers(f.deps).autoConfirm });
+    roomName: async () => 'Channel', inviteAgent: async () => true, announceRejoin: async () => true, autoConfirm: createAgentJoinHumanHandlers(f.deps).autoConfirm });
   const create = async (overrides = {}) => {
     const response = await agents().create(new Request('https://khala.test/api/agent/join', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
       link: `https://khala.test/join/${ref}`, harness: 'codex', label: 'Codex', sessionId: 'thread-1', rejoinSecret: 'S'.repeat(43), ...overrides,
@@ -376,6 +397,63 @@ it('auto-confirms a saved hosted session after one human approval, even after jo
   const read = await f.joins.read(removedId);
   expect(read.kind === 'found' && read.record.state).toBe('pending');
   expect(f.deps.provisioner.provision).toHaveBeenCalledTimes(2);
+  // Rejoins confirm automatically and never admit a human, even with a sealed invite and no membership.
+  expect(f.deps.admissionFor).not.toHaveBeenCalled();
+});
+
+it('lets a signed-in non-member join and add the agent in one click, by the same rules as /join', async () => {
+  const f = await fixture({ invite: true });
+  let member = false;
+  f.deps.inspectMembership.mockImplementation(async () => member ? { kind: 'joined', historyReady: true } : { kind: 'absent' });
+  f.admission.admit.mockImplementation(async () => { member = true; return { kind: 'ok', value: { outcome: 'joined', room: {} as never } }; });
+  const view = await f.handlers.view(f.request());
+  expect(view.status).toBe(200);
+  expect(await view.json()).toMatchObject({ state: 'pending', access: 'join' });
+  expect(f.admission.inspect).toHaveBeenCalledExactlyOnceWith('inv_abcdefgh');
+  expect(f.admission.admit).not.toHaveBeenCalled();
+  const confirmed = await f.handlers.confirm(f.request('POST'));
+  expect(confirmed.status).toBe(200);
+  expect(await confirmed.json()).toMatchObject({ state: 'confirmed', agentUserId: credentials.userId });
+  expect(f.admission.admit).toHaveBeenCalledExactlyOnceWith({ operationId: expect.stringMatching(new RegExp(`^agent-join\\.${f.joinId}\\.[a-f0-9]{16}$`)),
+    inviteRef: 'inv_abcdefgh', deviceId: `agent-join.${f.joinId}` });
+  // Already a member now: a repeat confirm never admits again, and no response carries the invite.
+  expect((await f.handlers.confirm(f.request('POST'))).status).toBe(200);
+  expect(f.admission.admit).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(await (await f.handlers.view(f.request())).json())).not.toContain('inv_');
+});
+
+it.each([
+  ['identity_mismatch', 403, 'wrong_account'],
+  ['expired', 410, 'invite_unavailable'],
+  ['revoked', 410, 'invite_unavailable'],
+  ['forbidden', 403, 'not_member'],
+  ['unavailable', 503, 'unavailable'],
+] as const)('refuses a non-member whose invite admission is %s, provisioning nothing', async (code, status, error) => {
+  const f = await fixture({ invite: true });
+  f.deps.inspectMembership.mockResolvedValue({ kind: 'absent' });
+  if (code !== 'forbidden') f.admission.inspect.mockResolvedValue(code);
+  f.admission.admit.mockResolvedValue(code === 'unavailable' ? { kind: 'unavailable', retryable: true } : { kind: 'rejected', code });
+  if (code !== 'forbidden') {
+    const view = await f.handlers.view(f.request());
+    expect([view.status, await view.json()]).toEqual([status, { error }]);
+  }
+  const confirmed = await f.handlers.confirm(f.request('POST'));
+  expect([confirmed.status, await confirmed.json()]).toEqual([status, { error }]);
+  expect(f.deps.provisioner.provision).not.toHaveBeenCalled();
+  const read = await f.joins.read(f.joinId);
+  expect(read.kind === 'found' && read.record.ownerId).toBeUndefined();
+});
+
+it('keeps legacy joins without a sealed invite as not_member, and never admits members', async () => {
+  const legacy = await fixture();
+  legacy.deps.inspectMembership.mockResolvedValue({ kind: 'absent' });
+  expect((await legacy.handlers.view(legacy.request())).status).toBe(403);
+  expect((await legacy.handlers.confirm(legacy.request('POST'))).status).toBe(403);
+  expect(legacy.deps.admissionFor).not.toHaveBeenCalled();
+  const member = await fixture({ invite: true });
+  expect(await (await member.handlers.view(member.request())).json()).not.toHaveProperty('access');
+  expect((await member.handlers.confirm(member.request('POST'))).status).toBe(200);
+  expect(member.deps.admissionFor).not.toHaveBeenCalled();
 });
 
 async function enableRejoin(f: Awaited<ReturnType<typeof fixture>>) {
@@ -419,6 +497,24 @@ it('requires fresh human approval after observing owner membership loss, even if
   expect(await f.handlers.autoConfirm(resumedId)).toBe(true);
   const resumed = await f.joins.read(resumedId);
   expect(resumed.kind === 'found' && resumed.record.state).toBe('confirmed');
+});
+
+it('never auto-rejoins a removed agent; only a fresh human confirm re-adds it (#1396)', async () => {
+  const f = await fixture({ username: 'Kevin', harness: 'codex' });
+  await enableRejoin(f);
+  expect((await f.handlers.confirm(f.request('POST'))).status).toBe(200);
+  const status = createAgentSessionStatusHandler(f.store);
+  const removed = async () => (await (await status(new Request('https://khala.test/api/agent/session/status', { headers: { authorization: 'Bearer token' } }))).json() as { removed: boolean }).removed;
+  expect(await removed()).toBe(false);
+  expect(await setAgentRemoved(f.store, credentials.roomId as RoomId, credentials.userId, true)).toBe(true);
+  expect(await removed()).toBe(true);
+  const joinId = await nextRejoin(f);
+  expect(await f.handlers.autoConfirm(joinId)).toBe(true);
+  const read = await f.joins.read(joinId);
+  expect(read.kind === 'found' && read.record.state).toBe('pending');
+  expect(f.deps.provisioner.provision).toHaveBeenCalledTimes(1);
+  expect((await f.handlers.confirm(f.request('POST', `joinId=${joinId}`))).status).toBe(200);
+  expect(await removed()).toBe(false);
 });
 
 it('refreshes the owner label from the current profile when auto-confirming', async () => {
@@ -465,4 +561,33 @@ it('confirms an unregistered Cline agent through the hosted join store', async (
   expect(f.deps.provisioner.provision).toHaveBeenCalledWith(expect.objectContaining({ label: 'kevin-Agent' }));
   const map = await f.store.read(agentOwnerRecordKey(credentials.userId));
   expect(map.kind === 'record' && map.record.value).toMatchObject({ label: 'kevin-Agent', harness: 'cline' });
+});
+
+it('Approve joins off: only the member who issued the agent\'s link gets a no-click confirm', async () => {
+  const f = await fixture({ issuer: 'owner', invite: true });
+  const access = async () => (await (await f.handlers.view(f.request())).json() as { access?: string }).access;
+  // Off by default: the issuing member's page confirms without a click; confirming still binds to them.
+  expect(await access()).toBe('auto');
+  // On: every agent join waits for the explicit Confirm click.
+  expect(await writeApproveJoins(f.store, credentials.roomId as RoomId, true)).toBe(true);
+  expect(await access()).toBeUndefined();
+  expect(await writeApproveJoins(f.store, credentials.roomId as RoomId, false)).toBe(true);
+  expect(await access()).toBe('auto');
+  // Another member opening the page still clicks.
+  f.owner('member-b');
+  expect(await access()).toBeUndefined();
+  // A rotated or revoked link keeps the click.
+  f.owner('owner');
+  f.admission.inspect.mockResolvedValueOnce('revoked');
+  expect(await access()).toBeUndefined();
+  // A non-member is never admitted without clicking, even when they issued the link: admission rules are unchanged.
+  f.owner('owner');
+  f.deps.inspectMembership.mockResolvedValue({ kind: 'absent' });
+  expect(await access()).toBe('join');
+  f.admission.inspect.mockResolvedValue('revoked');
+  expect((await f.handlers.view(f.request())).status).toBe(410);
+  // Once confirmed, the hint is gone.
+  f.deps.inspectMembership.mockResolvedValue({ kind: 'joined', historyReady: true });
+  expect((await f.handlers.confirm(f.request('POST'))).status).toBe(200);
+  expect(await access()).toBeUndefined();
 });

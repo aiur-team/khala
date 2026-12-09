@@ -1,4 +1,4 @@
-import { type AgentCredentials, type AgentJoinCreated } from '@khala/contracts/m1/agent-join';
+import { AGENT_REJOIN_ROTATION_HEADER, type AgentCredentials, type AgentJoinCreated } from '@khala/contracts/m1/agent-join';
 import { harnessInfo, isHarnessId, type HarnessId } from '@khala/contracts/m1/harness';
 import { restartHelper } from './local/lifecycle';
 import { validateAgentName } from '@khala/contracts/messaging/agent-names';
@@ -45,17 +45,17 @@ function gatewayError(status: number, code: unknown): void {
   if (status === 503 && code === 'feature_unavailable') fail('feature_unavailable');
   if (status === 503 && code === 'unavailable') fail('unavailable');
 }
-async function post(url: URL, origin: string, body: unknown, deps: FetchDeps, pollSecret?: string): Promise<Response> {
+async function post(url: URL, origin: string, body: unknown, deps: FetchDeps, pollSecret?: string, extraHeaders: Record<string, string> = {}): Promise<Response> {
   try {
     return await (deps.fetch ?? fetch)(url.href, {
       method: 'POST', headers: { 'content-type': 'application/json', origin,
-        ...(pollSecret === undefined ? {} : { authorization: `Bearer ${pollSecret}` }) },
+        ...(pollSecret === undefined ? {} : { authorization: `Bearer ${pollSecret}` }), ...extraHeaders },
       body: JSON.stringify(body),
     });
   } catch { return fail('network'); }
 }
 
-export async function requestJoin(input: { link: string; harness: HarnessId; label: string; sessionId?: string; rejoinSecret?: string }, deps: FetchDeps = {}): Promise<AgentJoinCreated & { origin: string }> {
+export async function requestJoin(input: { link: string; harness: HarnessId; label: string; sessionId?: string; rejoinSecret?: string; roomId?: string }, deps: FetchDeps = {}): Promise<AgentJoinCreated & { origin: string }> {
   const parsed = parseChannelLink(input.link);
   if (!parsed) throw new KhalaClientError('invalid_link', 'invalid_link');
   if (!isHarnessId(input.harness)) fail('invalid_harness');
@@ -68,6 +68,15 @@ export async function requestJoin(input: { link: string; harness: HarnessId; lab
   let response = await post(url, origin, rejoin ? { ...base, sessionId: input.sessionId, rejoinSecret: input.rejoinSecret } : base, deps);
   let body = await json(response);
   let code = serverCode(body);
+  if (response.status === 404 && code === 'link_unavailable' && input.sessionId && input.rejoinSecret && input.roomId) {
+    const rejoinResponse = await post(new URL('/api/agent/rejoin', origin), origin,
+      { roomId: input.roomId, harness: input.harness, label: label.name, sessionId: input.sessionId, rejoinSecret: input.rejoinSecret }, deps, undefined,
+      { [AGENT_REJOIN_ROTATION_HEADER]: '1' });
+    body = await json(rejoinResponse);
+    code = serverCode(body);
+    if (rejoinResponse.status === 404 && code === 'rejoin_unavailable') throw new KhalaClientError('link_unavailable', 'reinvite_needed');
+    response = rejoinResponse;
+  }
   // Release-order compatibility: control planes and machine-wide helpers released before rejoin
   // reject any extra join field with 400 invalid_link, before consuming the link. Retry once with
   // the original three-field body, which costs only the rejoin (a fresh "-N" member). A server that
@@ -94,6 +103,9 @@ export async function requestJoin(input: { link: string; harness: HarnessId; lab
     }
   }
   if (response.status !== 201) {
+    if (rejoin && (code === 'rejoin_unavailable' || input.roomId !== undefined && response.status === 404 && code === 'route_not_found')) {
+      throw new KhalaClientError('link_unavailable', 'reinvite_needed', { reason: 'reinvite_needed' });
+    }
     if (response.status === 400 && code === 'invalid_link') throw new KhalaClientError('invalid_link', 'invalid_link');
     if (response.status === 400 && (code === 'invalid_label' || code === 'invalid_harness')) fail(code);
     if (response.status === 404) {
@@ -109,7 +121,8 @@ export async function requestJoin(input: { link: string; harness: HarnessId; lab
   if (!nonempty(joinId) || !nonempty(pollSecret) || !nonempty(confirmUrl)
     || !confirm || confirm.origin !== origin || confirm.pathname !== '/agent/confirm'
     || !nonempty(expiresAt) || !Number.isFinite(Date.parse(expiresAt))) fail('protocol');
-  return { joinId, pollSecret, confirmUrl, expiresAt, origin, ...(body['autoConfirmed'] === true ? { autoConfirmed: true as const } : {}) };
+  return { joinId, pollSecret, confirmUrl, expiresAt, origin, ...(body['autoConfirmed'] === true ? { autoConfirmed: true as const } : {}),
+    ...(typeof body['rejoinSecret'] === 'string' ? { rejoinSecret: body['rejoinSecret'] } : {}) };
 }
 
 function endpoint(input: JoinSession, path: string): URL {
@@ -193,12 +206,25 @@ async function pollUntilDeadline(input: JoinSession, options: PollOptions): Prom
   }
 }
 
-export async function reportReady(input: JoinSession, deps: FetchDeps = {}): Promise<void> {
-  const response = await post(endpoint(input, '/api/agent/join/ready'), input.origin, {}, deps, input.pollSecret);
-  if (response.status === 204) return;
-  const code = serverCode(await json(response));
-  if (response.status === 404) fail('ready_not_found');
-  if (response.status === 409) fail('not_confirmed');
-  gatewayError(response.status, code);
+/** A failed server-side invite (503 unavailable) or a rate limit (429) leaves the join claimed, so ready
+ * is retried with backoff until the invite window ends. */
+export async function reportReady(input: JoinSession, deps: FetchDeps & Pick<PollOptions, 'sleep' | 'now' | 'signal' | 'timeoutMs'> = {}): Promise<void> {
+  const now = deps.now ?? Date.now;
+  const deadline = now() + (deps.timeoutMs ?? 120_000);
+  for (let delay = 1000; ; delay = Math.min(delay * 2, 15_000)) {
+    const response = await post(endpoint(input, '/api/agent/join/ready'), input.origin, {}, deps, input.pollSecret);
+    if (response.status === 204) return;
+    const code = serverCode(await json(response));
+    if ((response.status === 429 || response.status === 503 && code === 'unavailable') && now() + delay <= deadline) {
+      try { await (deps.sleep ?? sleep)(delay, deps.signal); } catch { fail('network'); }
+      continue;
+    }
+    readyError(response.status, code);
+  }
+}
+function readyError(status: number, code: unknown): never {
+  if (status === 404) fail('ready_not_found');
+  if (status === 409) fail('not_confirmed');
+  gatewayError(status, code);
   fail('protocol');
 }

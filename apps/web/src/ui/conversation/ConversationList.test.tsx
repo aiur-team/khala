@@ -117,6 +117,11 @@ describe('ConversationList', () => {
       .toContain('<span>3 unread</span><button type="button" class="kh-ib sm" aria-label="New channel"></button></div>');
   });
 
+  it('places Sync devices after the scrollable channel rows', () => {
+    const html = render([release], { onSyncDevices: vi.fn() });
+    expect(html).toMatch(/<div class="kh-convos">.*Release 0\.9 go \/ no-go.*<\/div><div class="kh-list-foot"><button type="button" class="kh-sync-devices">Sync devices<\/button><\/div>$/su);
+  });
+
   it('searches the preview text as well as the title', () => {
     const other = { ...release, id: 'other', title: 'Design', preview: 'Looks good.' };
     const html = render([release, other], { query: 'FIXES' });
@@ -127,8 +132,47 @@ describe('ConversationList', () => {
   it('renders each list state', () => {
     const loading = render([], { status: 'loading' });
     expect(loading.match(/class="kh-cv kh-cv-skel"/gu)).toHaveLength(3);
+    // Loading shimmers the title, count and search (even with search off) and shows no visible label.
+    expect(loading).toContain('<div class="kh-list-head"><b class="kh-skel" aria-hidden="true">Channels</b><span class="kh-skel" aria-hidden="true">');
+    expect(loading).toContain('<div class="kh-search kh-skel" aria-hidden="true"></div>');
+    expect(render([], { status: 'loading', showSearch: false })).toContain('kh-search kh-skel');
+    expect(loading).not.toContain('0 unread</span>');
+    expect(loading.replace('<span class="sr-only" role="status">Loading channels…</span>', '')).not.toMatch(/role="(status|alert)"/u);
     expect(render([], { status: 'error' })).toContain('<div class="kh-cv-empty" role="alert">Channels are unavailable. Try reloading.</div>');
     expect(render([])).toContain('<div class="kh-cv-empty" role="status">No channels yet.</div>');
     expect(render([release], { query: 'nothing here' })).toContain('<div class="kh-cv-empty" role="status">No channels match.</div>');
+  });
+
+  describe('archiving', () => {
+    const quiet: ConversationSummary = { ...bare, id: '!q:khala.local', title: 'Quiet', unreadCount: null };
+    const archivedRead: ConversationSummary = { ...quiet, id: '!a:khala.local', title: 'Old project', archived: true };
+    const archivedUnread: ConversationSummary = { ...archivedRead, unreadCount: 2 };
+    const props = { onArchive: vi.fn(), onOpenArchived: vi.fn() };
+
+    it('hides archived channels from the index and its unread count', () => {
+      const html = render([quiet, archivedUnread], props);
+      expect(html).toContain('Quiet');
+      expect(html).not.toContain('data-kh-convo="!a:khala.local"');
+      expect(html).toContain('<span>0 unread</span>');
+    });
+
+    it('gives each row an Archive action only when archiving is available', () => {
+      expect(render([quiet], props)).toContain('aria-label="Archive Quiet"');
+      expect(render([quiet])).not.toContain('kh-cv-archive');
+    });
+
+    it('shows the Archived channels row last, with an unread dot, only while an archived channel is unread', () => {
+      const html = render([quiet, archivedUnread], props);
+      expect(html).toMatch(/<button type="button" class="kh-cv unread kh-cv-archived"[^>]*>.*<span class="kh-cv-unread"><\/span>.*Archived channels.*<\/button><\/div>$/su);
+      expect(html.indexOf('kh-cv-archived')).toBeGreaterThan(html.indexOf('Quiet'));
+      expect(render([quiet, archivedRead], props)).not.toContain('Archived channels');
+      expect(render([quiet, archivedUnread])).not.toContain('Archived channels');
+    });
+
+    it('keeps the Archived channels row when only archived channels exist', () => {
+      const html = render([archivedUnread], props);
+      expect(html).toContain('No channels yet.');
+      expect(html).toContain('Archived channels');
+    });
   });
 });

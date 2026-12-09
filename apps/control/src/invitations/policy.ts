@@ -96,3 +96,14 @@ function nonempty(value: JsonValue | undefined): value is string {
 function isObject(value: JsonValue | undefined): value is { readonly [key: string]: JsonValue } {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+
+/** A new link lives 24 hours unless its creator picks a lifetime; no link outlives 7 days. */
+export const DEFAULT_INVITE_LIFETIME_MS = 24 * 60 * 60 * 1_000;
+export const MAX_INVITE_LIFETIME_MS = 7 * DEFAULT_INVITE_LIFETIME_MS;
+export const INVITE_LIFETIME_ERROR = 'lifetimeMs must be a whole number of milliseconds above zero and at most 7 days (604800000)';
+
+/** Null when `value` is an allowed invite lifetime, else the client-facing reason. */
+export function inviteLifetimeError(value: unknown): string | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= MAX_INVITE_LIFETIME_MS
+    ? null : INVITE_LIFETIME_ERROR;
+}

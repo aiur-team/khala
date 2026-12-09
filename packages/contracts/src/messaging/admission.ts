@@ -11,7 +11,7 @@ export type ShareGrant = Readonly<{
   inviteRef: string;
   /** Absolute `https:` URL; `http:` only for loopback development hosts. */
   shareUrl: string;
-  /** UTC RFC 3339, or `null` when the substrate imposes no expiry. */
+  /** UTC RFC 3339. Hosted links always expire; `null` only from a substrate with no expiry (local mode). */
   expiresAt: string | null;
 }>;
 
@@ -42,7 +42,8 @@ export type AdmissionPolicy =
 
 export interface AdmissionPort {
   share(
-    input: Readonly<{ operationId: string; roomId: RoomId; policy?: AdmissionPolicy }>,
+    /** `lifetimeMs` omitted means the server default (24 hours); the server refuses more than 7 days. */
+    input: Readonly<{ operationId: string; roomId: RoomId; policy?: AdmissionPolicy; lifetimeMs?: number }>,
     options?: CallOptions,
   ): Promise<OperationResult<ShareGrant, AdmissionRejection>>;
   inspect(inviteRef: string, options?: CallOptions): Promise<InviteState>;

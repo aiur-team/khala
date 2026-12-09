@@ -1,14 +1,18 @@
 import type { AgentJoinView } from '@khala/contracts/m1/agent-join';
-import type { AgentInvitePort, AgentJoinError, AgentJoinPort, AgentJoinResult } from './ports';
+import type { AgentJoinError, AgentJoinPort, AgentJoinResult } from './ports';
 
-export type AgentConfirmError = AgentJoinError | 'expired' | 'ready_timeout' | 'invite_failed';
+/** `not_picked_up`: the agent never took its credentials; `not_finished`: it took them but never became ready. */
+export type AgentConfirmError = AgentJoinError | 'expired' | 'not_picked_up' | 'not_finished';
 export type AgentConfirmSnapshot =
   | Readonly<{ state: 'loading' }>
-  | Readonly<{ state: 'review' | 'connecting' | 'done'; view: AgentJoinView }>
+  | Readonly<{ state: 'review' | 'done'; view: AgentJoinView }>
+  /** `slow`: still waiting after `slowMs`; the page keeps polling. */
+  | Readonly<{ state: 'connecting'; view: AgentJoinView; slow?: true }>
   | Readonly<{ state: 'error'; code: AgentConfirmError; view?: AgentJoinView }>;
 
+// The agent keeps trying to become ready for about 150 s, so the page waits longer than that.
 export function createAgentConfirmController({
-  joinId, port, invite, pollMs = 1000, readyTimeoutMs = 60_000,
+  joinId, port, pollMs = 1000, slowMs = 60_000, readyTimeoutMs = 180_000, autoConfirmMs = 3000,
   now = () => Date.now(),
   setTimer = (callback: () => void, delay: number) => {
     const timer = setTimeout(callback, delay);
@@ -17,9 +21,10 @@ export function createAgentConfirmController({
 }: {
   joinId: string;
   port: AgentJoinPort;
-  invite: AgentInvitePort;
   pollMs?: number;
+  slowMs?: number;
   readyTimeoutMs?: number;
+  autoConfirmMs?: number;
   now?: () => number;
   setTimer?: (callback: () => void, delay: number) => () => void;
 }) {
@@ -61,39 +66,32 @@ export function createAgentConfirmController({
     catch { return { kind: 'error', code: 'unavailable' }; }
   }
 
-  async function addAgent(view: AgentJoinView) {
-    const token = endOperation();
-    publish({ state: 'connecting', view });
-    if (!view.agentUserId) { error('unavailable', view); return; }
-    let added = false;
-    try { added = await invite(view.roomId, view.agentUserId); } catch { /* Retry invite only. */ }
-    if (!current(token)) return;
-    if (added) publish({ state: 'done', view });
-    else error('invite_failed', view);
-  }
-
   function poll(view: AgentJoinView) {
     const token = endOperation();
     let latest = view;
-    const deadline = now() + readyTimeoutMs;
-    publish({ state: 'connecting', view });
+    const started = now();
+    const deadline = started + readyTimeoutMs;
+    const connecting = () => publish({ state: 'connecting', view: latest, ...(now() - started >= slowMs ? { slow: true as const } : {}) });
+    const timeout = () => error(latest.state === 'claimed' || latest.state === 'ready' ? 'not_finished' : 'not_picked_up', latest);
+    connecting();
     // A separate deadline also bounds an unresolved status request.
     cancelDeadline = setTimer(() => {
-      if (current(token)) error('ready_timeout', latest);
+      if (current(token)) timeout();
     }, readyTimeoutMs);
     function schedule() {
       cancelPoll = setTimer(() => { void tick(); }, Math.min(pollMs, Math.max(0, deadline - now())));
     }
     async function tick() {
       if (!current(token)) return;
-      if (now() >= deadline) { error('ready_timeout', latest); return; }
+      if (now() >= deadline) { timeout(); return; }
       const result = await request(signal => port.status(joinId, signal));
       if (!current(token)) return;
       if (result.kind === 'error') { error(result.code, latest); return; }
       latest = result.view;
       if (latest.state === 'expired') { error('expired', latest); return; }
-      if (latest.state === 'ready') { await addAgent(latest); return; }
-      publish({ state: 'connecting', view: latest });
+      // The server invites the agent before it reports ready.
+      if (latest.state === 'ready') { endOperation(); publish({ state: 'done', view: latest }); return; }
+      connecting();
       schedule();
     }
     schedule();
@@ -106,12 +104,29 @@ export function createAgentConfirmController({
       case 'pending':
         // A lost confirmation response may still have reached the server.
         if (confirmAttempted) poll(view);
-        else publish({ state: 'review', view });
+        else {
+          publish({ state: 'review', view });
+          // Approve joins is off and this member issued the agent's link: confirm without a click,
+          // after a short window in which the page names the agent and offers Cancel.
+          if (view.access === 'auto') cancelPoll = setTimer(() => { void confirm(); }, autoConfirmMs);
+        }
         break;
-      case 'confirmed': poll(view); break;
-      case 'ready': void addAgent(view); break;
+      case 'confirmed': case 'claimed': poll(view); break;
+      case 'ready': publish({ state: 'done', view }); break;
       case 'expired': error('expired', view); break;
     }
+  }
+
+  async function confirm() {
+    if (disposed || snapshot.state !== 'review' || confirmAttempted) return;
+    confirmAttempted = true;
+    const view = snapshot.view;
+    const token = endOperation();
+    publish({ state: 'connecting', view });
+    const result = await request(signal => port.confirm(joinId, signal));
+    if (!current(token)) return;
+    if (result.kind === 'error') error(result.code, view);
+    else accept(result);
   }
 
   async function load() {
@@ -133,26 +148,21 @@ export function createAgentConfirmController({
       started = true;
       void load();
     },
-    async confirm() {
-      if (disposed || snapshot.state !== 'review' || confirmAttempted) return;
-      confirmAttempted = true;
-      const view = snapshot.view;
-      const token = endOperation();
-      publish({ state: 'connecting', view });
-      const result = await request(signal => port.confirm(joinId, signal));
-      if (!current(token)) return;
-      if (result.kind === 'error') error(result.code, view);
-      else accept(result);
+    confirm,
+    /** Stops a pending no-click confirm; the page then waits for Confirm as usual. */
+    cancelAuto() {
+      if (disposed || snapshot.state !== 'review' || snapshot.view.access !== 'auto') return;
+      // eslint-disable-next-line @typescript-eslint/no-unused-vars -- drops access from the view
+      const { access: _auto, ...view } = snapshot.view;
+      endOperation();
+      publish({ state: 'review', view });
     },
+    /** Rereads the join after an outage: a confirmed join resumes polling, a pending one waits for Confirm. */
     retry() {
-      if (disposed || snapshot.state !== 'error') return;
-      const { code, view } = snapshot;
-      if (code === 'invite_failed' && view) void addAgent(view);
-      else if (code === 'ready_timeout' && view) poll(view);
-      else if (code === 'unavailable' || code === 'signed_out') {
-        if (confirmAttempted && view) poll(view);
-        else void load();
-      }
+      if (disposed || snapshot.state !== 'error' || snapshot.code !== 'unavailable') return;
+      // Confirm is idempotent, so a join still pending after a failed confirm may be confirmed again.
+      confirmAttempted = false;
+      void load();
     },
     dispose() {
       if (disposed) return;

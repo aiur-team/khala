@@ -3,13 +3,14 @@
 
 import { useEffect, useId, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { harnessInfo } from '@khala/contracts/m1/harness';
-import type { ListeningMode } from '@khala/contracts/m1/listening-mode';
+import { IDLE_MUTE_CHOICES, type IdleMuteMinutes, type ListeningMode } from '@khala/contracts/m1/listening-mode';
 import type { ParticipantId } from '@khala/contracts/messaging/ids';
 import { AGENT_NAME_MAX, checkName, type NameError } from '@khala/contracts/m1/names';
 import { Avatar } from '../../ui/khala/Avatar';
 import { colorSwatch } from '../../ui/khala/human-colors';
 import { harnessDisplayName, harnessLogo, initials } from '../../ui/khala/identity';
-import { AgentIcon, AsyncIcon, PencilIcon, SteerIcon, SyncIcon, XIcon } from '../../ui/khala/icons';
+import { AgentIcon, CheckIcon, PaletteIcon, PencilIcon, TrashIcon, XIcon } from '../../ui/khala/icons';
+import { MODE_COPY, ModeIcon, modeTip } from '../../ui/khala/ModeIcon';
 import { Popover } from '../../ui/khala/Popover';
 import { Segmented } from '../../ui/khala/Segmented';
 import type { AgentMember, ChannelMembers, HumanMember } from './members';
@@ -69,6 +70,7 @@ export function RenameAgent({ participantId, name, renameAgent, autoFocus = fals
     return () => cancelAnimationFrame(frame);
   }, [autoFocus]);
   const errorId = useId();
+  const inputId = useId();
   const [status, setStatus] = useState('');
   const [sending, setSending] = useState(false);
   // Aborts an in-flight rename when the pane closes or switches participant.
@@ -91,31 +93,58 @@ export function RenameAgent({ participantId, name, renameAgent, autoFocus = fals
     else setStatus(result.message);
   }
   return <form className="kh-d-rename" noValidate onSubmit={event => { event.preventDefault(); if (checked.ok && !sending) void submit(); }}>
+    <label className="kh-d-lbl" htmlFor={inputId}>Name</label>
     <div className="kh-row2">
-      <input className="kh-txt" aria-label={`Name for ${name}`} aria-describedby={message ? errorId : undefined}
+      <input id={inputId} className="kh-txt" aria-label={`Name for ${name}`} aria-describedby={message ? errorId : undefined}
         aria-invalid={checked.ok ? undefined : true} value={draft}
         onChange={event => { setDraft(event.target.value); setStatus(''); }} maxLength={AGENT_NAME_MAX} autoCapitalize="none" autoComplete="off"
         spellCheck={false} ref={input} />
-      <button type="submit" className="kh-btn pri" disabled={!checked.ok || sending}>{sending ? 'Renaming…' : 'Rename'}</button>
+      <button type="submit" className="kh-ib ok" aria-label="Rename" title="Rename" disabled={!checked.ok || sending}><CheckIcon /></button>
     </div>
     {message ? <p className="kh-d-rename-err" id={errorId} role="alert">{message}</p> : null}
   </form>;
 }
 
 /** Static or interactive avatar for a member. */
-export function MemberAvatar({ member, interactive = false, onClick }: Readonly<{
+export function MemberAvatar({ member, interactive = false, onClick, showStatus = false }: Readonly<{
   member: HumanMember | AgentMember;
   interactive?: boolean;
+  /** The roster row's connection dot (§6.1); other avatars omit it. */
+  showStatus?: boolean;
   onClick?: () => void;
 }>) {
   const shared = interactive ? { onClick: () => onClick?.() } : { static: true as const };
   if (member.kind === 'human') {
     return <Avatar kind="human" label={member.name} hue={member.hue} initials={member.initials}
-      swatch={colorSwatch(member.color)} tier={member.color?.tier} {...shared} />;
+      swatch={colorSwatch(member.color)} {...shared} />;
   }
   return <Avatar kind="agent" label={agentLabel(member)} hue={member.hue} ownerHue={member.ownerHue} ownerSwatch={colorSwatch(member.ownerColor)}
+    swatch={colorSwatch(member.color)}
     ownerInitials={member.ownerInitials} logo={member.harness ? harnessLogo(member.harness) : null}
-    initials={initials(member.name)} {...shared} />;
+    initials={initials(member.name)} status={showStatus ? statusDot(member.agent) : undefined} offline={stoppedTip(member.agent)} {...shared} />;
+}
+
+function statusDot(agent: AgentMember['agent']): 'on' | 'off' | 'away' | undefined {
+  return agent.connection === 'connected' ? 'on' : agent.connection === 'offline' ? agentLiveness(agent)!.state === 'away' ? 'away' : 'off' : undefined;
+}
+
+/** The tooltip for a not-running agent, which greys it; `undefined` otherwise. */
+export function stoppedTip(agent: AgentMember['agent'], now = Date.now()): string | undefined {
+  const liveness = agentLiveness(agent, now);
+  return liveness?.state === 'stopped' ? liveness.text : undefined;
+}
+
+/**
+ * An offline agent is `away` when it said why (a usage limit: still running) and `stopped` otherwise
+ * (a clean exit or a hard kill, even one that happened while away),
+ * with how long ago it was last alive. `null` while connected or unknown.
+ */
+export function agentLiveness(agent: AgentMember['agent'], now = Date.now()): { state: 'away' | 'stopped'; text: string } | null {
+  if (agent.connection !== 'offline') return null;
+  const minutes = agent.awaySince === undefined ? null : Math.max(0, Math.floor((now - agent.awaySince) / 60_000));
+  const span = minutes === null ? null : minutes < 60 ? `${minutes}m` : minutes < 48 * 60 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1440)}d`;
+  if (agent.awayReason) return { state: 'away', text: `Away — ${agent.awayReason}${span ? ` · ${span}` : ''}` };
+  return { state: 'stopped', text: `Not running${span ? ` — last seen ${span} ago` : ''}` };
 }
 
 /** `Claude`, or `Claude #a1b2` when another owner has an agent with the same name. */
@@ -131,31 +160,52 @@ export function AgentName({ agent }: Readonly<{ agent: AgentMember }>) {
 
 export const harnessName = (agent: AgentMember) => agent.harness ? harnessDisplayName(agent.harness) : 'Agent';
 
-export type SetModeHandler = (participantId: string, mode: ListeningMode) => Promise<'sent' | 'failed'>;
+/** `locked`, when given, sets or clears the owner's mode lock (the agent's set_mode then refuses);
+ * `idleMuteMin` sets the listener timeout. */
+export type SetModeHandler = (participantId: string, mode: ListeningMode, locked?: boolean, idleMuteMin?: IdleMuteMinutes) => Promise<'sent' | 'failed'>;
+
+const TIMEOUTS = IDLE_MUTE_CHOICES.map(minutes => ({ value: String(minutes),
+  label: minutes === 0 ? 'Off' : minutes < 60 ? `${minutes}m` : `${minutes / 60}h` }));
+
+/** The agent detail pane's listener timeout: no human message for this long mutes the agent, to save tokens. */
+export function ListenerTimeout({ agent, value, onChange }: Readonly<{
+  agent: AgentMember;
+  value: IdleMuteMinutes;
+  onChange(minutes: IdleMuteMinutes): Promise<'sent' | 'failed'>;
+}>) {
+  const [pending, setPending] = useState<IdleMuteMinutes | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => { if (pending === value) setPending(null); }, [pending, value]);
+  async function choose(minutes: IdleMuteMinutes): Promise<void> {
+    setPending(minutes);
+    setFailed(false);
+    if (await onChange(minutes).catch(() => 'failed' as const) === 'sent') return;
+    setPending(null);
+    setFailed(true);
+  }
+  return <>
+    <span className="kh-d-lbl" aria-hidden="true">Timeout</span>
+    <Segmented label={`Listener timeout for ${agentLabel(agent)}`} value={String(pending ?? value)} options={TIMEOUTS}
+      onChange={next => void choose(Number(next) as IdleMuteMinutes)} />
+    {failed ? <p className="kh-d-rename-err" role="alert">Not saved</p> : null}
+  </>;
+}
 
 /** How long a requested mode stays selected before an unconfirmed request reverts. */
 export const MODE_CONFIRM_MS = 15_000;
 
-// `KH_MODES` (source:4394): value, label, description.
-const MODE_COPY = [['steer', 'Steer', 'interrupts'], ['sync', 'Sync', 'next turn'], ['async', 'Async', 'on demand']] as const;
-const MODE_ICONS: Readonly<Record<ListeningMode, () => ReactNode>> = { steer: SteerIcon, sync: SyncIcon, async: AsyncIcon };
-const MODE_TIPS = Object.fromEntries(MODE_COPY.map(([value, label, desc]) => [value, `${label} · ${desc}`])) as Readonly<Record<ListeningMode, string>>;
-const modeTip = (mode: ListeningMode) => MODE_TIPS[mode];
 const MODES = MODE_COPY.map(([value]) => ({ value, label: <ModeIcon mode={value} />, tip: modeTip(value) }));
-
-function ModeIcon({ mode }: Readonly<{ mode: ListeningMode }>) {
-  const Icon = MODE_ICONS[mode];
-  return <Icon />;
-}
 
 /**
  * An owned agent's row with the live mode control. A chosen mode shows as
  * selected until the agent's member state reports it, or reverts after
  * `MODE_CONFIRM_MS`.
  */
-function ModeControl({ agent, mode, onSetMode, rename, children }: Readonly<{
+function ModeControl({ agent, mode, locked, onSetMode, rename, children }: Readonly<{
   agent: AgentMember;
   mode: ListeningMode;
+  /** The owner's mode lock; undefined hides the Lock mode toggle. */
+  locked: boolean | undefined;
   onSetMode: SetModeHandler;
   /** The row's Rename button, placed before the mode control. */
   rename: ReactNode;
@@ -173,6 +223,7 @@ function ModeControl({ agent, mode, onSetMode, rename, children }: Readonly<{
     : statusKind === 'offline' ? `${label} didn't confirm. It may be offline.`
     : statusKind === 'failed' ? `Couldn't send the mode change to ${label}. Try again.` : '';
   const shown = pending ?? mode;
+  const lockTip = locked ? ' · Locked' : '';
 
   useEffect(() => {
     if (pending === null || mode !== pending) return;
@@ -195,7 +246,7 @@ function ModeControl({ agent, mode, onSetMode, rename, children }: Readonly<{
   function moveFocus(event: KeyboardEvent<HTMLDivElement>): void {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
     event.preventDefault();
-    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"], [role="menuitemcheckbox"]')];
     const at = items.indexOf(document.activeElement as HTMLButtonElement);
     const step = event.key === 'ArrowDown' ? 1 : -1;
     items[(at + step + items.length) % items.length]?.focus();
@@ -214,6 +265,13 @@ function ModeControl({ agent, mode, onSetMode, rename, children }: Readonly<{
     setStatus('failed');
   }
 
+  async function toggleLock(): Promise<void> {
+    setMenuOpen(false);
+    anchor.current?.focus();
+    const result = await onSetMode(agent.participantId, shown, !locked).catch(() => 'failed' as const);
+    setStatus(result === 'sent' ? null : 'failed');
+  }
+
   /** A menu pick closes the menu and returns focus to the trigger, as Escape does. */
   function chooseFromMenu(next: ListeningMode): void {
     anchor.current?.focus();
@@ -224,14 +282,16 @@ function ModeControl({ agent, mode, onSetMode, rename, children }: Readonly<{
     <div className="kh-rrow">{children}<span className="kh-racts">
       {rename}
       <Segmented icon label={`Listening mode for ${label}`} value={shown} options={MODES} onChange={value => void choose(value)} />
-      <button ref={anchor} type="button" className="kh-ib sm kh-mode-btn" data-tip={modeTip(shown)} aria-haspopup="menu"
-        aria-expanded={menuOpen} aria-label={`Listening mode for ${label}: ${modeTip(shown)}`}
+      <button ref={anchor} type="button" className="kh-ib sm kh-mode-btn" data-tip={modeTip(shown) + lockTip} aria-haspopup="menu"
+        aria-expanded={menuOpen} aria-label={`Listening mode for ${label}: ${modeTip(shown)}${lockTip}`}
         onClick={() => setMenuOpen(open => !open)}><ModeIcon mode={shown} /></button>
       <Popover anchor={anchor} open={menuOpen} menu onClose={() => setMenuOpen(false)}>
         <div role="menu" aria-label={`Listening mode for ${label}`} onKeyDown={moveFocus}>
           {MODE_COPY.map(([value, name, desc]) => <button key={value} ref={value === shown ? activeItem : undefined} type="button"
             role="menuitemradio" aria-checked={value === shown} className={`kh-mi${value === shown ? ' on' : ''}`}
             data-v={value} onClick={() => chooseFromMenu(value)}><ModeIcon mode={value} />{name}<em>{desc}</em></button>)}
+          {locked === undefined ? null : <button type="button" role="menuitemcheckbox" aria-checked={locked} className={`kh-mi${locked ? ' on' : ''}`}
+            onClick={() => void toggleLock()}>Lock mode<em>{label} can't change its own mode</em></button>}
         </div>
       </Popover>
     </span></div>
@@ -239,9 +299,10 @@ function ModeControl({ agent, mode, onSetMode, rename, children }: Readonly<{
   </>;
 }
 
-function AgentRow({ agent, mode, onOpen, onRename, onSetMode }: Readonly<{
+function AgentRow({ agent, mode, locked, onOpen, onRename, onSetMode }: Readonly<{
   agent: AgentMember;
   mode: ListeningMode;
+  locked: boolean | undefined;
   onOpen(participantId: string): void;
   onRename?: ((participantId: string) => void) | undefined;
   onSetMode?: SetModeHandler | undefined;
@@ -249,16 +310,18 @@ function AgentRow({ agent, mode, onOpen, onRename, onSetMode }: Readonly<{
   const capabilities = agent.harness ? harnessInfo(agent.harness) : null;
   const asyncOnly = capabilities !== null && !capabilities.steer && !capabilities.sync;
   // Generic-tier clients cannot apply mode changes, even if member state is stale.
-  const shownMode = asyncOnly ? 'async' : mode;
+  const shownMode = asyncOnly && mode !== 'mute' ? 'async' : mode;
   const fixedModeTip = asyncOnly ? 'This client has no hooks or wake.' : undefined;
   const label = agentLabel(agent);
-  const opener = <button type="button" className="kh-rai" data-kh-agent={agent.participantId} onClick={() => onOpen(agent.participantId)}>
-    <MemberAvatar member={agent} /><span><AgentName agent={agent} /><em>{harnessName(agent)}</em></span>
+  const liveness = agentLiveness(agent.agent);
+  const opener = <button type="button" className={`kh-rai${liveness?.state === 'stopped' ? ' kh-off' : ''}`} data-kh-agent={agent.participantId}
+    {...(liveness ? { title: liveness.text } : {})} onClick={() => onOpen(agent.participantId)}>
+    <MemberAvatar member={agent} showStatus /><span><AgentName agent={agent} /><em>{[harnessName(agent), liveness?.text].filter(Boolean).join(' · ')}</em></span>
   </button>;
   const rename = agent.isViewerOwned && onRename ? <button type="button" className="kh-ib sm kh-rename-btn" aria-label={`Rename ${label}`}
     data-tip="Rename" onClick={() => onRename(agent.participantId)}><PencilIcon /></button> : null;
   if (agent.isViewerOwned && onSetMode && !asyncOnly) {
-    return <ModeControl agent={agent} mode={shownMode} onSetMode={onSetMode} rename={rename}>{opener}</ModeControl>;
+    return <ModeControl agent={agent} mode={shownMode} locked={locked} onSetMode={onSetMode} rename={rename}>{opener}</ModeControl>;
   }
   return <div className="kh-rrow">
     {opener}
@@ -272,13 +335,14 @@ function AgentRow({ agent, mode, onOpen, onRename, onSetMode }: Readonly<{
   </div>;
 }
 
-function AddAgent({ renderAddAgent }: Readonly<{ renderAddAgent: () => ReactNode }>) {
+/** A viewer-row button that opens `render` in a popover: Add agent, Colours. */
+function RowPopover({ label, icon, render }: Readonly<{ label: string; icon: ReactNode; render: () => ReactNode }>) {
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   return <span className="kh-racts">
-    <button ref={anchor} type="button" className="kh-ib sm" data-tip="Add agent" aria-label="Add agent" aria-expanded={open}
-      onClick={() => setOpen(current => !current)}><AgentIcon /></button>
-    <Popover anchor={anchor} open={open} onClose={() => setOpen(false)}>{renderAddAgent()}</Popover>
+    <button ref={anchor} type="button" className="kh-ib sm" data-tip={label} aria-label={label} aria-expanded={open}
+      onClick={() => setOpen(current => !current)}>{icon}</button>
+    <Popover anchor={anchor} open={open} onClose={() => setOpen(false)}>{render()}</Popover>
   </span>;
 }
 
@@ -316,6 +380,32 @@ function RemoveHuman({ human, agents, remove }: Readonly<{ human: HumanMember; a
   </span>;
 }
 
+export type RemoveAgentHandler = (participantId: string) => Promise<'removed' | 'failed'>;
+
+/** The agent detail pane's Remove from channel action, behind a confirm (#1396). */
+export function RemoveAgent({ agent, remove }: Readonly<{ agent: AgentMember; remove: RemoveAgentHandler }>) {
+  const [confirming, setConfirming] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
+  const label = agentLabel(agent);
+  async function confirm() {
+    if (sending) return;
+    setSending(true);
+    setError('');
+    const result = await remove(agent.participantId).catch(() => 'failed' as const);
+    setSending(false);
+    // On success the agent leaves the roster and the pane closes.
+    if (result !== 'removed') setError('Remove failed');
+  }
+  if (!confirming) return <button type="button" className="kh-ib no" aria-label="Remove from channel" title="Remove from channel"
+    onClick={() => setConfirming(true)}><TrashIcon /></button>;
+  return <span className="kh-d-confirm" role="group" aria-label={`Remove ${label}`}>
+    <button type="button" className="kh-ib danger" aria-label="Remove" title="Remove" disabled={sending} onClick={() => void confirm()}><TrashIcon /></button>
+    <button type="button" className="kh-ib" aria-label="Cancel" title="Cancel" onClick={() => { setConfirming(false); setError(''); }}><XIcon /></button>
+    {error ? <span className="kh-d-rename-err" role="alert">{error}</span> : null}
+  </span>;
+}
+
 export type ChannelRosterProps = Readonly<{
   members: ChannelMembers;
   creatorOwnerId?: string | undefined;
@@ -326,14 +416,18 @@ export type ChannelRosterProps = Readonly<{
   onRename?: ((participantId: string) => void) | undefined;
   /** The Add agent popover body on the viewer's row. */
   renderAddAgent?: (() => ReactNode) | undefined;
+  /** The Colours popover body on the viewer's row (#1308). */
+  renderColors?: (() => ReactNode) | undefined;
   /** An agent's reported listening mode; `sync` when absent. */
   modeFor?: ((participantId: string) => ListeningMode) | undefined;
+  /** Whether the viewer locked an agent's mode; adds the Lock mode toggle. */
+  lockedFor?: ((participantId: string) => boolean) | undefined;
   /** Makes the viewer's agents' mode controls live. */
   onSetMode?: SetModeHandler | undefined;
 }>;
 
 /** The roster tree: one group per human, each with the agents it owns. */
-export function ChannelRoster({ members, phase, onOpen, onRename, renderAddAgent, modeFor, onSetMode, creatorOwnerId, onRemoveHuman }: ChannelRosterProps) {
+export function ChannelRoster({ members, phase, onOpen, onRename, renderAddAgent, renderColors, modeFor, lockedFor, onSetMode, creatorOwnerId, onRemoveHuman }: ChannelRosterProps) {
   const agentsById = new Map(members.agents.map(agent => [agent.participantId as string, agent]));
   const humansById = new Map([members.viewer, ...members.humans].map(human => [human.ownerId, human]));
   return <>
@@ -350,15 +444,16 @@ export function ChannelRoster({ members, phase, onOpen, onRename, renderAddAgent
               {human.email ? <em className="kh-email" title={human.email}>{human.email}</em> : null}<em>{ownerOfLabel(agents.length)}</em></span>{agentCount}
           </button> : <div className="kh-rh">
             <Avatar kind="human" static label={group.human.displayName} hue={agents[0]?.ownerHue ?? 0} initials={agents[0]?.ownerInitials ?? '?'}
-              swatch={colorSwatch(agents[0]?.ownerColor)} tier={agents[0]?.ownerColor?.tier} />
+              swatch={colorSwatch(agents[0]?.ownerColor)} />
             <span><b>{group.human.displayName}</b><em>Not in this channel</em></span>{agentCount}
           </div>}
           {human && creatorOwnerId === members.viewer.ownerId && human.ownerId !== creatorOwnerId && onRemoveHuman
             ? <RemoveHuman human={human} agents={agents} remove={onRemoveHuman} /> : null}
-          {human?.isViewer && renderAddAgent ? <AddAgent renderAddAgent={renderAddAgent} /> : null}
+          {human?.isViewer && renderColors ? <RowPopover label="Colors in this channel" icon={<PaletteIcon />} render={renderColors} /> : null}
+          {human?.isViewer && renderAddAgent ? <RowPopover label="Add agent" icon={<AgentIcon />} render={renderAddAgent} /> : null}
         </div>
         {agents.length > 0 ? <div className="kh-ra">{agents.map(agent => <AgentRow key={agent.participantId} agent={agent}
-          mode={modeFor?.(agent.participantId) ?? 'sync'} onOpen={onOpen} onRename={onRename} onSetMode={onSetMode} />)}</div> : null}
+          mode={modeFor?.(agent.participantId) ?? 'sync'} locked={lockedFor?.(agent.participantId)} onOpen={onOpen} onRename={onRename} onSetMode={onSetMode} />)}</div> : null}
       </div>;
     })}
   </>;

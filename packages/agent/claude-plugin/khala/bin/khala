@@ -7,21 +7,72 @@
 #   2. The pinned copy in the plugin data dir, which `--ensure-installed` (SessionStart)
 #      installs in the background. Hooks fire on every tool call; a direct start is ~30 ms
 #      where `npx` costs ~0.7 s each time.
-#   3. Another `khala` on PATH (the checkout flow), until the pinned copy exists.
-#   4. npx -y <package>@<version>.
+#   3. npx -y <package>@<version>, while that install runs (it starts one if none has).
+#      Never another `khala` on PATH: that may be a different version.
 #
 # KHALA_PACKAGE and KHALA_VERSION are written by packages/agent/scripts/sync-release.mjs
 # from packages/agent/npm/package.json; do not edit them by hand.
 KHALA_PACKAGE=khala-cli
-KHALA_VERSION=0.4.9
+KHALA_VERSION=0.4.28
 
 data="${CLAUDE_PLUGIN_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/khala/claude-plugin}"
 dir="$data/npm-$KHALA_VERSION"
 
+# Hooks can run with a stripped PATH even when Node came from a version manager.
+# Search PATH first, then the common shim and install locations used by those managers.
+find_command() {
+  name="$1"
+  found=$(command -v "$name" 2>/dev/null) && { printf '%s\n' "$found"; return 0; }
+  found=$(command -v node 2>/dev/null) && {
+    node_dir=$(dirname "$found")
+    [ -x "$node_dir/$name" ] && { printf '%s\n' "$node_dir/$name"; return 0; }
+  }
+  if [ "${KHALA_TEST_NODE_SEARCH_ROOTS+x}" = x ]; then
+    saved_ifs=$IFS
+    IFS=:
+    for search_root in $KHALA_TEST_NODE_SEARCH_ROOTS; do
+      candidate="$search_root/$name"
+      [ -x "$candidate" ] && {
+        IFS=$saved_ifs
+        printf '%s\n' "$candidate"
+        return 0
+      }
+    done
+    IFS=$saved_ifs
+    return 1
+  fi
+  for candidate in \
+    "$HOME/.local/share/mise/installs/node"/*/bin/"$name" \
+    "$HOME/.local/share/mise/shims/$name" \
+    "$HOME/.asdf/shims/$name" \
+    "$HOME/.asdf/installs/nodejs"/*/bin/"$name" \
+    "$HOME/.nvm/current/bin/$name" \
+    "$HOME/.nvm/versions/node"/*/bin/"$name" \
+    "$HOME/.volta/bin/$name" \
+    /opt/homebrew/bin/"$name" /usr/local/bin/"$name"; do
+    [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
+  done
+  return 1
+}
+
+npm_path() { find_command npm; }
+npx_path() { find_command npx; }
+
+setup_node_path() {
+  node_path=$(find_command node || find_command nodejs) || return 1
+  PATH="${node_path%/*}:$PATH"
+  export PATH
+}
+
+missing_node() {
+  echo "khala: cannot find node/npx on PATH=$PATH; install node or set KHALA_BIN" >&2
+  exit 127
+}
+
 if [ "${1:-}" = "--ensure-installed" ]; then
   [ -n "${KHALA_BIN:-}" ] && exit 0
   [ -x "$dir/bin/khala" ] && exit 0
-  command -v npm >/dev/null 2>&1 || exit 0
+  npm=$(npm_path) || exit 0
   mkdir -p "$data" || exit 0
   lock="$data/.install-$KHALA_VERSION.lock"
   # A lock older than 10 minutes belongs to an install that died.
@@ -39,14 +90,23 @@ fi
 if [ "${1:-}" = "--install-locked" ]; then
   tmp="$data/.tmp-$KHALA_VERSION-$$"
   rm -rf "$tmp"
-  if npm install --global --prefix "$tmp" --no-audit --no-fund --loglevel=error \
+  setup_node_path || { rmdir "$data/.install-$KHALA_VERSION.lock"; exit 0; }
+  npm=$(npm_path) || { rmdir "$data/.install-$KHALA_VERSION.lock"; exit 0; }
+  if "$npm" install --global --prefix "$tmp" --no-audit --no-fund --loglevel=error \
       "$KHALA_PACKAGE@$KHALA_VERSION" && "$tmp/bin/khala" --version; then
     mv "$tmp" "$dir" || rm -rf "$tmp"
   else
     rm -rf "$tmp"
   fi
-  # Old versions may still serve a long-running session; drop them after a week.
-  find "$data" -maxdepth 1 -name 'npm-*' ! -name "npm-$KHALA_VERSION" -mtime +7 -exec rm -rf {} + 2>/dev/null
+  # Drop old versions after a week, but never one a running process (a long-lived
+  # session's MCP server) still runs from: its lazy-loaded chunks live there.
+  if procs=$(ps -A -ww -o args= 2>/dev/null); then
+    for old in "$data"/npm-*; do
+      [ "$old" = "$dir" ] || [ -z "$(find "$old" -maxdepth 0 -mtime +7 2>/dev/null)" ] && continue
+      case "$procs" in *"$old/"*) continue;; esac
+      rm -rf "$old"
+    done
+  fi
   rmdir "$data/.install-$KHALA_VERSION.lock"
   exit 0
 fi
@@ -54,13 +114,9 @@ fi
 if [ -n "${KHALA_BIN:-}" ]; then exec "$KHALA_BIN" "$@"; fi
 if [ -x "$dir/bin/khala" ]; then exec "$dir/bin/khala" "$@"; fi
 
-self=$(cd "$(dirname "$0")" && pwd -P)/khala
-IFS_SAVED=$IFS; IFS=:
-for entry in $PATH; do
-  [ -n "$entry" ] && [ -x "$entry/khala" ] && [ ! -d "$entry/khala" ] || continue
-  [ "$(cd "$entry" && pwd -P)/khala" = "$self" ] && continue
-  IFS=$IFS_SAVED; exec "$entry/khala" "$@"
-done
-IFS=$IFS_SAVED
-
-exec npx -y "$KHALA_PACKAGE@$KHALA_VERSION" "$@"
+# A session that never ran SessionStart on this version (plugin updated mid-session) or
+# whose copy was removed: install it now, and run the same pinned version meanwhile.
+"$0" --ensure-installed </dev/null >/dev/null 2>&1
+setup_node_path || missing_node
+npx=$(npx_path) || missing_node
+exec "$npx" -y "$KHALA_PACKAGE@$KHALA_VERSION" "$@"

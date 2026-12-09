@@ -48,7 +48,9 @@ export type MentionNotificationPreference = ReturnType<typeof createMentionNotif
 /** Follow the renderer: inline and fenced code do not contain active mentions. */
 export function mentionsViewer(body: string, roster: readonly MentionCandidate[], viewerId: string): boolean {
   const prose = body.replace(/```[^\n`]*\n[\s\S]*?```/gu, '').replace(/`[^`\n]+`/gu, '');
-  return segmentMentions(prose, roster).some(segment => 'participantId' in segment && segment.participantId === viewerId);
+  // The viewer is a person, so `@channel` and `@humans` reach them; `@agents` does not.
+  return segmentMentions(prose, roster).some(segment => 'group' in segment ? segment.group !== 'agents'
+    : 'participantId' in segment && segment.participantId === viewerId);
 }
 const label = (p: Pick<ParticipantView, 'kind' | 'displayName'>) => p.kind === 'agent'
   ? p.displayName.split(' · ')[0]!.trim() : p.displayName.trim().split(/\s+/u)[0]!;
@@ -57,6 +59,8 @@ const label = (p: Pick<ParticipantView, 'kind' | 'displayName'>) => p.kind === '
 export function observeMentionNotifications(context: HumanRouteContext, preference: MentionNotificationPreference,
   openMessage: (roomId: RoomId, eventId: string) => void): Disposer {
   const subscriptions = new Map<string, Disposer>();
+  // Archived channels stay subscribed, so their messages count as seen and never notify after an unarchive.
+  const archived = new Set<string>();
   const notifications = new Set<Notification>();
   const startedAt = Date.now();
   let disposed = false;
@@ -66,6 +70,8 @@ export function observeMentionNotifications(context: HumanRouteContext, preferen
   const update = () => {
     const channels = context.conversations!.snapshot(context.principal.ownerId, context.generation) ?? [];
     const joined = new Set(channels.map(channel => channel.id));
+    archived.clear();
+    for (const channel of channels) if (channel.archived) archived.add(channel.id);
     for (const [id, remove] of subscriptions) if (!joined.has(id)) { remove(); subscriptions.delete(id); }
     for (const channel of channels) {
       if (subscriptions.has(channel.id)) continue;
@@ -136,7 +142,7 @@ export function observeMentionNotifications(context: HumanRouteContext, preferen
           seen.add(id);
           if (!historical.has(id) && entry.kind === 'message' && entry.item.content.kind === 'text'
             && entry.item.participant.participantId !== viewer.participantId
-            && Date.parse(entry.item.receivedAt) >= startedAt && preference.state() === 'on'
+            && Date.parse(entry.item.receivedAt) >= startedAt && preference.state() === 'on' && !archived.has(channel.id)
             && (document.hidden || !document.hasFocus())) pending.set(id, entry.item);
         }
         if (pending.size) processPending();

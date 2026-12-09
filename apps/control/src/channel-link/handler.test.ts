@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ORIGIN, ROOM_ID, SECRET, harness, principal } from '../invitations/support.test';
+import { ORIGIN, ROOM_ID, SECRET, T0, harness, principal } from '../invitations/support.test';
 import {
   HUMAN_CHANNEL_LINK_PERSONAL_PATH,
   HUMAN_CHANNEL_LINK_RESOLVE_PATH, createChannelLinkHandlers,
@@ -35,6 +35,16 @@ function setup() {
 }
 
 describe('channel-link routes', () => {
+  it('passes a chosen personal-link lifetime and refuses one over 7 days', async () => {
+    const t = setup();
+    const personal = t.route(HUMAN_CHANNEL_LINK_PERSONAL_PATH);
+    const week = await (await personal.handle(post(personal.path, { v: 1, roomId: ROOM_ID, lifetimeMs: 604_800_000 }))).json();
+    expect(week).toMatchObject({ kind: 'personal_link', expiresAt: new Date(T0 + 604_800_000).toISOString() });
+    const refused = await personal.handle(post(personal.path, { v: 1, roomId: ROOM_ID, lifetimeMs: 691_200_000 }));
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toEqual({ v: 1, kind: 'invalid_lifetime', message: expect.stringContaining('at most 7 days') });
+  });
+
   it('resolves browser identity from the session, then issues a personal link for a joined B', async () => {
     const t = setup();
     const shared = await t.h.service.personalLink(ROOM_ID);

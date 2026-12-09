@@ -426,6 +426,11 @@ describe('agent join browser API', () => {
     expect(await api.agentJoin.view('j1')).toEqual({ kind: 'error', code });
     expect(await api.agentJoin.status('j1')).toEqual({ kind: 'error', code });
   });
+  it.each([[403, 'wrong_account'], [410, 'invite_unavailable']] as const)('maps HTTP %s %s from the join-and-add refusals', async (status, code) => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => json(status, { error: code }));
+    const api = createHumanBrowserApi({ origin, homeserverOrigin, limits, fetch });
+    expect(await api.agentJoin.view('j1')).toEqual({ kind: 'error', code });
+  });
   it.each([{ ...view, harness: 'Unknown' }, { ...view, roomId: 'bad' }, {}, { ...view, extra: true }])('rejects malformed views', async body => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(json(200, body));
     const api = createHumanBrowserApi({ origin, homeserverOrigin, limits, fetch });
@@ -441,6 +446,12 @@ describe('agent join browser API', () => {
     expect(fetch.mock.calls[1]?.[0]).toBe(`${origin}/api/human/agent-join/confirm?joinId=j1`);
     expect(fetch.mock.calls[1]?.[1]).toMatchObject({ method: 'POST', credentials: 'same-origin', body: '{}' });
     expect(new Headers(fetch.mock.calls[1]?.[1]?.headers).get('x-khala-csrf')).toBe('current-proof');
+  });
+  it('reports a signed-out confirmation as signed out, not as an outage', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(json(401, { code: 'authentication_required' }));
+    const api = createHumanBrowserApi({ origin, homeserverOrigin, limits, fetch });
+    expect(await api.agentJoin.confirm('j1')).toEqual({ kind: 'error', code: 'signed_out' });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
   it('returns unavailable on network failures and encodes query identifiers', async () => {
     const fetch = vi.fn<typeof globalThis.fetch>().mockRejectedValue(new Error('offline'));
@@ -674,5 +685,16 @@ describe('channel administration', () => {
     expect(await api.administration.removeHuman(input)).toEqual({kind:'ok',value:null});
     expect(fetch.mock.calls[1]?.[1]?.body).toBe(JSON.stringify(input));
     expect(await api.administration.removeHuman(input)).toMatchObject({kind:'rejected',code:'forbidden'});
+  });
+  it('reads Approve joins and sets it with CSRF protection, mapping a non-owner to forbidden', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(json(200, {on:true, owner:false}))
+      .mockResolvedValueOnce(json(200, {principal, csrfToken:'csrf'})).mockResolvedValueOnce(json(200, {on:false})).mockResolvedValueOnce(json(403, {}));
+    const api = createHumanBrowserApi({origin, homeserverOrigin, limits, fetch});
+    const roomId = '!room:test' as RoomId;
+    expect(await api.administration.approveJoins!(roomId)).toEqual({kind:'ok', value:{on:true, owner:false}});
+    expect(fetch.mock.calls[0]?.[0]).toBe(`${origin}/api/human/channels/approve-joins?roomId=!room%3Atest`);
+    expect(await api.administration.setApproveJoins!({roomId, on:false})).toEqual({kind:'ok', value:null});
+    expect(fetch.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({roomId, on:false}));
+    expect(await api.administration.setApproveJoins!({roomId, on:true})).toMatchObject({kind:'rejected', code:'forbidden'});
   });
 });

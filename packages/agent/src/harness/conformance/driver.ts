@@ -14,6 +14,8 @@ export type HookEvent = 'prompt' | 'tool' | 'stop';
 export interface FakeHarnessDriver {
   /** Cursor guards allow a new batch during a retry, but never replay a delivered batch. */
   syncGuard?: 'cursor';
+  /** Stop re-opens the turn with this constant line only; content stays out of user turns. */
+  syncNudge?: string;
   newSession(workspaceRoot?: string): FakeSession;
   prepareSession?(session: FakeSession, env: NodeJS.ProcessEnv): Promise<void>;
   hookStdin(event: HookEvent, session: FakeSession & { continuation?: boolean; promptText?: string }): string;
@@ -45,6 +47,8 @@ export function claudeStyleDriver(envKey: string): FakeHarnessDriver {
       if (!stdout) return { kind: 'none' };
       const output = JSON.parse(stdout);
       if (output.decision === 'block') return { kind: 'continue', frame: output.reason };
+      // Only decision:block is a documented Stop continuation. These fake sessions have no transcript,
+      // so their Claude version is unknown, and Stop additionalContext here must fail the sync row.
       if (output.hookSpecificOutput?.additionalContext) return { kind: 'context', frame: output.hookSpecificOutput.additionalContext };
       return { kind: 'none' };
     },

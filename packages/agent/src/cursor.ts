@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { normalizeWorkspace } from './wake/shared/binding';
 
 /**
  * Cursor gives neither its MCP servers nor its hooks a shared per-conversation id. Both do
@@ -10,21 +11,7 @@ import { createHash } from 'node:crypto';
 export const CURSOR_WORKSPACE_ENV = 'KHALA_CURSOR_WORKSPACE';
 export const CURSOR_DEFAULT_SESSION = 'cursor-default';
 
-/** Normalizes a folder path or `file:` URI so the MCP server and hooks agree on Windows too. */
-export function normalizeWorkspace(root: string): string | null {
-  let value = root.trim();
-  if (!value || value.includes('${')) return null;
-  if (/^file:\/\//iu.test(value)) {
-    try { value = decodeURIComponent(new URL(value).pathname); } catch { return null; }
-  }
-  value = value.replaceAll('\\', '/');
-  if (/^\/[A-Za-z]:(?:\/|$)/u.test(value)) value = value.slice(1);
-  // Drive-letter paths are Windows paths, which compare case-insensitively.
-  if (/^[A-Za-z]:(?:\/|$)/u.test(value)) value = value.toLowerCase();
-  value = value.replace(/\/+$/u, '');
-  if (/^[a-z]:$/u.test(value)) value += '/';
-  return value || null;
-}
+export { normalizeWorkspace };
 
 export function cursorSessionId(root: string | undefined): string {
   const normalized = typeof root === 'string' ? normalizeWorkspace(root) : null;

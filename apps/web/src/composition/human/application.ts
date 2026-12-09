@@ -1,7 +1,8 @@
-import type { AgentNamesPort, ChannelNamesPort } from '../../features/channel/ports';
+import type { ChannelColors } from '@khala/contracts/m1/colors';
+import type { AgentNamesPort, ChannelNamesPort, MemberPresence, MediaPort, TypingPort } from '../../features/channel/ports';
 import type { ProfilePort } from '../../features/profile/ports';
 import type { Participant } from '@khala/contracts/m1/participants';
-import type { ListeningMode } from '@khala/contracts/m1/listening-mode';
+import type { IdleMuteMinutes, ListeningMode } from '@khala/contracts/m1/listening-mode';
 // Browser composition lifecycle for the ordinary human flow. It exposes only
 // verified contract ports to route composition and owns their route/device
 // teardown ordering; UI modules never locate global services themselves.
@@ -22,7 +23,6 @@ import type {
   RoomId,
 } from '@khala/contracts/messaging/index';
 import type { ChannelService } from '@khala/messaging/channels/index';
-import type { AgentJoinPort, AgentInvitePort } from '../../features/agent-confirm/ports';
 import type { ConversationIndexPort } from './conversations';
 import type { SyncStatusPort } from './sync-status';
 
@@ -34,21 +34,37 @@ export interface HumanApplicationPorts {
   readonly describeParticipant?: (participantId: string) => Participant | undefined;
   /** `describeParticipant` keyed by Matrix user id, for the conversation list's harness logos. */
   readonly describeMatrixUser?: (matrixUserId: string) => Participant | undefined;
-  readonly agentJoin?: AgentJoinPort;
   readonly agentNames?: AgentNamesPort;
   /** Sets the viewer's own name in one channel. */
   readonly channelNames?: ChannelNamesPort;
   /** When `matrixUserId` took its current name in `roomId` (its latest membership event), if known. */
   readonly memberSince?: (roomId: RoomId, matrixUserId: string) => number | null;
+  /** A member's colours in one channel (#1308), from their own member event; `null` when unset. */
+  readonly channelColors?: (roomId: RoomId, matrixUserId: string) => ChannelColors | null;
+  /** Sets the viewer's own colours in one channel. */
+  readonly setChannelColors?: (roomId: RoomId, colors: ChannelColors) => Promise<'sent' | 'failed'>;
+  /** Hosted only: archives or unarchives a channel for the viewer, which also quiets their own agents there. */
+  readonly setArchived?: (roomId: RoomId, archived: boolean) => Promise<'sent' | 'failed'>;
+  /** Hosted Matrix presence; absent (local) or `null` (not yet known) hides the roster dot. */
+  readonly presence?: (matrixUserId: string) => MemberPresence | null;
+  /** Whether `matrixUserId` has read a loaded event in `roomId`. */
+  readonly hasRead?: (roomId: RoomId, matrixUserId: string, eventId: string) => boolean;
+  /** Hosted only: who else is typing, and the composer's own `m.typing`. */
+  readonly typing?: TypingPort;
+  /** Hosted only: the encrypted media repo behind image messages. */
+  readonly media?: MediaPort;
   readonly profile?: ProfilePort;
-  readonly inviteAgent?: AgentInvitePort;
   /** Current room membership, independent of asynchronous timeline loading. */
   readonly isJoined?: (roomId: RoomId) => boolean;
   /** The listening mode a Matrix user reports in `roomId`; `sync` when unknown. */
   readonly listeningMode?: (roomId: RoomId, matrixUserId: string) => ListeningMode;
+  /** Hosted only: whether the viewer locked this agent's mode (set_mode refuses). */
+  readonly modeLocked?: (roomId: RoomId, matrixUserId: string) => boolean;
+  /** Hosted only: the listener timeout (minutes, 0 is Off) the viewer set for this agent. */
+  readonly idleMute?: (roomId: RoomId, matrixUserId: string) => IdleMuteMinutes;
   readonly subscribeListeningModes?: (roomId: RoomId, listener: () => void) => Disposer;
-  /** Sends the owner's listening-mode command to their agent. */
-  readonly setListeningMode?: (roomId: RoomId, matrixUserId: string, mode: ListeningMode, txnId: string) => Promise<'sent' | 'failed'>;
+  /** Sends the owner's listening-mode command to their agent; `locked` and `idleMuteMin`, when given, change the mode lock and listener timeout. */
+  readonly setListeningMode?: (roomId: RoomId, matrixUserId: string, mode: ListeningMode, txnId: string, locked?: boolean, idleMuteMin?: IdleMuteMinutes) => Promise<'sent' | 'failed'>;
   readonly identity: IdentityPort;
   readonly device: DevicePort;
   readonly room: RoomPort & Partial<Pick<ChannelService, 'observeEntries'>>;

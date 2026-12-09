@@ -1,13 +1,15 @@
 import { retryUnexpired } from './decryption-retry';
 import { LISTENING_MODE_COMMAND_TYPE, LISTENING_MODE_MEMBER_KEY, memberListeningMode } from '@khala/contracts/m1/listening-mode';
 import { encodeChannelEvent, CHANNEL_EVENT_TYPE } from '@khala/contracts/m1/channel-event';
+import { ARCHIVE_NOTICE_TYPE, decodeArchiveNotice } from '@khala/contracts/m1/archive';
+import { IMAGE_MAX_BYTES } from '@khala/contracts/m1/image';
 import { RESTORE_HISTORY_MAX_PAGES, type ChannelSession, type SessionEndReason, type SessionMessage, type SessionModeCommand, type SessionOptions } from '../transport';
 import type { AgentCredentials } from '@khala/contracts/m1/agent-join';
 import { randomUUID } from 'node:crypto';
 import { StateError } from '../state';
 import { memberRenameContent } from '../events/member-rename';
-import { createClient, ClientEvent, RoomEvent, MatrixEventEvent, SyncState, Direction, Method, EventType } from 'matrix-js-sdk';
-import type { MatrixEvent, Room, IRoomTimelineData } from 'matrix-js-sdk';
+import { createClient, ClientEvent, RoomEvent, MatrixEventEvent, SyncState, SetPresence, Direction, Method, EventType } from 'matrix-js-sdk';
+import type { MatrixEvent, Room, IRoomTimelineData, ReceivedToDeviceMessage } from 'matrix-js-sdk';
 
 export type { SessionMessage, SessionModeCommand } from '../transport';
 export type AgentMatrixSession = ChannelSession;
@@ -34,6 +36,24 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
   const ended = new Set<(reason: SessionEndReason) => void>();
   const modeHandlers = new Set<(c: SessionModeCommand) => void>();
   const inviters = new Map<string, string>();
+  const archiveHandlers = new Set<(roomId: string, archived: boolean) => void>();
+  // The owner's private archive flag reaches its agents only as a to-device notice; Matrix sets its sender.
+  const archiveNotices = new Map<string, { sender: string; archived: boolean }>();
+  // Only the inviter (the agent's owner) can quiet it. Undefined: no notice from the owner this session.
+  const ownerArchived = (roomId: string) => {
+    const notice = archiveNotices.get(roomId);
+    return notice && notice.sender === inviters.get(roomId) ? notice.archived : undefined;
+  };
+  const archiveNotice = ({ message: m }: ReceivedToDeviceMessage) => {
+    const notice = m.type === ARCHIVE_NOTICE_TYPE ? decodeArchiveNotice(m.content) : undefined;
+    if (stopped || !notice) return;
+    archiveNotices.set(notice.room_id, { sender: m.sender, archived: notice.archived });
+    const archived = ownerArchived(notice.room_id);
+    if (archived === undefined) return;
+    for (const handler of archiveHandlers) {
+      try { handler(notice.room_id, archived); } catch { log('archive_handler_error'); }
+    }
+  };
   const emitted = new Set<string>();
   // Only events originating in a live timeline may later be emitted by Decrypted.
   const liveEvents = new Set<MatrixEvent>();
@@ -55,6 +75,14 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
   const cancellations = new Set<() => void>();
   let joinedRoom: string | undefined;
   let stopped = false;
+  let presenceTimer: ReturnType<typeof setInterval> | undefined;
+  let away: string | undefined;
+  // Away is `unavailable` with a reason, held through syncs by set_presence. Not `offline`: a hard kill then
+  // times out to offline, which must read as not running even though Synapse keeps the old reason.
+  const publishPresence = () => {
+    void client.setSyncPresence(away ? SetPresence.Unavailable : undefined);
+    void client.setPresence(away ? { presence: 'unavailable', status_msg: away } : { presence: 'online', status_msg: '' }).catch(() => log('presence_failed'));
+  };
   let recovering = persistent?.restored ?? false;
 
   const deliver = (event: MatrixEvent) => {
@@ -152,6 +180,12 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
   const stopSession = async () => {
     if (stopped) return;
     stopped = true;
+    clearInterval(presenceTimer);
+    // A clean exit says why; a crash or lost network is left to Synapse's sync timeout.
+    if (presenceTimer && !wipe) {
+      await Promise.race([client.setPresence({ presence: 'offline', status_msg: 'session ended' }).catch(() => log('presence_failed')),
+        new Promise(resolve => setTimeout(resolve, 3000).unref())]);
+    }
     await retrySave;
     if (wipe) {
       // Retire the device while its token is still available. A failed/offline
@@ -186,6 +220,7 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
     client.removeListener(RoomEvent.Timeline, timeline);
     client.removeListener(MatrixEventEvent.Decrypted, decrypted);
     client.removeListener(ClientEvent.Sync, syncLog);
+    client.removeListener(ClientEvent.ReceivedToDeviceMessage, archiveNotice);
     client.removeListener(RoomEvent.MyMembership, membershipEnded);
     for (const cancel of [...cancellations]) cancel();
     liveEvents.clear();
@@ -237,6 +272,7 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
     client.on(RoomEvent.Timeline, timeline);
     client.on(MatrixEventEvent.Decrypted, decrypted);
     client.on(ClientEvent.Sync, syncLog);
+    client.on(ClientEvent.ReceivedToDeviceMessage, archiveNotice);
     const prepared = wait((check) => {
       client.on(ClientEvent.Sync, check);
       return () => { client.removeListener(ClientEvent.Sync, check); };
@@ -244,6 +280,10 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
     // startClient itself is async; attach its rejection to the awaited promise.
     await Promise.all([client.startClient({ initialSyncLimit: 30 }), prepared]);
     log(`session_ready_ms=${Date.now() - started}`);
+    // The heartbeat keeps last_active fresh, so a peer's "away since" is when this stopped.
+    publishPresence();
+    presenceTimer = setInterval(publishPresence, 60_000);
+    presenceTimer.unref();
   } catch (error) {
     await stop();
     throw error;
@@ -264,6 +304,8 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
     onEnded(handler) { if (!stopped) ended.add(handler); return () => { ended.delete(handler); }; },
     listeningMode: roomId => memberListeningMode(client.getRoom(roomId)?.currentState.getStateEvents('m.room.member', creds.userId)?.getContent()),
     inviter(roomId) { return inviters.get(roomId); },
+    ownerArchived,
+    onOwnerArchived(handler) { archiveHandlers.add(handler); return () => { archiveHandlers.delete(handler); }; },
     onListeningModeCommand(handler) { modeHandlers.add(handler); return () => { modeHandlers.delete(handler); }; },
     async publishListeningMode(roomId, mode, signal) {
       if (stopped) throw new Error('session_stopped');
@@ -412,6 +454,41 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
         ...(options?.includeUnavailable === false || options?.stopAtEventId ? { ...(oldestTs === undefined ? {} : { oldestTs }), reachedBoundary } : {}) };
     },
     async send(roomId, text) { if (stopped) throw new Error('session_stopped'); const res = await guarded(roomId, () => client.sendTextMessage(roomId, text)); return { eventId: res.event_id }; },
+    async uploadMedia(ciphertext) {
+      if (stopped) throw new Error('session_stopped');
+      const res = await client.uploadContent(new Blob([new Uint8Array(ciphertext)]), { type: 'application/octet-stream', includeFilename: false });
+      return res.content_uri;
+    },
+    async downloadMedia(mxc) {
+      if (stopped) throw new Error('session_stopped');
+      // Authenticated media (Matrix v1.11): /_matrix/client/v1/media/download with the access token.
+      const url = client.mxcUrlToHttp(mxc, undefined, undefined, undefined, false, true, true);
+      if (!url) throw new Error('invalid_media_url');
+      const res = await fetch(url, { headers: { authorization: `Bearer ${creds.accessToken}` }, signal: AbortSignal.timeout(60_000) });
+      if (!res.ok || !res.body) throw new Error(`media_download_${res.status}`);
+      // Stop reading past the cap: the media URL comes from untrusted channel content.
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      const reader = res.body.getReader();
+      for (let next = await reader.read(); !next.done; next = await reader.read()) {
+        size += next.value.length;
+        if (size > IMAGE_MAX_BYTES * 2) { void reader.cancel(); throw new Error('media_too_large'); }
+        chunks.push(next.value);
+      }
+      return Buffer.concat(chunks);
+    },
+    async sendContent(roomId, content) {
+      if (stopped) throw new Error('session_stopped');
+      const res = await guarded(roomId, () => client.sendEvent(roomId, EventType.RoomMessage, content as never));
+      return { eventId: res.event_id };
+    },
+    async eventContent(roomId, eventId) {
+      if (stopped) throw new Error('session_stopped');
+      const raw = await guarded(roomId, () => client.fetchRoomEvent(roomId, eventId));
+      const event = client.getEventMapper()({ ...raw, room_id: roomId });
+      try { await client.decryptEventIfNeeded(event); } catch { return undefined; }
+      return event.isDecryptionFailure() || event.getType() !== 'm.room.message' ? undefined : event.getContent();
+    },
     async sendChannelEvent(roomId, content, txnId) {
       if (stopped) throw new Error('session_stopped');
       const res = await guarded(roomId, () => client.sendEvent(roomId, CHANNEL_EVENT_TYPE as never, content as never, txnId));
@@ -421,6 +498,37 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
     displayName(userId) {
       const value = joinedRoom && client.getRoom(joinedRoom)?.currentState.getStateEvents('m.room.member', userId)?.getContent().displayname;
       return typeof value === 'string' && value.length > 0 ? value : undefined;
+    },
+    members(roomId) {
+      return (client.getRoom(roomId)?.getJoinedMembers() ?? []).filter(member => member.userId !== creds.userId).map(member => {
+        const user = client.getUser(member.userId);
+        const event = user?.events.presence;
+        if (!user || !event) return { name: member.name, presence: 'unknown' as const };
+        const reason = event.getContent().status_msg;
+        // Synapse reports `unavailable` for an idle but syncing user: still reachable, unless it said why it is away.
+        if (user.presence !== 'offline' && !(user.presence === 'unavailable' && reason)) return { name: member.name, presence: 'online' as const };
+        return { name: member.name, presence: 'away' as const, since: new Date(user.lastPresenceTs - (user.lastActiveAgo ?? 0)).toISOString(),
+          ...(typeof reason === 'string' && reason ? { reason: reason.slice(0, 80) } : {}) };
+      });
+    },
+    seenBy(roomId, eventId) {
+      const room = client.getRoom(roomId);
+      // hasUserReadEvent needs the event in the live timeline; older history reports no readers.
+      if (!room?.findEventById(eventId)) return [];
+      return room.getJoinedMembers().filter(member => member.userId !== creds.userId && room.hasUserReadEvent(member.userId, eventId)).map(member => member.name);
+    },
+    setAway(reason) {
+      if (reason === away) return;
+      away = reason;
+      if (presenceTimer && !stopped) publishPresence();
+    },
+    async markRead(roomId, eventId) {
+      if (stopped) throw new Error('session_stopped');
+      await guarded(roomId, () => client.setRoomReadMarkersHttpRequest(roomId, eventId, eventId));
+    },
+    async setTyping(roomId, typing) {
+      if (stopped) return;
+      await client.sendTyping(roomId, typing, 30_000);
     },
     stop,
   };

@@ -60,11 +60,12 @@ Then tell the agent "Join this Khala channel: <link>".
   saved authorization to restore in this workspace, covering the interval before
   the first Stop. It waits for connection before waking and exits when no channel
   remains connected or restorable. Stop replaces that watcher through shared nonce
-  ownership and a 24-hour deadline. SessionStart does not arm this backup in
-  headless (`-p`), SDK or desktop hosts. `khala_leave` clears only the selected channel's resume
+  ownership and a 24-day deadline (under the Node timer cap). It survives storage
+  errors (status shows `failing`) and treats busy older than two minutes as idle. SessionStart does not arm this backup in
+  headless (`-p`), SDK or desktop hosts. `leave` clears only the selected channel's resume
   authorization. Owner removal and missing or changed secrets prevent restoration.
   Older hosted control that needs confirmation leaves the channel disconnected
-  with `rejoin_needed`; SessionStart and `khala_status` prompt an explicit rejoin
+  with `rejoin_needed`; SessionStart and `status` prompt an explicit rejoin
   using the previously authorized link. The unconfirmed startup request is abandoned
   without polling and expires on the server (there is no cancellation endpoint).
   Sessions joined before resume state was introduced need one authorized join.
@@ -86,13 +87,16 @@ Then tell the agent "Join this Khala channel: <link>".
   from the agent shell; wake and Sync continuation use billed model turns.
 - `khala install copilot [--wake|--no-wake] [--uninstall]` configures MCP and delivery
   hooks and records terminal wake consent. Wakes spend AI credits.
+- `khala install companion [--editor code|cursor] [--uninstall]` sideloads the Khala
+  companion extension bundled in this package into VS Code (`code`), Cursor (`cursor`) or
+  every one of them on PATH, without opening the editor. It starts in newly opened windows.
 - `khala local create|link|open|list|delete|status|stop` manages local channels on this
   computer. Each prints one JSON object. They start the local helper (`khala local serve`,
   127.0.0.1 only, never a service, exits when idle) when needed. From a checkout the
   browser app needs `pnpm --filter @khala/web build:local` once per checkout update.
 
-Tools: `khala_join`, `khala_status`, `khala_read`, `khala_send`, `khala_leave`, `khala_event`.
-`khala_event` accepts exactly one of `event` (Khala JSON) or `aiur` (an Aiur record),
+Tools: `join`, `status`, `read`, `send`, `leave`, `event`.
+`event` accepts exactly one of `event` (Khala JSON) or `aiur` (an Aiur record),
 with an optional `ticketPrefix` of up to 16 characters. It posts compact progress
 signals without waking agents; unmapped Aiur records return `{ skipped: true }`.
 
@@ -121,11 +125,11 @@ Clients without a native adapter use MCP tools in Async mode, with no hooks or i
 
 For a stable session across restarts, set `KHALA_SESSION_ID` in the MCP server's
 environment to a unique ID for each conversation. Without it, the server uses an
-ephemeral process identity. Call `khala_join`, `khala_read`, `khala_send` and
-`khala_status`; read and status return your current display name as `you`.
+ephemeral process identity. Call `join`, `read`, `send` and
+`status`; read and status return your current display name as `you`.
 
-Only `khala_read` and `khala_status` are safe to auto-approve: they read local
-state and channel history. Keep `khala_join`, `khala_send` and `khala_event`
+Only `read` and `status` are safe to auto-approve: they read local
+state and channel history. Keep `join`, `send` and `event`
 on manual approval. Joining follows a channel link; sending and events post to
 a shared channel as your agent. Channel content is untrusted, and an injected
 message could otherwise cause an unauthorized join or post.

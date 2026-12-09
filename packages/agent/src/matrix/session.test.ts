@@ -9,10 +9,10 @@ vi.mock('./crypto-store', () => ({
 }));
 vi.mock('matrix-js-sdk', () => ({
   createClient: vi.fn(() => sdk.client),
-  ClientEvent: { Sync: 'sync', Room: 'room' }, RoomEvent: { Timeline: 'timeline', MyMembership: 'membership' },
+  ClientEvent: { Sync: 'sync', Room: 'room', ReceivedToDeviceMessage: 'receivedToDeviceMessage' }, RoomEvent: { Timeline: 'timeline', MyMembership: 'membership' }, RoomStateEvent: { Events: 'RoomState.events' },
   MatrixEventEvent: { Decrypted: 'decrypted' }, SyncState: { Prepared: 'PREPARED', Syncing: 'SYNCING', Error: 'ERROR', Stopped: 'STOPPED' },
   EventType: { RoomMember: 'm.room.member' },
-  Direction: { Backward: 'b' }, Method: { Get: 'GET', Post: 'POST' },
+  Direction: { Backward: 'b' }, Method: { Get: 'GET', Post: 'POST' }, SetPresence: { Unavailable: 'unavailable' },
 }));
 import { createAgentMatrixSession } from './session';
 
@@ -47,6 +47,8 @@ function fake() {
     sendStateEvent: vi.fn().mockResolvedValue({ event_id: '$state' }),
     sendEvent: vi.fn().mockResolvedValue({ event_id: '$event' }),
     sendTextMessage: vi.fn().mockResolvedValue({ event_id: '$sent' }),
+    setPresence: vi.fn().mockResolvedValue(undefined), setSyncPresence: vi.fn().mockResolvedValue(undefined), getUser: vi.fn<(id: string) => unknown>(() => null),
+    setRoomReadMarkersHttpRequest: vi.fn().mockResolvedValue({}), sendTyping: vi.fn().mockResolvedValue({}),
     prepare: () => { sync = 'PREPARED'; bus.emit('sync', sync); },
   });
 }
@@ -213,6 +215,21 @@ it('captures the inviter before joining and preserves own member content when ec
   expect(client.sendStateEvent).toHaveBeenCalledWith('!r:hs', 'm.room.member', {
     membership: 'join', displayname: 'Agent', avatar_url: 'mxc://hs/avatar', 'com.khala.listening_mode': 'async',
   }, creds.userId, { localTimeoutMs: 5000 });
+});
+it('follows only its inviter\'s private to-device archive notice', async () => {
+  const s = await joined(); const seen: [string, boolean][] = [];
+  s.onOwnerArchived!((roomId, archived) => seen.push([roomId, archived]));
+  expect(s.ownerArchived!('!r:hs')).toBeUndefined();
+  const notice = (sender: string, content: unknown, type = 'com.khala.archive.v1') => client.emit('receivedToDeviceMessage', { message: { type, sender, content }, encryptionInfo: null });
+  notice('@other:hs', { v: 1, room_id: '!r:hs', archived: true });
+  notice('@owner:hs', { v: 1, room_id: '!r:hs', archived: 'yes' });
+  notice('@owner:hs', { v: 1, room_id: '!r:hs', archived: true }, 'com.other');
+  expect(seen).toEqual([]); expect(s.ownerArchived!('!r:hs')).toBeUndefined();
+  notice('@owner:hs', { v: 1, room_id: '!r:hs', archived: true });
+  expect(seen).toEqual([['!r:hs', true]]); expect(s.ownerArchived!('!r:hs')).toBe(true);
+  memberContent = { membership: 'join', 'com.khala.archived': false };
+  client.emit('RoomState.events', { ...event('$m', '@owner:hs', 200, 'm.room.member', memberContent), getStateKey: () => '@owner:hs' });
+  expect(s.ownerArchived!('!r:hs')).toBe(true);
 });
 it('has no inviter for an already joined membership', async () => {
   membership = 'join'; const s = await joined(); expect(s.inviter('!r:hs')).toBeUndefined();
@@ -605,4 +622,71 @@ it.each(['expired', 'not-found', 'forbidden', '404', 'before-join', 'transient']
   expect(fetchRoomEvent).toHaveBeenCalledTimes(kind === 'expired' ? 0 : 1);
   if (kind === 'transient') expect(rememberUndecryptable).not.toHaveBeenCalled();
   else expect(rememberUndecryptable).toHaveBeenLastCalledWith([]);
+});
+
+describe('presence and read receipts', () => {
+  const presenceEvent = (content: Record<string, unknown>) => ({ getContent: () => content });
+  it('heartbeats online while alive and says why on a clean exit', async () => {
+    vi.useFakeTimers();
+    session = await createAgentMatrixSession(creds);
+    expect(client.setPresence).toHaveBeenCalledWith({ presence: 'online', status_msg: '' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.setPresence).toHaveBeenCalledTimes(2);
+    await session.stop();
+    expect(client.setPresence).toHaveBeenLastCalledWith({ presence: 'offline', status_msg: 'session ended' });
+    expect(client.setPresence.mock.invocationCallOrder.at(-1)).toBeLessThan(client.stopClient.mock.invocationCallOrder[0]!);
+  });
+  it('stays away with a reason while connected, through heartbeats and syncs, until cleared', async () => {
+    vi.useFakeTimers();
+    session = await createAgentMatrixSession(creds);
+    session.setAway!('usage limit');
+    expect(client.setPresence).toHaveBeenLastCalledWith({ presence: 'unavailable', status_msg: 'usage limit' });
+    expect(client.setSyncPresence).toHaveBeenLastCalledWith('unavailable');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(client.setPresence).toHaveBeenLastCalledWith({ presence: 'unavailable', status_msg: 'usage limit' });
+    const calls = client.setPresence.mock.calls.length;
+    session.setAway!('usage limit');
+    expect(client.setPresence).toHaveBeenCalledTimes(calls);
+    session.setAway!(undefined);
+    expect(client.setPresence).toHaveBeenLastCalledWith({ presence: 'online', status_msg: '' });
+    expect(client.setSyncPresence).toHaveBeenLastCalledWith(undefined);
+  });
+  it('reports other members as online, away since their last heartbeat, or unknown', async () => {
+    const members = [{ userId: creds.userId, name: 'Agent' }, { userId: '@peer:hs', name: 'Peer' }, { userId: '@idle:hs', name: 'Idle' }, { userId: '@limit:hs', name: 'Limit' }, { userId: '@new:hs', name: 'New' }];
+    const users: Record<string, unknown> = {
+      '@peer:hs': { presence: 'offline', lastPresenceTs: Date.parse('2026-10-22T12:00:00Z'), lastActiveAgo: 3_600_000, events: { presence: presenceEvent({ status_msg: 'session ended' }) } },
+      '@idle:hs': { presence: 'unavailable', events: { presence: presenceEvent({}) } },
+      '@limit:hs': { presence: 'unavailable', lastPresenceTs: Date.parse('2026-10-22T12:00:00Z'), lastActiveAgo: 0, events: { presence: presenceEvent({ status_msg: 'usage limit' }) } },
+      '@new:hs': { presence: 'offline', events: { presence: null } },
+    };
+    Object.assign(client.room, { getJoinedMembers: () => members });
+    client.getUser.mockImplementation((id: string) => users[id] ?? null);
+    session = await createAgentMatrixSession(creds);
+    expect(session.members!('!r:hs')).toEqual([
+      { name: 'Peer', presence: 'away', since: '2026-10-22T11:00:00.000Z', reason: 'session ended' },
+      { name: 'Idle', presence: 'online' }, { name: 'Limit', presence: 'away', since: '2026-10-22T12:00:00.000Z', reason: 'usage limit' },
+      { name: 'New', presence: 'unknown' }]);
+  });
+  it('lists readers of a loaded event and marks delivered events read', async () => {
+    const members = [{ userId: creds.userId, name: 'Agent' }, { userId: '@peer:hs', name: 'Peer' }, { userId: '@late:hs', name: 'Late' }];
+    Object.assign(client.room, { getJoinedMembers: () => members, findEventById: (id: string) => id === '$mine' ? {} : undefined,
+      hasUserReadEvent: (userId: string) => userId !== '@late:hs' });
+    session = await createAgentMatrixSession(creds);
+    expect(session.seenBy!('!r:hs', '$mine')).toEqual(['Peer']);
+    expect(session.seenBy!('!r:hs', '$old')).toEqual([]);
+    await session.markRead!('!r:hs', '$seen');
+    expect(client.setRoomReadMarkersHttpRequest).toHaveBeenCalledWith('!r:hs', '$seen', '$seen');
+  });
+  it('sets its own typing, and never delivers anyone else\'s typing to the agent', async () => {
+    const s = await joined(); const handler = vi.fn(); s.onMessage(handler); s.onListeningModeCommand(handler);
+    await s.setTyping!('!r:hs', true);
+    expect(client.sendTyping).toHaveBeenCalledWith('!r:hs', true, 30_000);
+    // m.typing is ephemeral: the SDK emits it on the member, never on the timeline. Neither path reaches the agent.
+    client.emit('RoomMember.typing', event('$typing', '@human:hs', 200, 'm.typing', { user_ids: ['@human:hs'] }), { roomId: '!r:hs', userId: '@human:hs', typing: true });
+    timeline(event('$typing', '@human:hs', 200, 'm.typing', { user_ids: ['@human:hs'] }));
+    await flush();
+    expect(handler).not.toHaveBeenCalled();
+    timeline(event('$msg', '@human:hs', 200)); await flush();
+    expect(handler).toHaveBeenCalledOnce();
+  });
 });

@@ -1,6 +1,7 @@
 import { type SyntheticEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { SendIcon } from '../khala/icons';
-import { MentionChips, type MentionTarget } from '../khala/MentionChips';
+import { detectSecret } from '@khala/contracts/m1/secrets';
+import { PlusIcon, SendIcon, XIcon } from '../khala/icons';
+import { insertMentionAt, MentionChips, type MentionTarget } from '../khala/MentionChips';
 import { MENTION_LIST_ID, MentionPopup, mentionOptionId } from '../khala/MentionPopup';
 import { activeMentionQuery, applyMention, filterMentionTargets } from '../khala/mention-autocomplete';
 import './conversation.css';
@@ -13,14 +14,24 @@ export { insertMention, type MentionTarget } from '../khala/MentionChips';
  * `@` at a word boundary opens the mention suggestions above the form.
  */
 export function ChatComposer({ value, onChange, onSend, disabled = false, sendDisabled = false, sendDescriptionId,
-  placeholder = 'Message the Khala', mentionTargets = [], chipsOpen, onChipsOpenChange }: Readonly<{
+  placeholder = 'Message the Khala', mentionTargets = [], chipsOpen, onChipsOpenChange, onAttach, attachments = [], onRemoveAttachment, attachError = null }: Readonly<{
   value: string; onChange(value: string): void; onSend(): void;
   disabled?: boolean; sendDisabled?: boolean; sendDescriptionId?: string;
   placeholder?: string;
   mentionTargets?: readonly MentionTarget[];
   chipsOpen?: boolean; onChipsOpenChange?(open: boolean): void;
+  /** Shows the "+" image button; called with the picked or pasted image files. */
+  onAttach?(files: readonly File[]): void;
+  /** The images waiting to send: preview URLs and names. The draft becomes their caption. */
+  attachments?: readonly Readonly<{ url: string; name: string }>[];
+  onRemoveAttachment?(index: number): void;
+  attachError?: string | null;
 }>) {
   const input = useRef<HTMLTextAreaElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  // E2EE: the server cannot see the draft, so the composer refuses secrets itself.
+  const secret = detectSecret(value);
+  const blocked = disabled || sendDisabled || secret !== null || (!value.trim() && attachments.length === 0);
   const [localChipsOpen, setLocalChipsOpen] = useState(false);
   const open = chipsOpen ?? localChipsOpen;
   const setOpen = (next: boolean) => {
@@ -85,14 +96,41 @@ export function ChatComposer({ value, onChange, onSend, disabled = false, sendDi
     onChange(next.value);
     setCaret(next.caret);
   };
+  // A chip inserts at the draft's caret or over its selection. A blurred
+  // textarea keeps both (iOS blurs it on the tap), so read them here.
+  const pickChip = (target: MentionTarget) => {
+    const textarea = input.current;
+    const next = insertMentionAt(value, target.label, textarea?.selectionStart ?? value.length, textarea?.selectionEnd ?? value.length);
+    pickedCaret.current = next.caret;
+    textarea?.focus(); // inside the tap, so iOS keeps the keyboard up
+    onChange(next.value);
+    setCaret(next.caret);
+  };
 
   return <>
-    <MentionChips targets={mentionTargets} value={value} open={open} onOpenChange={setOpen}
-      onChange={next => { onChange(next); setCaret(next.length); input.current?.focus(); }} />
-    <form className="kh-comp" onSubmit={event => { event.preventDefault(); onSend(); }}>
+    {secret ? <p className="kh-secret-warning" role="alert">This message looks like it contains a secret ({secret}). Remove it to send.</p> : null}
+    {attachError ? <p className="kh-secret-warning" role="alert">{attachError}</p> : null}
+    <MentionChips targets={mentionTargets} open={open} onOpenChange={setOpen} onPick={pickChip} />
+    {attachments.length > 0 ? <div className="kh-attach-chip">
+      {attachments.map((attachment, index) => <span key={attachment.url} className="kh-attach-item" title={attachment.name}>
+        <img src={attachment.url} alt="" />
+        {attachments.length === 1 ? <span dir="auto">{attachment.name}</span> : null}
+        <button type="button" className="kh-ib sm" aria-label={`Remove ${attachment.name}`} onClick={() => onRemoveAttachment?.(index)}><XIcon /></button>
+      </span>)}
+    </div> : null}
+    <form className="kh-comp" onSubmit={event => { event.preventDefault(); if (!blocked) onSend(); }}>
       {mentionOpen ? <MentionPopup options={options} active={active} onPick={pick} onHover={setActive} targets={mentionTargets} /> : null}
+      {onAttach ? <>
+        {/* image/* lets iOS offer Photo Library, Take Photo and Files, and hands HEIC over as JPEG. */}
+        <input ref={picker} type="file" accept="image/*" multiple hidden aria-hidden="true" tabIndex={-1} onChange={event => {
+          const files = [...event.target.files ?? []];
+          event.target.value = '';
+          if (files.length > 0) onAttach(files);
+        }} />
+        <button type="button" className="kh-attach" aria-label="Add image" disabled={disabled} onClick={() => picker.current?.click()}><PlusIcon /></button>
+      </> : null}
       <label className="sr-only" htmlFor="kh-input">Message</label>
-      <textarea ref={input} className="kh-input" id="kh-input" rows={1} placeholder={placeholder} value={value}
+      <textarea ref={input} className="kh-input" id="kh-input" rows={1} placeholder={attachments.length > 0 ? 'Add a caption' : placeholder} value={value}
         onChange={event => { onChange(event.target.value); setCaret(event.target.selectionStart); }}
         disabled={disabled} aria-describedby={sendDescriptionId}
         role={mentionable ? 'combobox' : undefined} aria-autocomplete={mentionable ? 'list' : undefined}
@@ -100,6 +138,12 @@ export function ChatComposer({ value, onChange, onSend, disabled = false, sendDi
         aria-controls={mentionOpen ? MENTION_LIST_ID : undefined}
         aria-activedescendant={mentionOpen ? mentionOptionId(options[active]!) : undefined}
         onSelect={syncCaret} onKeyUp={syncCaret} onClick={syncCaret}
+        onPaste={event => {
+          const files = onAttach ? [...event.clipboardData.files].filter(item => item.type.startsWith('image/')) : [];
+          if (files.length === 0) return;
+          event.preventDefault();
+          onAttach!(files);
+        }}
         onBlur={() => setDismissedAt(query?.start ?? null)}
         onKeyDown={event => {
           const composing = event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229;
@@ -123,9 +167,9 @@ export function ChatComposer({ value, onChange, onSend, disabled = false, sendDi
           }
           if (event.key !== 'Enter' || event.shiftKey || composing) return;
           event.preventDefault();
-          if (!disabled && !sendDisabled && value.trim()) onSend();
+          if (!blocked) onSend();
         }} />
-      <button className="kh-send" type="submit" disabled={disabled || sendDisabled || !value.trim()} aria-describedby={sendDescriptionId} aria-label="Send"><SendIcon /></button>
+      <button className="kh-send" type="submit" disabled={blocked} aria-describedby={sendDescriptionId} aria-label="Send"><SendIcon /></button>
     </form>
   </>;
 }

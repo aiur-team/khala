@@ -4,6 +4,7 @@ import path from 'node:path';
 import { codexHooksFragment, mergeCodexHooks } from '../../codex/hooks-config.mjs';
 import { bundle } from '../bundle';
 import { runMcpInstall } from './mcp';
+import { runCompanionInstall } from './companion';
 import { adapterFor } from '../harness';
 import { consentLine, setWake } from '../wake/cli';
 import { wakeDrivers } from '../wake/status';
@@ -19,7 +20,7 @@ import { stateRoot } from '../state';
 import { installedLauncher } from './launcher';
 
 export const MCP_MARKER = '# Khala MCP server, managed by `khala install codex`';
-const USAGE = 'usage: khala install codex [--codex-home <dir>] [--wake|--no-wake] [--uninstall] | khala install cursor [--wake|--no-wake] [--uninstall] | khala install gemini [--trust-tools] [--wake|--no-wake] [--uninstall] | khala install opencode [--uninstall] | khala install copilot [--wake|--no-wake] [--uninstall] | khala install antigravity [--wake|--no-wake] [--uninstall] | khala install muse [--wake|--no-wake] [--uninstall] | khala install qwen [--wake|--no-wake] [--uninstall] | khala install mcp --print [--harness <id>]';
+const USAGE = 'usage: khala install codex [--codex-home <dir>] [--wake|--no-wake] [--uninstall] | khala install cursor [--wake|--no-wake] [--uninstall] | khala install gemini [--trust-tools] [--wake|--no-wake] [--uninstall] | khala install opencode [--uninstall] | khala install copilot [--wake|--no-wake] [--uninstall] | khala install antigravity [--wake|--no-wake] [--uninstall] | khala install muse [--wake|--no-wake] [--uninstall] | khala install qwen [--wake|--no-wake] [--uninstall] | khala install companion [--editor code|cursor] [--uninstall] | khala install mcp --print [--harness <id>]';
 
 export type InstallDeps = {
   env?: NodeJS.ProcessEnv;
@@ -383,6 +384,7 @@ export async function runCodexInstall(flags: readonly string[], deps: InstallDep
 export async function runInstall(argv: readonly string[], deps: InstallDeps = {}): Promise<number> {
   const [target = '', ...flags] = argv;
   if (target === 'mcp') return runMcpInstall(flags, deps);
+  if (target === 'companion') return runCompanionInstall(flags, deps);
   const adapter = adapterFor(target);
   const run = adapter?.install;
   if (run) {

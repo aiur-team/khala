@@ -1,14 +1,19 @@
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { deliverCore, type HookIO } from './deliver-core';
 import { adapterFor } from './index';
 import { hookMapSource } from './session-sources';
 import type { DeliverCodec } from './adapter';
-import { openSessionDir, type SessionFiles } from '../state';
+import { openSessionDir, writeJsonAtomic, type SessionFiles } from '../state';
 import { appendEntries, readCursor } from '../inbox';
-import { readActivity, writeActivity } from '../activity';
+import { readActivity, writeActivity, usageLimited } from '../activity';
+import { STOP_NUDGE } from './adapter';
+import { createHash } from 'node:crypto';
+import { stateRoot } from '../state';
+import { cursorSessionId } from '../cursor';
+import { readWorkspaceBinding } from '../wake/shared/binding';
 
 let root: string, files: SessionFiles, io: HookIO;
 let stdout: string, stderr: string;
@@ -153,6 +158,24 @@ it.each(['codex', 'claude', 'cursor'] as const)('leaves both wake files unchange
   expect((await readActivity(active)).state).toBe('busy');
 });
 
+it('binds a Cursor workspace to its joined session directory on a prompt', async () => {
+  const active = await openSessionDir('cursor', cursorSessionId('/work/Bound'), io.env);
+  expect(await deliverCore(JSON.stringify({ hook_event_name: 'beforeSubmitPrompt', conversation_id: 'c',
+    workspace_roots: ['/work/Bound'], prompt: 'hi' }), adapterFor('cursor')!, io)).toBe(0);
+  const file = path.join(root, 'khala', 'cursor', '.by-workspace', createHash('sha256').update('/work/Bound').digest('hex') + '.json');
+  expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ sessionDir: active.dir, at: instant.toISOString() });
+  if (process.platform !== 'win32') expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  // The companion reads the same file for the URI form VS Code reports.
+  expect(await readWorkspaceBinding(stateRoot(io.env), 'cursor', 'file:///work/Bound/')).toEqual({ sessionDir: active.dir, at: instant.toISOString() });
+  expect(stderr).toBe('');
+});
+it('binds no workspace for an unjoined window or an adapter without a workspace source', async () => {
+  await deliverCore(JSON.stringify({ hook_event_name: 'beforeSubmitPrompt', conversation_id: 'c', workspace_roots: ['/work/unjoined'] }), adapterFor('cursor')!, io);
+  const codec: DeliverCodec = { ...adapterFor('codex')!.codec!, parse: () => ({ sessionId: 'session', event: 'prompt', continuation: false, workspace: '/work/codex' }) };
+  await deliverCore('prompt', { ...adapterFor('codex')!, codec }, io);
+  for (const harness of ['cursor', 'codex']) await expect(fs.stat(path.join(root, 'khala', harness, '.by-workspace'))).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
 it.each(['claude', 'codex', 'cursor'])('does not walk processes or create hook mappings for registered %s hooks', async harness => {
   const readProcess = vi.fn<NonNullable<HookIO['readProcess']>>();
   io.readProcess = readProcess;
@@ -226,8 +249,7 @@ it.each(['sync', 'steer', 'async'] as const)('preserves %s delivery boundaries w
   stdout = '';
   await hook('Stop');
   if (mode === 'sync') {
-    expect(JSON.parse(stdout)).toMatchObject({ decision: 'block', reason: expect.stringContaining('sync-msg-1') });
-    expect(stdout).toContain('second note');
+    expect(JSON.parse(stdout)).toEqual({ decision: 'block', reason: STOP_NUDGE });
     expect((await readCursor(active)).deliveredCount).toBe(2);
     stdout = '';
     await hook('Stop', { stop_hook_active: true });
@@ -251,4 +273,71 @@ it('delivers Sync on an idle Claude Monitor mention and at the next idle user pr
     expect((await readActivity(active)).state).toBe('busy');
   }
   expect((await readCursor(active)).deliveredCount).toBe(2);
+});
+it('records a usage limit without delivering, and clears it on the next working turn', async () => {
+  const hook = (name: string, extra = {}) => deliverCore(JSON.stringify({ session_id: 'session', hook_event_name: name, ...extra }), adapterFor('claude')!, io);
+  files = await openSessionDir('claude', 'session', { XDG_STATE_HOME: root });
+  await appendEntries(files, [{ eventId: '$m', roomId: '!room', ts: instant.toISOString(),
+    sender: '@maya', senderLabel: 'Maya', senderKind: 'human', kind: 'message', body: 'are you there?' }]);
+  await hook('StopFailure', { error: 'rate_limit' });
+  expect(stdout).toBe('');
+  expect((await readCursor(files)).deliveredCount).toBe(0);
+  expect(await usageLimited(files.dir)).toBe(true);
+  // A retried prompt may hit the limit again, so only a tool call or Stop clears it.
+  await hook('UserPromptSubmit');
+  expect(await usageLimited(files.dir)).toBe(true);
+  await hook('PostToolUse');
+  expect(await usageLimited(files.dir)).toBe(false);
+  await hook('StopFailure', { error: 'rate_limit' });
+  await hook('Stop', { stop_hook_active: true });
+  expect(await usageLimited(files.dir)).toBe(false);
+  expect(stderr).toBe('');
+});
+
+describe("async pings and mute", () => {
+  const prompt = "{\"session_id\":\"session\",\"hook_event_name\":\"UserPromptSubmit\"}";
+  const ping = (eventId: string, body: string) => appendEntries(files, [{ eventId, roomId: "!room", ts: instant.toISOString(),
+    sender: "@maya", senderLabel: "Maya", senderKind: "human", kind: "message", body }]);
+  const setMode = (mode: string) => writeJsonAtomic(files.mode, { mode });
+
+  it("nudges once for a direct ping in async, without content or moving the backlog cursor", async () => {
+    await setMode("async");
+    await ping("$plain", "ordinary chatter");
+    await ping("$ping", "@agents please look secret-body");
+    await deliverCore(prompt, adapterFor("codex")!, io);
+    expect(stdout).toContain(STOP_NUDGE);
+    expect(stdout).not.toContain("secret-body");
+    expect(stdout).not.toContain("ordinary chatter");
+    expect(await readCursor(files)).toMatchObject({ deliveredCount: 0, nudgedCount: 3 });
+    stdout = "";
+    await deliverCore(prompt, adapterFor("codex")!, io);
+    expect(stdout).toBe("");
+  });
+  it("delivers and nudges a peer-agent mention after the listener timeout lowers the mode to async", async () => {
+    await setMode("async");
+    await writeJsonAtomic(files.status, { state: "connected", displayName: "Scout", updatedAt: instant.toISOString() });
+    await appendEntries(files, [{ eventId: "$peer-chat", roomId: "!room", ts: instant.toISOString(),
+      sender: "@peer-agent:s", senderLabel: "Peer", senderKind: "agent", kind: "message", body: "ordinary peer chatter" }]);
+    await appendEntries(files, [{ eventId: "$peer-ping", roomId: "!room", ts: instant.toISOString(),
+      sender: "@peer-agent:s", senderLabel: "Peer", senderKind: "agent", kind: "message", body: "@Scout please check this" }]);
+    await deliverCore(prompt, adapterFor("codex")!, io);
+    expect(stdout).toContain(STOP_NUDGE);
+    expect(stdout).not.toContain("please check this");
+    expect(stdout).not.toContain("ordinary peer chatter");
+    expect(await readCursor(files)).toMatchObject({ deliveredCount: 0, nudgedCount: 3 });
+  });
+  it("stays silent for ordinary traffic in async", async () => {
+    await setMode("async");
+    await ping("$plain", "ordinary chatter");
+    await deliverCore(prompt, adapterFor("codex")!, io);
+    expect(stdout).toBe("");
+    expect((await readCursor(files)).deliveredCount).toBe(0);
+  });
+  it("ignores a direct ping in mute", async () => {
+    await setMode("mute");
+    await ping("$ping", "@channel everyone look");
+    await deliverCore(prompt, adapterFor("codex")!, io);
+    expect(stdout).toBe("");
+    expect(await readCursor(files)).toEqual({ lastDeliveredEventId: null, deliveredCount: 0 });
+  });
 });

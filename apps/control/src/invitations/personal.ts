@@ -7,9 +7,12 @@ import { shareInvite } from './share';
 
 type Pointer = Readonly<{ v: 1; generation: number }>;
 
-/** One active personal link per authenticated owner and room; CAS serializes rotation. */
+/**
+ * One active personal link per authenticated owner and room; CAS serializes rotation.
+ * Without `lifetimeMs` an unexpired link is reused with its own expiry; with it, a new link is minted.
+ */
 export async function personalLink(
-  runtime: AdmissionRuntime, roomId: RoomId, options?: CallOptions,
+  runtime: AdmissionRuntime, roomId: RoomId, options?: CallOptions, lifetimeMs?: number,
 ): Promise<OperationResult<ShareGrant, AdmissionRejection>> {
   const identity = await currentPrincipal(runtime.identity, options);
   if (identity === 'auth_required') return { kind: 'rejected', code: 'auth_required' };
@@ -19,6 +22,8 @@ export async function personalLink(
   if (removals === 'unavailable') return { kind: 'unavailable', retryable: true };
   const roomGeneration = removals?.generation ?? 0;
   const pointerKey = runtime.digests.personalKey(ownerId, roomId);
+  // A chosen lifetime mints a new link once. The previous link stays valid until its own expiry.
+  let rotate = lifetimeMs !== undefined;
 
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const pointerRead = await safeRead<Pointer>(runtime.store, pointerKey, options);
@@ -43,7 +48,8 @@ export async function personalLink(
       const invite = readInviteRecord(inviteRead.record.value);
       if (!invite || invite.creatorOwnerId !== ownerId || invite.roomId !== roomId
         || invite.inviteRefDigest !== runtime.digests.inviteRef(inviteRef)) return { kind: 'unavailable', retryable: true };
-      if ((invite.removalGeneration ?? 0) < roomGeneration || invite.status === 'revoked' || invite.expiresAt !== null && runtime.clock() >= Date.parse(invite.expiresAt)) {
+      if (rotate || (invite.removalGeneration ?? 0) < roomGeneration || invite.status === 'revoked' || invite.expiresAt !== null && runtime.clock() >= Date.parse(invite.expiresAt)) {
+        rotate = false;
         const next = pointer.generation + 1;
         if (!Number.isSafeInteger(next)) return { kind: 'unavailable', retryable: true };
         const rotated = await writeAndResolve(runtime.store, {
@@ -57,7 +63,7 @@ export async function personalLink(
         continue;
       }
     }
-    const shared = await shareInvite(runtime, { operationId, roomId }, options, ownerId);
+    const shared = await shareInvite(runtime, { operationId, roomId, ...(lifetimeMs === undefined ? {} : { lifetimeMs }) }, options, ownerId);
     if (shared.kind !== 'ok') return shared;
     // A revoke or expiry may have raced the share. Loop through the pointer
     // rather than returning a link already known to be unusable.

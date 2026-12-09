@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import type { ListeningMode } from '@khala/contracts/m1/listening-mode';
+import { DEFAULT_IDLE_MUTE_MIN, type IdleMuteMinutes, type ListeningMode } from '@khala/contracts/m1/listening-mode';
 import type { EventId, OwnerId, ParticipantId } from '@khala/contracts/messaging/ids';
 import type { TimelineComposerHandle } from '../../features/timeline/TimelineScreen';
 import { renderMessageContent } from '../../features/timeline/message-renderer';
-import type { RenameAgentResult } from '../../features/channel/AgentPresencePanel';
+import { stoppedTip, type RenameAgentResult } from '../../features/channel/AgentPresencePanel';
 import { createChannelController, type ChannelController, type ChannelView } from '../../features/channel/controller';
 import type { NameParticipant } from '@khala/contracts/messaging/agent-names';
 import type { ChannelNameResult, ChannelUiPort } from '../../features/channel/ports';
@@ -14,6 +14,7 @@ import { createTimelineController } from '../../features/timeline/controller';
 import { TimelineScreen } from '../../features/timeline/TimelineScreen';
 import { projectTimelineNames } from '../../features/timeline/names';
 import type { ParticipantView, RoomId } from '@khala/contracts/messaging/index';
+import type { ChannelColors } from '@khala/contracts/m1/colors';
 import { Panel } from '../../shell/Panel';
 import { LoadingSpinner } from '../../ui/khala/LoadingSpinner';
 import { useHumanAccount, type HumanRoomRenderer } from './mount';
@@ -23,6 +24,7 @@ import type { HumanRouteCodec } from './routes';
 import { createHumanPendingSendStore } from './pending-send-store';
 import { guardedListeningModeSetter } from './listening-modes';
 import { useProfile } from '../../features/profile/ProfileProvider';
+import { useLiveSync } from './sync-status';
 
 export function hostedPresence(context: Pick<Parameters<HumanRoomRenderer>[0], 'generation' | 'roomParticipants'>, onParticipants: (participants: readonly ParticipantView[]) => void): ChannelUiPort {
   let readEpoch = 0;
@@ -31,11 +33,16 @@ export function hostedPresence(context: Pick<Parameters<HumanRoomRenderer>[0], '
     const participants = await context.roomParticipants?.(roomId, signal);
     if (!participants) throw new Error('agent roster unavailable');
     if (!signal.aborted && epoch === readEpoch) onParticipants(participants);
-    return { generation: context.generation, agents: participants.filter(item => item.kind === 'agent').map(item => ({
-      participantId: item.participantId, ownerId: item.ownerId, displayName: item.displayName,
-      ownerDisplayName: participants.find(owner => owner.kind === 'human' && owner.ownerId === item.ownerId)?.displayName ?? 'Channel member',
-      connection: 'unknown' as const, routeLabel: 'Channel agent', lastReceipt: null, acknowledgement: 'unknown' as const,
-    })) };
+    return { generation: context.generation, agents: participants.filter(item => item.kind === 'agent').map(item => {
+      const detail = context.describeParticipant?.(item.participantId);
+      const presence = detail?.kind === 'agent' ? context.presence?.(detail.matrixUserId) ?? null : null;
+      return {
+        participantId: item.participantId, ownerId: item.ownerId, displayName: item.displayName,
+        ownerDisplayName: participants.find(owner => owner.kind === 'human' && owner.ownerId === item.ownerId)?.displayName ?? 'Channel member',
+        connection: presence?.connection ?? 'unknown', routeLabel: 'Channel agent', lastReceipt: null, acknowledgement: 'unknown' as const,
+        ...(presence?.connection === 'offline' ? { awaySince: presence.since, ...(presence.reason ? { awayReason: presence.reason } : {}) } : {}),
+      };
+    }) };
   };
   return {
     agents,
@@ -154,6 +161,8 @@ function HumanRoom({ context, roomId, navigate, routes }: {
   }, [room, timeline]);
   const account = useHumanAccount();
   const viewer = context.participant?.() ?? null;
+  // No sync port (local mode) means nothing to catch up on.
+  const catchingUp = !useLiveSync(context) && context.syncStatus !== undefined;
   const timelineData = useSyncExternalStore(timeline.subscribe, timeline.getSnapshot, timeline.getSnapshot);
   const lostAccess = controlForbidden || timelineData.membership === 'left' || timelineData.membership === 'revoked';
   useEffect(() => {
@@ -175,11 +184,32 @@ function HumanRoom({ context, roomId, navigate, routes }: {
     const userId = matrixUserId(participantId);
     return userId && context.listeningMode ? context.listeningMode(roomId, userId) : 'sync';
   };
+  const lockedFor = context.modeLocked ? (participantId: string): boolean => {
+    const userId = matrixUserId(participantId);
+    return !!userId && context.modeLocked!(roomId, userId);
+  } : undefined;
+  const idleMuteFor = context.idleMute ? (participantId: string): IdleMuteMinutes => {
+    const userId = matrixUserId(participantId);
+    return userId ? context.idleMute!(roomId, userId) : DEFAULT_IDLE_MUTE_MIN;
+  } : undefined;
   const subscribeModes = useCallback((listener: () => void) => context.subscribeListeningModes?.(roomId, listener) ?? (() => undefined),
     [context, roomId]);
   // Re-renders the roster when any agent's reported mode changes.
-  const modesSnapshot = () => presence.agents.map(agent => modeFor(agent.participantId)).join();
+  const modesSnapshot = () => presence.agents.map(agent => modeFor(agent.participantId) + (lockedFor?.(agent.participantId) ? '!' : '') + (idleMuteFor?.(agent.participantId) ?? '')).join();
   useSyncExternalStore(subscribeModes, modesSnapshot, modesSnapshot);
+  // Each human's colours here (#1308), from their own member event, by owner id; the same member-state subscription.
+  const colorsSnapshot = () => JSON.stringify(context.channelColors ? [
+    ...(viewer ? [viewer] : []), ...(participantRoster?.scope === participantScope ? participantRoster.participants : [])]
+    .flatMap(member => {
+      const userId = member.kind === 'human' ? matrixUserId(member.participantId) : undefined;
+      const colors = userId ? context.channelColors!(roomId, userId) : null;
+      return colors ? [[member.ownerId, colors]] : [];
+    }) : []);
+  const colorsKey = useSyncExternalStore(subscribeModes, colorsSnapshot, colorsSnapshot);
+  const channelColors = useMemo(() => {
+    const byOwner = new Map<string, ChannelColors>(JSON.parse(colorsKey) as [string, ChannelColors][]);
+    return (ownerId: string) => byOwner.get(ownerId) ?? null;
+  }, [colorsKey]);
   // Names this tab just set through the rename API. They show at once, ahead of
   // the participant directory and the agent's Matrix display name, and drop once
   // a presence read reports the same name.
@@ -270,17 +300,29 @@ function HumanRoom({ context, roomId, navigate, routes }: {
         room.refresh?.();
         return 'removed' as const;
       } } : {})}
+      {...(context.room.administration?.removeAgent ? { onRemoveAgent: async (participantId: string) => {
+        const detail = context.describeParticipant?.(participantId);
+        if (detail?.kind !== 'agent') return 'failed' as const;
+        const result = await context.room.administration!.removeAgent!({ roomId, userId: detail.matrixUserId });
+        if (result.kind !== 'ok') return 'failed' as const;
+        room.refresh?.();
+        return 'removed' as const;
+      } } : {})}
       viewerOwnerId={viewer.ownerId}
       viewerName={channelViewer?.displayName ?? viewer.displayName}
       viewerEmail={context.principal.verifiedEmail}
       viewerInitials={viewerInitials}
       viewerParticipantId={viewer.participantId}
       viewerColor={viewerColor}
+      channelColors={channelColors}
+      {...(context.setChannelColors ? { onSetChannelColors: (colors: ChannelColors) => context.setChannelColors!(roomId, colors) } : {})}
       {...(participantRoster?.scope === participantScope ? { humanParticipants: participantRoster.participants
         .filter(participant => participant.kind === 'human' && participant.participantId !== viewer.participantId) } : {})}
       {...(currentNames ? { currentNames } : {})}
       {...(describeParticipant ? { describeParticipant } : {})}
       modeFor={modeFor}
+      {...(lockedFor ? { lockedFor } : {})}
+      {...(idleMuteFor ? { idleMuteFor } : {})}
       {...(context.setListeningMode ? { onSetMode: guardedListeningModeSetter({ roomId, viewer, matrixUserId,
         ownerOf: participantId => room.getSnapshot().agents.find(agent => agent.participantId === participantId)?.ownerId,
         joined: () => context.isJoined?.(roomId) ?? timeline.getSnapshot().membership === 'joined', send: context.setListeningMode }) } : {})}
@@ -300,16 +342,27 @@ function HumanRoom({ context, roomId, navigate, routes }: {
       onRosterOpen={() => composer.current?.closeChips()}
       {...(navigate && routes ? { onBack: () => navigate(routes.conversationsPath()) } : {})}
       {...(linkSource ? {
-        renderShare: () => <ChannelInvite key={`${context.principal.ownerId}:${context.generation}:${roomId}`} {...linkSource} />,
+        renderShare: () => <ChannelInvite key={`${context.principal.ownerId}:${context.generation}:${roomId}`} {...linkSource}
+          administration={context.room.administration} />,
         renderAddAgent: () => <ChannelAddAgent key={`${context.principal.ownerId}:${context.generation}:${roomId}`} {...linkSource} />,
       } : {})}
       renderTimeline={(openParticipant, openInvite, onMentionRoster) => (
         <TimelineScreen key={JSON.stringify([context.principal.ownerId, deviceId, context.generation, roomId])}
-          onReadLatest={markRead} controller={timeline} roomPort={context.room} roomId={roomId} viewer={channelViewer ?? viewer} viewerInitials={viewerInitials} composerRef={composer}
+          onReadLatest={markRead} catchingUp={catchingUp} controller={timeline} roomPort={context.room} roomId={roomId} viewer={channelViewer ?? viewer} viewerInitials={viewerInitials} composerRef={composer}
           extraParticipants={extraParticipants} onOpenParticipant={openParticipant} onMentionRoster={onMentionRoster}
           {...(participantRoster?.scope === participantScope ? { members: participantRoster.participants } : {})}
           {...(openInvite ? { onInvite: openInvite } : {})}
           {...(describeParticipant ? { describeParticipant } : {})}
+          {...(context.hasRead ? { seenBy: (eventId: EventId) => presence.agents.flatMap(agent => {
+            const userId = matrixUserId(agent.participantId);
+            return userId && context.hasRead!(roomId, userId, eventId) ? [agent.participantId] : [];
+          }) } : {})}
+          agentState={participantId => {
+            const agent = presence.agents.find(item => item.participantId === participantId);
+            return agent ? { mode: modeFor(participantId), offline: stoppedTip(agent) } : undefined;
+          }}
+          {...(context.typing ? { typing: context.typing } : {})}
+          {...(context.media ? { media: context.media } : {})}
           {...(pendingStore ? { pendingStore } : {})}
           unreadableActivity={selectedConversation?.preview === null && selectedConversation.timestamp !== null} />
       )}

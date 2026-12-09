@@ -2,7 +2,7 @@ import {
   decodeHumanChannelLinkResolveRequest, decodePersonalChannelLinkRequest,
 } from '@khala/contracts/messaging/index';
 import type { AuthService } from '../auth';
-import type { AdmissionService } from '../invitations';
+import { type AdmissionService, inviteLifetimeError } from '../invitations';
 import { inviteFromShareLink } from '../invitations/link';
 import type { ControlStore } from '@khala/contracts/messaging/index';
 import type { RouteRegistration } from '../runtime/handler';
@@ -47,10 +47,13 @@ export function createChannelLinkHandlers(deps: Readonly<{
     if (!auth || auth.kind === 'unavailable') return result(503, 'unavailable');
     if (auth.kind === 'rejected') return result(auth.code === 'signed_out' ? 401 : 403,
       auth.code === 'signed_out' ? 'auth_required' : 'forbidden');
-    const body = await readBody(request, ['v', 'roomId']);
+    const body = await readBody(request, ['v', 'roomId'], ['lifetimeMs']);
     const decoded = decodePersonalChannelLinkRequest(body);
     if (!decoded.ok) return result(400, 'invalid_link');
-    const shared = await safe(() => admissionFor(request).personalLink(decoded.value.roomId));
+    const { roomId, lifetimeMs } = decoded.value;
+    const lifetimeError = lifetimeMs === undefined ? null : inviteLifetimeError(lifetimeMs);
+    if (lifetimeError) return json(400, { v: 1, kind: 'invalid_lifetime', message: lifetimeError });
+    const shared = await safe(() => admissionFor(request).personalLink(roomId, undefined, lifetimeMs));
     if (!shared || shared.kind === 'unavailable') return result(503, 'unavailable');
     if (shared.kind === 'outcome_unknown') return result(503, 'unavailable');
     if (shared.kind === 'rejected') {
@@ -69,13 +72,14 @@ export function createChannelLinkHandlers(deps: Readonly<{
   });
 }
 
-async function readBody(request: Request, keys: readonly string[]): Promise<Record<string, unknown> | null> {
+async function readBody(request: Request, keys: readonly string[], optional: readonly string[] = []): Promise<Record<string, unknown> | null> {
   if ((request.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() !== 'application/json') return null;
   try {
     const value: unknown = await request.json();
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
     const record = value as Record<string, unknown>;
-    return Object.keys(record).length === keys.length && keys.every(key => Object.hasOwn(record, key)) ? record : null;
+    return keys.every(key => Object.hasOwn(record, key))
+      && Object.keys(record).every(key => keys.includes(key) || optional.includes(key)) ? record : null;
   } catch { return null; }
 }
 

@@ -7,38 +7,50 @@ import { ChannelEventPill } from './ChannelEventPill';
 // review-action slot) render outside the message-content renderer, so
 // message syntax can never create them (KTD4).
 
-import { Fragment, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode, type Ref } from 'react';
+import { Fragment, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import type { EventId, ParticipantId, RoomId } from '@khala/contracts/messaging/ids';
-import type { EventRef, ParticipantView, ChannelPort, TimelineItem } from '@khala/contracts/messaging/index';
+import type { EventRef, MessageContent, ParticipantView, ChannelPort, TimelineItem } from '@khala/contracts/messaging/index';
 import type { ReceiptEvidenceController, ReceiptEvidenceView } from '../receipt-evidence/controller';
 import { type EvidenceUnit, isInlineUnit } from '../receipt-evidence/model';
 import { EvidenceAccess, EvidenceAnnouncer, EvidenceGroup, InlineEvidence } from '../receipt-evidence/ReceiptEvidence';
 import { attributionFor, ownershipLabel } from './attribution';
 import type { TimelineController } from './controller';
 import { renderMessageContent, type RenderOptions } from './message-renderer';
-import type { MentionCandidate } from './mentions';
+import { currentMentionTargets, segmentMentions, type MentionCandidate } from './mentions';
 import { createLatestReadTracker } from './read-latest';
 import { anchorToTopVisible, restoreScrollTop } from './scroll-anchor';
 import { isReconciled, retrySend, sendDraft, type PendingSend } from './send';
 import type { ReaderAnchor } from './model';
+import type { MediaPort, TypingPort } from '../../ui/conversation/ports';
+import { IMAGE_ERROR_TEXT, loadedImage, loadImage, prepareImage, rememberImage, saveImage, uploadImage, type PreparedImage } from './image-media';
+import type { ImageRef } from '@khala/contracts/m1/image';
 import { ChatComposer, ChatMessage, insertMention, type MentionTarget } from '../../ui/conversation';
 import { ChatSystemEvent } from '../../ui/conversation';
 import type { ThreadRowName } from '../../ui/conversation/ChatMessage';
 import { Avatar } from '../../ui/khala/Avatar';
 import { clockLabel, dayLabel, dayTime, type TimeOptions } from '../../ui/khala/format-time';
 import { LoadingSpinner } from '../../ui/khala/LoadingSpinner';
-import { RestoreIcon, UserXIcon } from '../../ui/khala/icons';
+import { ChevronDownIcon, RestoreIcon, UserXIcon } from '../../ui/khala/icons';
 import { humanColorOf, ownerColorOf, useHumanColor, colorSwatch, type ResolvedHumanColor } from '../../ui/khala/human-colors';
 import { buildIdBadgeResolver, harnessLogo, humanInitials, initials, ownerInitials } from '../../ui/khala/identity';
 import { computeRuns, type RunInput, type RunPosition } from './runs';
 import { projectTimelineNames } from './names';
+import { createLongPress } from './long-press';
+import { indexReplies, snippet } from './replies';
 import type { NameParticipant } from '@khala/contracts/messaging/agent-names';
+import type { ListeningMode } from '@khala/contracts/m1/listening-mode';
+
+/** An agent chip's mode icon and not-running tooltip. */
+const agentTarget = (state: Readonly<{ mode: ListeningMode; offline?: string | undefined }> | undefined) =>
+  state ? { mode: state.mode, ...(state.offline ? { offline: state.offline } : {}) } : {};
 
 export interface TimelineScreenProps {
   describeParticipant?: (participantId: ParticipantId) => Participant | undefined;
   controller: TimelineController;
   /** Persist the latest event only after the focused viewer has seen it. */
   onReadLatest?: (eventId: EventId) => void | Promise<void>;
+  /** The client is replaying a backlog after a reconnect; new rows land in one update once it ends. */
+  catchingUp?: boolean;
   roomPort: Pick<ChannelPort, 'send'>;
   roomId: RoomId;
   /** The signed-in human whose composer this is; used only for the local echo's byline. */
@@ -67,6 +79,14 @@ export interface TimelineScreenProps {
   onOpenParticipant?: (participantId: string) => void;
   /** Receives the `@mention` roster on change, so the detail pane's Recent in Khala draws the same chips. */
   onMentionRoster?: (roster: readonly MentionCandidate[]) => void;
+  /** Participants whose read receipt covers `eventId`; a message shows "Seen by" for the ones it @mentions. */
+  seenBy?: (eventId: EventId) => readonly string[];
+  /** Hosted only: an agent's listening mode and, when it is not running, the tooltip that greys its chip and avatars. */
+  agentState?: (participantId: string) => Readonly<{ mode: ListeningMode; offline?: string | undefined }> | undefined;
+  /** Hosted only: shows who else is typing and sends the viewer's own typing state. */
+  typing?: TypingPort;
+  /** Hosted only: the encrypted media repo. Without it there is no "+" button and images show by name. */
+  media?: MediaPort;
   /** The empty thread's Invite button. KM-183 opens the invite popover. */
   onInvite?: () => void;
   /** The clock for day separator labels; tests pin it. */
@@ -196,7 +216,9 @@ type Identity = Readonly<{
   idBadge: string | undefined;
   ownerLabel: string | null;
   ownerHue: number;
-  /** As the viewer sees them: a human's own colour, an agent's owner's colour; `null` for an unknown participant. */
+  /** The owner's swatch, for an agent's owner badge. */
+  ownerSwatch: string | undefined;
+  /** As the viewer sees them: a human's own colour, an agent's own colour (#1308); `null` for an unknown participant. */
   color: ResolvedHumanColor | null;
   harness: Extract<Participant, { kind: 'agent' }>['harness'] | undefined;
   isViewerOwned: boolean;
@@ -207,8 +229,12 @@ type Identity = Readonly<{
 }>;
 
 type ThreadEntry =
-  | Readonly<{ type: 'message'; key: string; run: RunInput; render: (run: RunPosition) => ReactNode; receipt?: PendingSend['phase'] | 'reconciled' }>
+  | Readonly<{ type: 'message'; key: string; run: RunInput; /** `solo` draws the row in the focus layer: no action handlers, review slot or evidence. `grid` replaces the bubble with grouped image tiles. */ render: (run: RunPosition, solo?: boolean, grid?: ReactNode) => ReactNode; receipt?: PendingSend['phase'] | 'reconciled';
+    /** A captionless image with nothing under it: its own bubble, so consecutive ones can share one row as a grid. */ tile?: ReactNode; tiles?: readonly ReactNode[] }>
   | Readonly<{ type: 'break'; key: string; node: ReactNode }>;
+
+/** A message drawn alone in the focus layer: its own run, name and avatar shown. */
+const SOLO_RUN: RunPosition = { first: true, mid: false, lastOf: true, showName: true, showAvatar: true, ghost: false };
 
 const CAN_COMPOSE: ReadonlySet<string> = new Set(['joining', 'joined']);
 
@@ -223,8 +249,8 @@ function isReadableItem(item: TimelineItem): item is Extract<TimelineItem, { con
 }
 
 export function TimelineScreen({
-  describeParticipant, controller, onReadLatest, roomPort, roomId, viewer, viewerInitials = null, extraParticipants = [], members = [], renderReviewAction, sendBlockedReason = null, pendingStore, evidence,
-  unreadableActivity = false, composerRef, onOpenParticipant, onMentionRoster, onInvite, now = () => new Date(), timeOptions = {},
+  describeParticipant, controller, onReadLatest, catchingUp = false, roomPort, roomId, viewer, viewerInitials = null, extraParticipants = [], members = [], renderReviewAction, sendBlockedReason = null, pendingStore, evidence,
+  unreadableActivity = false, composerRef, onOpenParticipant, onMentionRoster, onInvite, seenBy, agentState, typing, media, now = () => new Date(), timeOptions = {},
 }: TimelineScreenProps) {
   const colorFor = useHumanColor();
   const data = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
@@ -269,7 +295,48 @@ export function TimelineScreen({
     heading?.focus();
   }
   const [draft, setDraft] = useState('');
+  // The images waiting to send. Their object URLs are the composer previews, revoked once removed or sent.
+  const [attachments, setAttachments] = useState<readonly { image: PreparedImage; url: string }[]>([]);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const previews = useRef(new Set<string>());
+  useEffect(() => {
+    const kept = new Set(attachments.map(item => item.url));
+    for (const url of previews.current) if (!kept.has(url)) URL.revokeObjectURL(url);
+    previews.current = kept;
+  }, [attachments]);
+  useEffect(() => () => { for (const url of previews.current) URL.revokeObjectURL(url); }, []);
+  const attach = useCallback(async (files: readonly File[]) => {
+    setAttachError(null);
+    // Prepared together so the picked order is kept; one bad file does not drop the others.
+    const prepared = await Promise.all(files.map(file => prepareImage(file)));
+    const failed = prepared.find(item => 'error' in item);
+    if (failed && 'error' in failed) setAttachError(IMAGE_ERROR_TEXT[failed.error]);
+    const added = prepared.flatMap(image => 'error' in image ? []
+      : [{ image, url: URL.createObjectURL(new Blob([new Uint8Array(image.bytes)], { type: image.mimetype })) }]);
+    if (added.length > 0) setAttachments(current => [...current, ...added]);
+  }, []);
+  const loadImageFor = useCallback((image: ImageRef) => loadImage(media!, image), [media]);
+  const [typers, setTypers] = useState<readonly string[]>([]);
+  useEffect(() => typing?.subscribe(roomId, setTypers), [typing, roomId]);
+  useEffect(() => { typing?.set(roomId, draft.trim().length > 0); }, [typing, roomId, draft]);
+  useEffect(() => () => typing?.set(roomId, false), [typing, roomId]);
   const [chipsOpen, setChipsOpen] = useState(false);
+  // iOS Messages: hold a bubble for its action menu; Reply keeps the thread in focus over a blurred timeline.
+  const [focus, setFocus] = useState<Readonly<{ mode: 'menu' | 'reply'; eventId: EventId }> | null>(null);
+  const press = useMemo(() => createLongPress(), []);
+  const menuTriggerRef = useRef<HTMLElement | null>(null);
+  const openMenu = (eventId: EventId, bubble: HTMLElement) => {
+    menuTriggerRef.current = bubble;
+    setFocus({ mode: 'menu', eventId });
+  };
+  const closeFocus = () => {
+    if (focus?.mode === 'menu') menuTriggerRef.current?.focus();
+    setFocus(null);
+  };
+  useEffect(() => {
+    if (focus?.mode === 'reply') document.getElementById('kh-input')?.focus();
+  }, [focus]);
   useImperativeHandle(composerRef, () => ({
     insertMention: label => setDraft(current => insertMention(current, label)),
     closeChips: () => setChipsOpen(false),
@@ -305,6 +372,10 @@ export function TimelineScreen({
     glidingRef.current = distanceFromEnd(list) >= 2;
     scrollToLatest(list);
   }, []);
+  const jumpToLatest = () => {
+    setAtLatest(true);
+    if (listRef.current) glideToLatest(listRef.current);
+  };
 
   const canCompose = data.membership === null || CAN_COMPOSE.has(data.membership);
   const sendBlocked = sendBlockedReason !== null;
@@ -460,17 +531,31 @@ export function TimelineScreen({
 
   async function handleSend(): Promise<void> {
     const body = draft.trim();
-    if (!body || !canCompose || sendBlocked || pendingListRef.current.some(entry =>
+    const pending = attachments;
+    if ((!body && pending.length === 0) || uploading || !canCompose || sendBlocked || pendingListRef.current.some(entry =>
       entry.phase !== 'accepted' && !isReconciled(entry, data.items))) return;
-    const content = { v: 1 as const, kind: 'text' as const, body };
-    const clientTxnId = newClientTxnId();
-    seenRef.current?.add(clientTxnId);
-    followSendRef.current = clientTxnId;
-    setPopIds(current => new Set(current).add(clientTxnId));
-    updatePending(list => [...list, { clientTxnId, content, phase: 'pending' as const }]);
+    let images: ImageRef[] = [];
+    if (pending.length > 0 && media) {
+      // Upload first: each message then retries like any other, reusing its mxc URL and key.
+      setUploading(true);
+      setAttachError(null);
+      try { images = await Promise.all(pending.map(item => uploadImage(media, item.image))); } catch { setAttachError(IMAGE_ERROR_TEXT.upload_failed); return; } finally { setUploading(false); }
+      images.forEach((image, index) => rememberImage(image, new Blob([new Uint8Array(pending[index]!.image.bytes)], { type: image.mimetype })));
+      setAttachments([]);
+    }
+    const contents = draftContents(body, images, focus?.mode === 'reply' ? focus.eventId : undefined);
+    setFocus(null);
+    const sends = contents.map(content => ({ clientTxnId: newClientTxnId(), content, phase: 'pending' as const }));
+    for (const { clientTxnId } of sends) seenRef.current?.add(clientTxnId);
+    followSendRef.current = sends.at(-1)!.clientTxnId;
+    setPopIds(current => new Set([...current, ...sends.map(send => send.clientTxnId)]));
+    updatePending(list => [...list, ...sends]);
     setDraft('');
-    const result = await sendDraft(roomPort as ChannelPort, roomId, clientTxnId, content);
-    updatePending(list => list.map(entry => (entry.clientTxnId === clientTxnId ? result : entry)));
+    // In order, one at a time, so the channel shows them as picked.
+    for (const { clientTxnId, content } of sends) {
+      const result = await sendDraft(roomPort as ChannelPort, roomId, clientTxnId, content);
+      updatePending(list => list.map(entry => (entry.clientTxnId === clientTxnId ? result : entry)));
+    }
   }
 
   function stopFollowing(): void {
@@ -558,8 +643,9 @@ export function TimelineScreen({
     const detail = describeParticipant?.(participant.participantId);
     const isViewerOwned = participant.ownerId === viewer.ownerId;
     // The human's colour as this viewer sees it (operator request 2026-10-02: per-human colours); for an agent, its owner's.
-    const color = colorFor(participant.ownerId, participant.kind === 'agent' ? ownerColorOf(detail) : humanColorOf(detail));
-    const shared = { participantId: participant.participantId, ownerId: participant.ownerId, fullName, ownerHue: color.hue, isViewerOwned,
+    const ownerColor = colorFor(participant.ownerId, participant.kind === 'agent' ? ownerColorOf(detail) : humanColorOf(detail));
+    const color = participant.kind === 'agent' ? colorFor(participant.ownerId, ownerColorOf(detail), participant.participantId) : ownerColor;
+    const shared = { participantId: participant.participantId, ownerId: participant.ownerId, fullName, ownerHue: ownerColor.hue, ownerSwatch: ownerColor.tint, isViewerOwned,
       chosenInitials: participant.kind === 'human' ? chosenInitialsOf(participant) : null,
       ownerChosenInitials: detail?.kind === 'agent' ? detail.ownerInitials ?? null : null };
     if (detail?.kind === 'unknown') {
@@ -589,6 +675,12 @@ export function TimelineScreen({
     };
   }
 
+  /** The viewer's own name line: `Me`, mirrored right by `.kh-row.me`; a pending send has no time yet. */
+  function meName(time?: string): ThreadRowName {
+    return { label: 'Me', hue: identityFor(viewer, fullNameFor(viewer, null)).hue, tag: null,
+      ariaLabel: time ? `Me, ${clockLabel(new Date(time), timeOptions)}` : 'Me', onClick: open(viewer.participantId) };
+  }
+
   function avatarFor(identity: Identity, ghost: boolean): ReactNode {
     if (identity.kind === 'unknown') {
       return <span className={`kh-av${ghost ? ' ghost' : ''}`} style={{ '--h': identity.hue } as CSSProperties} aria-hidden="true">
@@ -597,11 +689,11 @@ export function TimelineScreen({
     }
     if (identity.kind === 'human') {
       return <Avatar kind="human" label={identity.label} hue={identity.hue} initials={humanInitials(identity.label, identity.chosenInitials)} ghost={ghost}
-        swatch={colorSwatch(identity.color)} tier={identity.color?.tier} onClick={open(identity.participantId)} />;
+        swatch={colorSwatch(identity.color)} onClick={open(identity.participantId)} />;
     }
-    return <Avatar kind="agent" label={`${identity.label} details`} hue={identity.hue} ownerHue={identity.ownerHue} ownerSwatch={colorSwatch(identity.color)}
+    return <Avatar kind="agent" label={`${identity.label} details`} hue={identity.hue} ownerHue={identity.ownerHue} ownerSwatch={identity.ownerSwatch} swatch={colorSwatch(identity.color)}
       ownerInitials={ownerBadge(identity)} logo={identity.harness ? harnessLogo(identity.harness) : null}
-      initials={initials(identity.label)} ghost={ghost} onClick={open(identity.participantId)} />;
+      initials={initials(identity.label)} ghost={ghost} offline={agentState?.(identity.participantId)?.offline} onClick={open(identity.participantId)} />;
   }
 
   // The KM-184 chips and the renderer's `@mention` matching share one roster.
@@ -613,9 +705,11 @@ export function TimelineScreen({
     return [{
       id: identity.participantId, kind: identity.kind, label, display: identity.idBadge ? `${label} ${identity.idBadge}` : label,
       hue: identity.hue, ownerHue: identity.kind === 'agent' ? identity.ownerHue : identity.hue,
-      ...(identity.color ? { swatch: identity.color.tint } : {}),
+      // An agent chip's swatch fills its owner badge.
+      ...(identity.kind === 'agent' ? identity.ownerSwatch ? { swatch: identity.ownerSwatch } : {} : identity.color ? { swatch: identity.color.tint } : {}),
       ownerInitials: ownerBadge(identity),
       ...(identity.harness ? { harness: identity.harness } : {}), ownerId: identity.ownerId, isViewer,
+      ...(identity.kind === 'agent' ? agentTarget(agentState?.(identity.participantId)) : {}),
     }];
   });
   const mentionKey = JSON.stringify(mentionTargets.map(target => [target.label, target.id, target.kind, target.hue]));
@@ -623,7 +717,66 @@ export function TimelineScreen({
   const mentionRoster = useMemo(() => (JSON.parse(mentionKey) as [string, string, 'human' | 'agent', number][])
     .map(([label, participantId, kind, hue]) => ({ label, participantId, kind, hue })), [mentionKey]);
   useEffect(() => { onMentionRoster?.(mentionRoster); }, [mentionRoster, onMentionRoster]);
-  const renderOptions: RenderOptions = { mentions: mentionRoster, ...(onOpenParticipant ? { onOpenParticipant } : {}) };
+  // Speakers who left (removed, kicked) stay in the roster for old messages, but get no chip.
+  const chipTargets = currentMentionTargets(mentionTargets, members.length === 0 ? null
+    : new Set([viewer, ...members, ...extraParticipants].map(participant => participant.participantId)));
+  const renderOptions: RenderOptions = { mentions: mentionRoster, ...(onOpenParticipant ? { onOpenParticipant } : {}),
+    ...(media ? { loadImage: loadImageFor } : {}) };
+
+  const itemsById = new Map(data.items.map(entry => [entry.ref.eventId as string, entry]));
+  const replies = useMemo(() => indexReplies(data.items.flatMap(entry => isReadableItem(entry)
+    ? [{ id: entry.ref.eventId as string, parent: entry.content.inReplyTo }] : [])), [data.items]);
+
+  /** Hold (pointer or touch), right-click, Enter or Shift+F10 opens the bubble's action menu. */
+  function bubbleFor(eventId: EventId): HTMLAttributes<HTMLDivElement> {
+    return {
+      tabIndex: 0, 'aria-haspopup': 'menu', 'aria-keyshortcuts': 'Shift+F10',
+      onPointerDown: event => {
+        if (event.button !== 0) return;
+        const bubble = event.currentTarget;
+        press.down(event.clientX, event.clientY, () => openMenu(eventId, bubble));
+      },
+      onPointerMove: event => press.move(event.clientX, event.clientY),
+      onPointerUp: press.cancel, onPointerCancel: press.cancel, onPointerLeave: press.cancel,
+      onClickCapture: event => {
+        if (!press.consumeClick()) return;
+        event.preventDefault();
+        event.stopPropagation();
+      },
+      onContextMenu: event => {
+        // A desktop text selection keeps the browser's own menu (copy, search).
+        if (window.getSelection()?.isCollapsed === false) return;
+        event.preventDefault();
+        press.cancel();
+        openMenu(eventId, event.currentTarget);
+      },
+      onKeyDown: event => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key !== 'Enter' && event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
+        event.preventDefault();
+        openMenu(eventId, event.currentTarget);
+      },
+    };
+  }
+
+  /** The faded parent above a reply, iOS-style; activating it opens the thread. */
+  function quoteFor(parentId: EventId, replyId: EventId): ReactNode {
+    const parent = itemsById.get(parentId);
+    const who = parent ? identityFor(parent.participant, fullNameFor(parent.participant, parent.ref.eventId)).label : null;
+    const text = parent && isReadableItem(parent) ? snippet(parent.content.body) : 'Earlier message';
+    return <button type="button" className="kh-quote" aria-label={`Reply to ${who ?? 'an earlier message'}: ${text}. Open thread`}
+      onClick={() => setFocus({ mode: 'reply', eventId: parent ? parentId : replyId })}>
+      {who ? <b dir="auto">{who}</b> : null}<span className="kh-quote__text" dir="auto">{text}</span>
+    </button>;
+  }
+
+  function onMenuKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    event.preventDefault();
+    const items = [...event.currentTarget.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const at = items.indexOf(document.activeElement as HTMLElement);
+    items[(at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus();
+  }
 
   // A `failed` or `outcome_unknown` send keeps its body in the pending row, but
   // Send must stay disabled while it's unresolved: otherwise the reader could
@@ -632,6 +785,9 @@ export function TimelineScreen({
   // the original `clientTxnId` — may resolve it.
   const visiblePending = pendingList.filter(entry => !isReconciled(entry, data.items));
   const anySendUnresolved = visiblePending.some(entry => entry.phase !== 'accepted');
+  const focusCandidate = focus ? itemsById.get(focus.eventId) : undefined;
+  const focusTarget = focusCandidate && isReadableItem(focusCandidate) ? focusCandidate : undefined;
+  const focusImage = focusTarget?.content.image;
 
   // Flatten rows into thread entries: day separators and events break runs (§7.1, §8).
   const today = now();
@@ -679,17 +835,29 @@ export function TimelineScreen({
     const identity = identityFor(item.participant, fullNameFor(item.participant, eventId));
     const inlineEvidence = evidence ? evidenceLayout.inline.get(eventId) : undefined;
     const memberOf = evidence ? evidenceLayout.memberOf.get(eventId) ?? [] : [];
+    const readers = seenBy && item.content.kind === 'text' && item.content.body.includes('@') ? seenBy(eventId) : [];
+    const seen = readers.length === 0 ? [] : [...new Set(segmentMentions((item.content as { body: string }).body, mentionRoster)
+      .flatMap(segment => 'mention' in segment && readers.includes(segment.participantId) ? [segment.mention] : []))];
+    const replyCount = replies.counts.get(eventId) ?? 0;
+    const tileable = isReadableItem(item) && item.content.image && item.content.body === item.content.image.name && !item.content.inReplyTo
+      && replyCount === 0 && !renderReviewAction && !inlineEvidence && memberOf.length === 0 && seen.length === 0;
     entries.push({
       type: 'message', key: eventId, run: { kind: 'message', participantId: item.participant.participantId, isViewer },
       ...(isViewer ? { receipt: 'reconciled' as const } : {}),
-      render: run => <ChatMessage id={eventId} run={run} sender={isViewer ? 'me' : identity.kind === 'human' ? 'human' : 'agent'}
-        {...(identity.kind === 'agent' ? { agentOwner: { yours: identity.isViewerOwned, hue: identity.ownerHue, tint: identity.color?.tint } }
+      ...(tileable ? { tile: <div key={eventId} className="kh-b" data-event-id={eventId} {...bubbleFor(eventId)}>{renderMessageContent(item.content, renderOptions)}</div> } : {}),
+      render: (run, solo = false, grid) => <ChatMessage id={eventId} run={run} sender={isViewer ? 'me' : identity.kind === 'human' ? 'human' : 'agent'}
+        {...(identity.kind === 'agent' ? { agentOwner: { yours: identity.isViewerOwned, hue: identity.hue, tint: identity.color?.tint } }
           : { humanColor: identity.color })}
-        time={item.receivedAt} timeOptions={timeOptions} name={nameLine(identity, item.participant, item.receivedAt)} avatar={avatarFor(identity, run.ghost)}
+        time={item.receivedAt} timeOptions={timeOptions} name={isViewer ? meName(item.receivedAt) : nameLine(identity, item.participant, item.receivedAt)} avatar={avatarFor(identity, run.ghost)}
         pop={popIds.has(eventId)} onPopEnd={() => dropPop(eventId)} className="timeline__row"
-        after={<>
+        bubble={solo || grid ? undefined : bubbleFor(eventId)}
+        quote={isReadableItem(item) && item.content.inReplyTo ? quoteFor(item.content.inReplyTo, eventId) : null}
+        after={solo ? null : <>
+          {replyCount > 0 ? <button type="button" className="kh-replies" onClick={() => setFocus({ mode: 'reply', eventId })}>
+            {replyCount} {replyCount === 1 ? 'Reply' : 'Replies'}</button> : null}
           {isReadableItem(item) && renderReviewAction ? <div className="timeline__review-slot">{renderReviewAction(item.ref)}</div> : null}
           {inlineEvidence ? <InlineEvidence unit={inlineEvidence} status={evidenceView.status} /> : null}
+          {seen.length > 0 ? <p className="kh-seen">Seen by {seen.join(', ')}</p> : null}
           {memberOf.map(unit => {
             const linkId = evidenceLinkId(unit, eventId);
             return (
@@ -708,8 +876,8 @@ export function TimelineScreen({
             );
           })}
         </>}>
-        {isReadableItem(item) ? renderMessageContent(item.content, renderOptions)
-          : <p className="message-content__unavailable">Content unavailable.</p>}
+        {grid ?? (isReadableItem(item) ? renderMessageContent(item.content, renderOptions)
+          : <p className="message-content__unavailable">Content unavailable.</p>)}
       </ChatMessage>,
     });
   }
@@ -719,27 +887,42 @@ export function TimelineScreen({
     entries.push({
       type: 'message', key: entry.clientTxnId, receipt: entry.phase,
       run: { kind: 'message', participantId: viewer.participantId, isViewer: true },
-      render: run => <ChatMessage id={entry.clientTxnId} run={run} sender="me" live pending={entry.phase === 'pending'}
+      render: run => <ChatMessage id={entry.clientTxnId} run={run} sender="me" live name={meName()} pending={entry.phase === 'pending'}
         failed={isUnresolved(entry.phase)} pop={popIds.has(entry.clientTxnId)} onPopEnd={() => dropPop(entry.clientTxnId)}
         className="timeline__row timeline__row--pending"
+        quote={entry.content.kind === 'text' && entry.content.inReplyTo ? quoteFor(entry.content.inReplyTo, entry.content.inReplyTo) : null}
         retry={isUnresolved(entry.phase) ? <button type="button" className="kh-ib sm kh-retry" aria-label={retryLabel}
           data-tip={retryLabel} disabled={sendBlocked} onClick={() => void handleRetry(entry)}><RestoreIcon /></button> : null}>
         {renderMessageContent(entry.content, renderOptions)}
       </ChatMessage>,
     });
   }
-  const runs = computeRuns(entries.map(entry => entry.type === 'message' ? entry.run : { kind: 'break' as const }));
-  const receiptAt = lastIndexOf(entries, entry => entry.type === 'message' && entry.receipt !== undefined);
+  const renderById = new Map(entries.flatMap(entry => entry.type === 'message' ? [[entry.key, entry.render] as const] : []));
+  const thread = groupImageTiles(entries);
+  const runs = computeRuns(thread.map(entry => entry.type === 'message' ? entry.run : { kind: 'break' as const }));
+  const receiptAt = lastIndexOf(thread, entry => entry.type === 'message' && entry.receipt !== undefined);
 
   return (
-    <section className="timeline" aria-label="Conversation">
+    <section className="timeline" aria-label="Conversation"
+      // Desktop: images dropped anywhere on the conversation, timeline or composer, are attached like picked ones.
+      onDragOver={event => { if (media && canCompose && event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
+      onDrop={event => {
+        if (!media || !canCompose || !event.dataTransfer.types.includes('Files')) return;
+        event.preventDefault(); // or the browser opens the file in place of the app
+        if (!uploading) void attach([...event.dataTransfer.files]);
+      }}
+      onKeyDown={event => {
+      if (event.key !== 'Escape' || !focus || event.defaultPrevented) return;
+      event.preventDefault();
+      closeFocus();
+    }}>
       {data.phase === 'unavailable' ? (
         <div className="kh-state-c timeline__state" role="alert">
           <b>Conversation history is unavailable right now.</b>
           <button type="button" className="kh-btn" onClick={() => void controller.loadOlder()}>Retry</button>
         </div>
       ) : null}
-      {data.phase === 'loading' ? <LoadingSpinner overlay /> : null}
+      {data.phase === 'loading' || catchingUp ? <LoadingSpinner overlay /> : null}
       {data.nameScan === 'retryable' ? <p className="timeline__status" role="alert">
         Agent names could not be checked because history did not load. You can retry while continuing this conversation.
       </p> : null}
@@ -784,34 +967,87 @@ export function TimelineScreen({
             ? <li className="kh-empty">Messages in this channel are unavailable on this device.</li>
             : <li className="kh-empty"><b>No messages yet</b>
               {onInvite ? <button type="button" className="kh-btn pri" onClick={onInvite}>Invite</button> : null}</li>) : null}
-          {entries.map((entry, index) => {
+          {thread.map((entry, index) => {
             const receipt = index === receiptAt && entry.type === 'message' && entry.receipt ? receiptFor(entry.receipt) : null;
             return <Fragment key={entry.key}>
-              {entry.type === 'message' ? entry.render(runs[index]!) : entry.node}
+              {entry.type === 'message' ? entry.render(runs[index]!, false,
+                entry.tiles && entry.tiles.length > 1 ? <div className="kh-grid">{entry.tiles}</div> : undefined) : entry.node}
               {receipt ? <li className={`kh-rcpt${receipt.failed ? ' kh-fail' : ''}`} role="status">{receipt.text}</li> : null}
             </Fragment>;
           })}
         </ol>
+        {focus ? <div className="kh-focus" data-mode={focus.mode}>
+          <button type="button" className="kh-focus__scrim" tabIndex={-1} aria-label={focus.mode === 'menu' ? 'Close menu' : 'Cancel reply'}
+            onClick={closeFocus} />
+          {focus.mode === 'reply' ? <p className="kh-focus__title">
+            <span>Reply</span>
+            <button type="button" className="kh-ib sm" aria-label="Cancel reply" onClick={closeFocus}>×</button>
+          </p> : null}
+          <ol className="kh-thread kh-focus__chain" aria-label={focus.mode === 'menu' ? 'Selected message' : 'Reply thread'}>
+            {(focus.mode === 'menu' ? [focus.eventId] : replies.thread(focus.eventId)).map(id => {
+              const render = renderById.get(id);
+              return render ? <Fragment key={id}>{render(SOLO_RUN, true)}</Fragment> : null;
+            })}
+          </ol>
+          {focus.mode === 'menu' ? <div className="kh-focus__menu" role="menu" aria-label="Message actions" onKeyDown={onMenuKeyDown}>
+            <button type="button" role="menuitem" autoFocus onClick={() => setFocus({ mode: 'reply', eventId: focus.eventId })}>Reply</button>
+            {focusImage && loadedImage(focusImage) ? <button type="button" role="menuitem" onClick={() => {
+              // Synchronous from the tap, so iOS keeps the activation the share sheet needs.
+              saveImage(loadedImage(focusImage)!, focusImage.name);
+              closeFocus();
+            }}>Save Image</button> : null}
+            {!focusImage || focusTarget?.content.body !== focusImage.name ? <button type="button" role="menuitem" onClick={() => {
+              if (focusTarget) void navigator.clipboard?.writeText(focusTarget.content.body).catch(() => undefined);
+              closeFocus();
+            }}>Copy</button> : null}
+          </div> : null}
+        </div> : null}
         <div className="timeline__jump" aria-live="polite">
           {!atLatest && data.newMessageCount > 0 ? (
-            <button
-              type="button"
-              className="timeline__jump-latest"
-              onClick={() => {
-                setAtLatest(true);
-                const list = listRef.current;
-                if (list) glideToLatest(list);
-              }}
-            >
+            <button type="button" className="timeline__jump-latest" onClick={jumpToLatest}>
               {data.newMessageCount} new message{data.newMessageCount === 1 ? '' : 's'}
             </button>
           ) : null}
+          {!atLatest ? <button type="button" className="timeline__jump-arrow" aria-label="Jump to latest" onClick={jumpToLatest}>
+            <ChevronDownIcon />
+          </button> : null}
         </div>
       </div>
+      {typers.length > 0 ? <p className="kh-typers" aria-live="polite">{typingLabel(typers)}</p> : null}
       <ChatComposer value={draft} onChange={setDraft} onSend={() => void handleSend()} chipsOpen={chipsOpen} onChipsOpenChange={setChipsOpen}
-        disabled={!canCompose} sendDisabled={anySendUnresolved || sendBlocked} mentionTargets={mentionTargets}
+        // While an image uploads the draft is locked: it is the caption being sent.
+        disabled={!canCompose || uploading} sendDisabled={anySendUnresolved || sendBlocked || uploading} mentionTargets={chipTargets}
+        {...(media ? { onAttach: (files: readonly File[]) => void attach(files), attachments: attachments.map(item => ({ url: item.url, name: item.image.name })),
+          onRemoveAttachment: (index: number) => { setAttachments(current => current.filter((_, at) => at !== index)); setAttachError(null); }, attachError } : {})}
         {...(sendBlocked ? { sendDescriptionId: 'timeline-send-blocked' } : {})} />
       {sendBlocked ? <p id="timeline-send-blocked" className="timeline__status" role="status">{sendBlockedReason}</p> : null}
     </section>
   );
+}
+
+/** The messages one send makes. One image carries the caption; several go as one message each, iOS-style, with the caption after them. */
+export function draftContents(body: string, images: readonly ImageRef[], inReplyTo?: EventId): MessageContent[] {
+  const reply = inReplyTo ? { inReplyTo } : {};
+  return [
+    ...images.map(image => ({ v: 1 as const, kind: 'text' as const, body: images.length === 1 && body ? body : image.name, image, ...reply })),
+    ...(body && images.length !== 1 ? [{ v: 1 as const, kind: 'text' as const, body, ...reply }] : []),
+  ];
+}
+
+/** iOS Messages: consecutive captionless images from one sender share one row, laid out as a grid. */
+function groupImageTiles(entries: readonly ThreadEntry[]): ThreadEntry[] {
+  const out: ThreadEntry[] = [];
+  for (const entry of entries) {
+    const previous = out.at(-1);
+    if (entry.type === 'message' && entry.tile && previous?.type === 'message' && previous.tiles
+      && previous.run.kind === 'message' && entry.run.kind === 'message' && previous.run.participantId === entry.run.participantId) {
+      out[out.length - 1] = { ...previous, tiles: [...previous.tiles, entry.tile], ...(entry.receipt ? { receipt: entry.receipt } : {}) };
+    } else out.push(entry.type === 'message' && entry.tile ? { ...entry, tiles: [entry.tile] } : entry);
+  }
+  return out;
+}
+
+/** `Alice is typing…`, `Alice and Bob are typing…`, `Alice, Bob and Cy are typing…`. */
+export function typingLabel(names: readonly string[]): string {
+  return names.length === 1 ? `${names[0]} is typing…` : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are typing…`;
 }

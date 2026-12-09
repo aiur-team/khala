@@ -1,24 +1,27 @@
 import { channelKey, listChannels, migrateLegacy, resolveChannel, type ChannelRef } from './channels';
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
-import { decodeListeningModeCommand, type ListeningMode } from '@khala/contracts/m1/listening-mode';
-import { applyListeningMode, readListeningMode } from './mode';
+import { decodeListeningModeCommand, DEFAULT_IDLE_MUTE_MIN, type ListeningMode } from '@khala/contracts/m1/listening-mode';
+import { ATTENTION, applyArchived, applyListeningMode, delegateChannel, idleMuteDue, isDelegated, readModeState } from './mode';
 import { createHash, randomBytes } from 'node:crypto';
-import { encodeChannelEvent } from '@khala/contracts/m1/channel-event';
+import { encodeChannelEvent, foldCoordination, type CoordinationEvent } from '@khala/contracts/m1/channel-event';
 import { validAgentRejoinSecret, type AgentCredentials, type AgentJoinCreated, type Harness } from '@khala/contracts/m1/agent-join';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import { CHANNEL_EVENT_TYPE } from '@khala/contracts/m1/channel-event';
-import { createEventKeyFilter, isWakeEntry, toEventInboxEntry } from './events/receive';
+import { createEventKeyFilter, isWakeEntry, mentions, toEventInboxEntry, wakesAgent } from './events/receive';
 import { memberRenameContent } from './events/member-rename';
-import { KhalaClientError, type KhalaAgentClient } from './client';
-import { appendInbox, readEntries, unreadCount } from './inbox';
+import { KhalaClientError, type KhalaAgentClient, type ReadFilter, type SetModeInput } from './client';
+import { readActivity, usageLimited } from './activity';
+import { advanceCursor, appendInbox, readCursor, readEntries, unread, unreadCount } from './inbox';
 import { requestJoin, pollJoin, reportReady } from './join';
 import { adapterFor } from './harness';
 import { RESTORE_HISTORY_MAX_PAGES, type ChannelSession, type SessionMessage, type SessionModeCommand, type StartSession } from './transport';
 import { startChannelSession } from './transport';
-import { toInboxEntry } from './sender';
+import { toInboxEntry, withReplyContext } from './sender';
+import { checkImage, decryptAttachment, encryptAttachment, IMAGE_MAX_BYTES, imageEventContent, readImageEvent, sniffImage, stripImageMetadata } from '@khala/contracts/m1/image';
 import { LOCAL_OWNER_USER_ID } from '@khala/contracts/m1/local';
 import { hostedUsernameFromAgentName, saveHostedUsername } from './local/identity';
+import { sessionTitleName } from './harness/session-title';
 import { TERMINAL_SESSION_DETAILS, stateRoot, ensureStateDir, filesForDir, readStateFile, removeStateFile, resolveStateDir, writeStateFile, StateError, channelFiles, readJoinFile, writeJoinFile, removeJoinFile, type SessionFiles, type StatusFile } from './state';
 
 export type KhalaAgentClientOptions = {
@@ -33,19 +36,35 @@ type Attempt = {
   label: string; restore?: ResumeAuthorization; link: string; created: AgentJoinCreated & { origin: string }; controller: AbortController;
   task: Promise<void>; session?: ChannelSession; credentials?: AgentCredentials;
   failure?: KhalaClientError; files?: SessionFiles; status: StatusFile; appends: Promise<void>; acceptEventKey: ReturnType<typeof createEventKeyFilter>;
-  cryptoReset?: boolean; unsubscribe?: () => void; unsubscribeMode?: () => void; unsubscribeEnded?: () => void; joined: boolean;
+  cryptoReset?: boolean; readReceipt?: string; typingSince?: number | undefined; lastHumanAt?: number; unsubscribe?: () => void; unsubscribeMode?: () => void; unsubscribeEnded?: () => void; joined: boolean;
 };
+const IDLE_TIMEOUT_GUARD = Symbol('idle-timeout-guard');
+type IdleTimeoutGuard = { state: Awaited<ReturnType<typeof readModeState>>; lastHumanAt: number; joinedAt: number };
+type GuardedSetModeInput = SetModeInput & { [IDLE_TIMEOUT_GUARD]?: IdleTimeoutGuard };
 function safeError(error: unknown): KhalaClientError {
   return error instanceof KhalaClientError ? error : new KhalaClientError('internal_error',
     error instanceof StateError ? error.code : undefined);
 }
 
+/** A secret-free reason: our fixed snake_case reasons, or a Node/Matrix error code such as ERR_MODULE_NOT_FOUND. */
 function errorDetail(error: unknown, fallback: string): string {
-  const failure = safeError(error);
-  if (terminal.includes(failure.message)) return failure.message;
-  return ['unsafe_state_dir', 'storage_failed'].includes(failure.message) ? failure.message : fallback;
+  if (!(error instanceof KhalaClientError) && !(error instanceof StateError)) {
+    const raw = typeof error === 'object' && error !== null ? error as { code?: unknown; errcode?: unknown } : {};
+    const code = raw.code ?? raw.errcode;
+    return typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/u.test(code) ? code : fallback;
+  }
+  const { message } = safeError(error);
+  return /^[a-z][a-z0-9_]{0,63}$/u.test(message) ? message : fallback;
 }
 
+const TYPING_CAP_MS = 10 * 60_000;
+const TYPING_STALE_BUSY_MS = 120_000;
+const TYPING_WAKE_GRACE_MS = 10_000;
+/** Only a human message restarts the listener timeout: agent-to-agent chatter is the token waste it stops. */
+const isHumanMessage = (entry: InboxEntry) => entry.senderKind === 'human' && entry.kind === 'message';
+
+/** How long a delegated channel stays async to the session after a background agent's wait ends. */
+const DELEGATE_GRACE_MS = 120_000;
 export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaAgentClient {
   const asyncOnly = !adapterFor(options.harness)?.codec;
   const defaultMode: ListeningMode = asyncOnly ? 'async' : 'sync';
@@ -59,9 +78,11 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
   let rejoinSecret: string | undefined;
   let savedSecret: string | undefined;
   let resuming: Promise<void> | undefined;
+  const restores = new Map<string, Promise<unknown>>();
   const workspace = path.resolve(options.env?.PWD ?? process.cwd());
   const secretHash = () => rejoinSecret === undefined ? '' : createHash('sha256').update(rejoinSecret).digest('hex');
   const attempts = new Map<string, Attempt>();
+  const cryptoResetLinks = new Set<string>();
   const channels = new Map<string, Attempt>();
   const stored = new Map<string, ChannelRef>();
   const roomSlots = new Set<string>();
@@ -77,15 +98,69 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
     if (heartbeatTimer || closed) return;
     heartbeatTimer = setInterval(() => {
       heartbeatTask = heartbeatTask.catch(() => {}).then(async () => {
+        // A usage limit keeps this process and its sync alive, so presence alone would still say online.
+        const away = await usageLimited(dir).catch(() => false) ? 'usage limit' : undefined;
         for (const attempt of channels.values()) {
           if (current(attempt) && ['connected', 'send_failed'].includes(attempt.status.state)) {
             await setStatus(attempt, attempt.status.state, attempt.status.detail);
+            if (await markDelivered(attempt)) attempt.typingSince ??= now().getTime();
+            await updateTyping(attempt);
+            await idleMute(attempt).catch(() => {});
+            attempt.session?.setAway?.(away);
           }
         }
       });
       void heartbeatTask.catch(() => {});
     }, 15_000);
     heartbeatTimer.unref();
+  }
+
+  /** The owner's listener timeout: with no human message (agent chatter does not count) for the chosen time, the agent
+   * lowers itself to async through set_mode, which respects the lock and archive, publishes the mode and posts the notice.
+   * Direct mentions still wake it in async. */
+  async function idleMute(attempt: Attempt): Promise<void> {
+    const { files, credentials } = attempt;
+    if (!files || !credentials) return;
+    const state = await readModeState(files);
+    const joined = Date.parse((await readStateFile<{ originalJoinedAt?: string }>(files.dir, 'channel.json'))?.originalJoinedAt ?? '') || 0;
+    const due = (lastHumanAt: number) => idleMuteDue(state, lastHumanAt, joined, now().getTime());
+    // Read the inbox once per attempt (it survives restarts), and only once the timeout could be due.
+    if (!due(attempt.lastHumanAt ?? 0)) return;
+    attempt.lastHumanAt ??= (await readEntries(files)).reduce((newest, entry) => isHumanMessage(entry) ? Math.max(newest, Date.parse(entry.ts)) : newest, 0);
+    if (!due(attempt.lastHumanAt)) return;
+    const span = state.idleMuteMin % 60 ? `${state.idleMuteMin} min` : `${state.idleMuteMin / 60} hr`;
+    const input: GuardedSetModeInput = { trigger: 'self', reason: `no human message for ${span}`,
+      [IDLE_TIMEOUT_GUARD]: { state, lastHumanAt: attempt.lastHumanAt, joinedAt: joined } };
+    await client.setMode('async', input, credentials.roomId);
+  }
+
+  /** Delivery hooks run in other processes; the read receipt for what they delivered goes from here. */
+  async function markDelivered(attempt: Attempt): Promise<boolean> {
+    const { session, files, credentials } = attempt;
+    if (!session?.markRead || !files || !credentials) return false;
+    const eventId = (await readCursor(files).catch(() => undefined))?.shownEventId;
+    if (!eventId || eventId === attempt.readReceipt) return false;
+    attempt.readReceipt = eventId;
+    await session.markRead(credentials.roomId, eventId).catch(() => {});
+    return true;
+  }
+
+  /** Web-only "typing…": shown from when channel content reaches the agent while its hook-tracked turn stays busy,
+   * capped at 10 min; send clears it. Typing is never delivered to agents. */
+  async function updateTyping(attempt: Attempt): Promise<void> {
+    const { session, credentials } = attempt;
+    if (attempt.typingSince === undefined || !session?.setTyping || !credentials) return;
+    const activity = await readActivity(filesForDir(dir)).catch(() => undefined);
+    const since = attempt.typingSince;
+    if (since === undefined) return; // send cleared it during the read.
+    const t = now().getTime();
+    const at = activity ? Date.parse(activity.updatedAt) : 0;
+    // Busy goes stale like the hooks' own fallback (Esc skips Stop). Idle since before typing started is a
+    // wake still landing: it gets one heartbeat to turn busy. Idle after the start is the turn's end.
+    const working = t - since < TYPING_CAP_MS && (activity?.state === 'busy'
+      ? t - Math.max(at, since) < TYPING_STALE_BUSY_MS : at <= since && t - since < TYPING_WAKE_GRACE_MS);
+    if (!working) attempt.typingSince = undefined;
+    await session.setTyping(credentials.roomId, working).catch(() => {});
   }
 
   function inboxEntry(message: SessionMessage, session: ChannelSession, acceptKey: ReturnType<typeof createEventKeyFilter>): InboxEntry | null {
@@ -95,8 +170,46 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
     const { eventId, roomId, ts, sender, senderLabel, senderKind } = entry;
     const base = { eventId, roomId, ts, sender, senderLabel, senderKind };
     const content = message.type === 'm.room.member' ? memberRenameContent(message.content, message.previousContent) : message.content;
-    const event = toEventInboxEntry(base, content);
+    const event = toEventInboxEntry(base, content, ownName(session));
     return event && acceptKey(event.key) ? event.entry : null;
+  }
+  // ponytail: the fold sees the newest FOLD_PAGES x 100 events; older claims, handoffs and notes are forgotten.
+  const FOLD_PAGES = 5;
+  /** Pages back from `before` (newest when undefined), oldest entry first, until `enough` holds or pages run out. */
+  async function scan(session: ChannelSession, roomId: string, before?: string, enough: (entries: InboxEntry[]) => boolean = () => false) {
+    let entries: InboxEntry[] = [];
+    let cursor = before;
+    const acceptKey = createEventKeyFilter();
+    for (let page = 0; page < FOLD_PAGES; page++) {
+      const result = await session.history(roomId, 100, cursor);
+      entries = [...result.messages.filter(m => m.roomId === roomId).map(m => inboxEntry(m, session, acceptKey))
+        .filter((entry): entry is InboxEntry => entry !== null), ...entries];
+      cursor = result.nextBefore;
+      if (cursor === undefined || enough(entries)) break;
+    }
+    return { entries, ...(cursor !== undefined ? { nextBefore: cursor } : {}) };
+  }
+  function coordination(events: readonly CoordinationEvent[]) {
+    const state = foldCoordination(events);
+    return { ...(state.openHandoffs.length ? { openHandoffs: state.openHandoffs } : {}),
+      ...(state.activeClaims.length ? { activeClaims: state.activeClaims } : {}),
+      ...(Object.keys(state.notes).length ? { notes: state.notes } : {}) };
+  }
+  // ponytail: fold.json keeps the newest FOLD_EVENTS coordination events; older ones are forgotten.
+  const FOLD_EVENTS = 1000;
+  /** Folds coordination state incrementally: pages back only to the newest entry fold.json has seen. */
+  async function foldedState(session: ChannelSession, roomId: string, dir: string | undefined) {
+    type Fold = { lastEventId: string; events: CoordinationEvent[] };
+    const cached = dir ? await readStateFile<Fold>(dir, 'fold.json').catch(() => null) : null;
+    const valid = cached && typeof cached.lastEventId === 'string' && Array.isArray(cached.events) ? cached : null;
+    const scanned = await scan(session, roomId, undefined, entries => valid !== null && entries.some(entry => entry.eventId === valid.lastEventId));
+    const seen = valid ? scanned.entries.findIndex(entry => entry.eventId === valid.lastEventId) : -1;
+    const events = [...(seen >= 0 ? valid!.events : []), ...(seen >= 0 ? scanned.entries.slice(seen + 1) : scanned.entries).flatMap(entry =>
+      entry.eventKind && entry.data ? [{ sender: entry.sender, by: entry.senderLabel, at: entry.ts, content: { kind: entry.eventKind, data: entry.data } }] : [])]
+      .slice(-FOLD_EVENTS);
+    const newest = scanned.entries.at(-1)?.eventId;
+    if (dir && newest && newest !== valid?.lastEventId) await writeStateFile(dir, 'fold.json', { lastEventId: newest, events }).catch(() => {});
+    return coordination(events);
   }
 
   function refs(): ChannelRef[] {
@@ -134,7 +247,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
     await writeAggregate(channels.size === 0 ? detail : undefined);
   }
   /**
-   * The agent's own current name, as `khala_status.displayName` reports it; a rename event names it first.
+   * The agent's own current name, as `status.displayName` reports it; a rename event names it first.
    * Only the local helper's owner may name another subject in `content.user`. Hosted member content is
    * member-controlled, so there a rename counts only when the agent itself sent it (owner cascades do).
    */
@@ -245,6 +358,16 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       attempt.controller.signal.removeEventListener('abort', abort);
     }
   }
+  /** A visible, best-effort khala event about the agent's own change, so the owner always sees it. */
+  async function postNotice(session: ChannelSession, roomId: string, summary: string): Promise<boolean> {
+    const encoded = encodeChannelEvent({ kind: 'member', status: 'info', source: { system: 'khala-agent' },
+      summary: [...summary].length > 200 ? [...summary].slice(0, 199).join('') + '…' : summary });
+    if (!encoded.ok) return false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), 5000); });
+    try { return await Promise.race([session.sendChannelEvent(roomId, encoded.value).then(() => true, () => false), timeout]); }
+    finally { clearTimeout(timer); }
+  }
   async function background(attempt: Attempt): Promise<void> {
     const { signal } = attempt.controller;
     let abort: (() => void) | undefined;
@@ -268,6 +391,8 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       }
       const input = { origin: attempt.created.origin, joinId: attempt.created.joinId, pollSecret: attempt.created.pollSecret };
       const issuedCredentials = attempt.restore?.localCredentials ?? await wait(api.pollJoin(input, { signal, ...fetchDeps }));
+      // Confirmed: the agent now connects, waits for its invite and syncs, so status says so (no silent 'joining').
+      if (!attempt.restore && current(attempt)) await setStatus(attempt, 'joining', 'confirmed_syncing');
       let credentials = issuedCredentials;
       if (attempt.restore && credentials.roomId !== attempt.restore.roomId) {
         await removeStateFile(attempt.files!.dir, 'resume.json');
@@ -360,6 +485,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
           if (message.type === 'm.room.member') await trackOwnName(attempt, session, message, credentials.transport === 'local');
           const entry = inboxEntry(message, session, attempt.acceptEventKey);
           if (!entry) return;
+          if (isHumanMessage(entry)) attempt.lastHumanAt = Math.max(attempt.lastHumanAt ?? 0, Date.parse(entry.ts));
           if (await appendInbox(channelDir, entry) && current(attempt) && isWakeEntry(entry)) {
             try { options.onInboxAppend?.(entry); } catch { /* A waker cannot break intake. */ }
           }
@@ -377,28 +503,44 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
           if (!current(attempt)) return;
           const previous = await readStateFile<{ eventId?: string; eventTs?: number; pendingPublish?: boolean }>(channelDir, 'mode.json');
           if ((previous?.eventId === command.eventId && !previous.pendingPublish) || (previous?.eventTs !== undefined && command.ts < previous.eventTs)) return;
-          const mode = asyncOnly ? 'async' : decoded.value.mode;
+          const mode = asyncOnly && decoded.value.mode !== 'mute' ? 'async' : decoded.value.mode;
           const published = await publishMode(attempt, session, credentials.roomId, mode);
-          await applyListeningMode(attempt.files!, mode, { changedBy: 'owner', eventId: command.eventId, eventTs: command.ts, ...(published ? {} : { pendingPublish: true }) }, now);
+          await applyListeningMode(attempt.files!, mode, { changedBy: 'owner', eventId: command.eventId, eventTs: command.ts,
+            ...(decoded.value.locked !== undefined ? { locked: decoded.value.locked } : {}),
+            ...(decoded.value.idleMuteMin !== undefined ? { idleMuteMin: decoded.value.idleMuteMin } : {}), ...(published ? {} : { pendingPublish: true }) }, now);
         }).catch(async () => {
           if (current(attempt)) await setStatus(attempt, 'disconnected', 'internal_error').catch(() => {});
         });
       };
       attempt.unsubscribe = session.onMessage(intake);
-      attempt.unsubscribeMode = session.onListeningModeCommand(intakeMode);
-      if (!attempt.restore?.localCredentials) await wait(api.reportReady(input, fetchDeps));
+      const stopMode = session.onListeningModeCommand(intakeMode);
+      const intakeArchived = (roomId: string, archived: boolean): void => {
+        if (!current(attempt) || roomId !== credentials.roomId) return;
+        // Join writes mode.json directly; queue behind it like owner mode commands.
+        if (!attempt.joined) { buffered.push(() => intakeArchived(roomId, archived)); return; }
+        attempt.appends = attempt.appends.then(async () => { if (current(attempt)) await applyArchived(attempt.files!, archived); })
+          .catch(async () => { if (current(attempt)) await setStatus(attempt, 'disconnected', 'internal_error').catch(() => {}); });
+      };
+      const stopArchive = session.onOwnerArchived?.(intakeArchived);
+      attempt.unsubscribeMode = () => { stopMode(); stopArchive?.(); };
+      if (!attempt.restore?.localCredentials) await wait(api.reportReady(input, { signal, timeoutMs: options.inviteTimeoutMs ?? 120_000, ...fetchDeps }));
       await wait(session.waitForInvite(credentials.roomId, options.inviteTimeoutMs ?? 120_000));
       await wait(session.join(credentials.roomId));
       if (!current(attempt)) return;
       const membershipTime = session.joinedAt?.(credentials.roomId);
       if (!savedJoinBoundary && membershipTime !== undefined) originalJoinedAt = new Date(membershipTime).toISOString();
       if (asyncOnly) {
-        await writeStateFile(channelDir, 'mode.json', { mode: 'async' });
-        await publishMode(attempt, session, credentials.roomId, 'async');
+        // An async-only harness listens no closer than async; a mute it chose survives a rejoin.
+        const { mode: saved, idleMuteMin } = await readModeState(attempt.files!);
+        const mode = saved === 'mute' ? 'mute' : 'async';
+        await writeStateFile(channelDir, 'mode.json', { mode, ...(idleMuteMin !== DEFAULT_IDLE_MUTE_MIN ? { idleMuteMin } : {}) });
+        await publishMode(attempt, session, credentials.roomId, mode);
       } else if (session.listeningMode) {
         const previous = await readStateFile<Record<string, unknown>>(channelDir, 'mode.json');
         await writeStateFile(channelDir, 'mode.json', { ...previous, mode: session.listeningMode(credentials.roomId) });
       } else await removeStateFile(channelDir, 'mode.json');
+      const archived = session.ownerArchived?.(credentials.roomId);
+      if (archived !== undefined && !asyncOnly) await applyArchived(attempt.files!, archived);
       // Subscribe first and hold live events until older gap messages are queued.
       // The inbox tail (not the delivery cursor) is the durable intake boundary.
       const missed: SessionMessage[][] = [];
@@ -454,13 +596,28 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       if (current(attempt)) {
         attempt.joined = false;
         const localStatus = attempt.restore?.localCredentials && typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined;
+        if (localStatus === 401 && attempt.restore) {
+          const fallbackRestore = { ...attempt.restore };
+          delete fallbackRestore.localCredentials;
+          await writeStateFile(attempt.files!.dir, 'resume.json', fallbackRestore);
+          await (await import('./matrix/crypto-store')).wipeCryptoStore(attempt.files!.dir, stateRoot(options.env), options.fetch ?? fetch);
+          attempt.cryptoReset = true;
+          cryptoResetLinks.add(attempt.link);
+          await cleanup(attempt, false);
+          await setStatus(attempt, 'joining');
+          attempt.controller.abort();
+          attempts.delete(attempt.link);
+          setTimeout(() => { if (!closed) void join(attempt.link, attempt.label, fallbackRestore).catch(() => {}); }, 0);
+          return;
+        }
         const failure = localStatus === 401 || localStatus === 403 || localStatus === 404
           ? new KhalaClientError('not_connected', localStatus === 401 ? 'unauthorized' : localStatus === 403 ? 'removed' : 'channel_deleted') : safeError(error);
         const inviteTimeout = error instanceof Error && error.message === 'invite_timeout';
-        attempt.failure = new KhalaClientError(failure.code, failure.code === 'join_expired' ? 'join_expired' : inviteTimeout ? 'invite_timeout' : errorDetail(failure, failure.code));
+        const detail = failure.code === 'join_expired' ? 'join_expired' : inviteTimeout ? 'invite_timeout' : errorDetail(localStatus === undefined ? error : failure, failure.code);
+        console.error(`khala: join_failed ${detail}${error instanceof Error ? ` (${error.name})` : ''}`);
+        attempt.failure = new KhalaClientError(failure.code, detail);
         await cleanup(attempt, terminal.includes(failure.message));
-        await setStatus(attempt, failure.code === 'join_expired' ? 'idle' : 'disconnected',
-          failure.code === 'join_expired' ? 'join_expired' : inviteTimeout ? 'invite_timeout' : errorDetail(failure, failure.code));
+        await setStatus(attempt, failure.code === 'join_expired' ? 'idle' : 'disconnected', detail);
         attempt.controller.abort();
       }
     } finally {
@@ -498,6 +655,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         const attempt: Attempt = { link, label, ...(restore ? { restore, files: channelFiles(filesForDir(dir), restore.roomId) } : {}), created: { origin: '', joinId: '', pollSecret: '', confirmUrl: '', expiresAt: '' },
           controller: new AbortController(), task: Promise.resolve(), joined: false,
           status: { state: 'joining', updatedAt: now().toISOString() }, appends: Promise.resolve(), acceptEventKey: createEventKeyFilter() };
+        if (cryptoResetLinks.delete(link)) attempt.cryptoReset = true;
         if (restore) attempt.status = { ...(await readStateFile<StatusFile>(attempt.files!.dir, 'status.json')), state: 'joining', updatedAt: now().toISOString() };
         attempts.set(link, attempt);
         if (restore) { channels.set(channelKey(restore.roomId), attempt); await setStatus(attempt, 'joining'); }
@@ -508,7 +666,10 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
               await (await import('./matrix/crypto-store')).wipeCryptoStore(attempt.files!.dir, stateRoot(options.env), options.fetch ?? fetch);
               attempt.cryptoReset = true;
             }
-            if (state === 'revoked') throw new KhalaClientError('not_connected', 'unauthorized');
+            if (state === 'revoked') {
+              await (await import('./matrix/crypto-store')).wipeCryptoStore(attempt.files!.dir, stateRoot(options.env), options.fetch ?? fetch);
+              attempt.cryptoReset = true;
+            }
             if (state === 'unavailable') throw new KhalaClientError('not_connected', 'link_unavailable');
           }
           const signal = restore ? AbortSignal.any([attempt.controller.signal, AbortSignal.timeout(10_000)]) : attempt.controller.signal;
@@ -519,9 +680,20 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
             if (signal.aborted) releaseAbort();
           });
           const request = restore?.localCredentials ? Promise.resolve({ ...attempt.created, origin: new URL(link).origin, autoConfirmed: true as const })
-            : api.requestJoin({ link, harness: options.harness, label, ...(rejoinSecret === undefined ? {} : { sessionId: options.sessionId, rejoinSecret }) }, { ...(options.env ? { env: options.env } : {}), ...(restore ? { fetch: (input, init) => (options.fetch ?? fetch)(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }) } : fetchDeps) });
+            : api.requestJoin({ link, harness: options.harness, label, ...(restore && !restore.localCredentials ? { roomId: restore.roomId } : {}), ...(rejoinSecret === undefined ? {} : { sessionId: options.sessionId, rejoinSecret }) }, { ...(options.env ? { env: options.env } : {}), ...(restore ? { fetch: (input, init) => (options.fetch ?? fetch)(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }) } : fetchDeps) });
           const created = await Promise.race([request, aborted]).finally(() => { if (releaseAbort) signal.removeEventListener('abort', releaseAbort); });
           if (closed) throw new KhalaClientError('not_connected');
+          if (restore && created.rejoinSecret && validAgentRejoinSecret(created.rejoinSecret)) {
+            rejoinSecret = created.rejoinSecret;
+            savedSecret = created.rejoinSecret;
+            await writeStateFile(dir, 'rejoin.json', { secret: created.rejoinSecret });
+            for (const ref of refs()) {
+              const authorization = await readStateFile<ResumeAuthorization>(ref.files.dir, 'resume.json');
+              if (authorization && authorization.roomId === ref.roomId) {
+                await writeStateFile(ref.files.dir, 'resume.json', { ...authorization, secretHash: secretHash() });
+              }
+            }
+          }
           if (restore && created.autoConfirmed !== true) {
             // Old control has no cancellation endpoint. Abandon this unconfirmed
             // request without polling; it expires server-side. Keep authorization
@@ -557,8 +729,67 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       void task.then(release, release);
       return task;
   }
-  return {
-    join,
+  async function readOne(limit: number, before: string | undefined, channel: string | undefined, filter: ReadFilter | undefined): ReturnType<KhalaAgentClient['read']> {
+    const { session, credentials, attempt } = requireSession(channel);
+    try {
+      const you = ownName(session);
+      // Folding pages back through history, so it runs only when the caller asks for state (or filters by kind).
+      const state = filter?.include?.includes('state') || filter?.kinds
+        ? await foldedState(session, credentials.roomId, attempt.files?.dir) : {};
+      // Hosted only: who is around, who has read your messages, and a read receipt for what you just read.
+      const presence = (messages: InboxEntry[]) => {
+        const newest = messages.at(-1);
+        if (before === undefined && newest && session.markRead) void session.markRead(credentials.roomId, newest.eventId).catch(() => {});
+        if (before === undefined && newest && newest.sender !== session.userId && session.setTyping) {
+          attempt.typingSince = now().getTime();
+          void session.setTyping(credentials.roomId, true).catch(() => {});
+        }
+        return { ...(you !== undefined ? { you } : {}), ...(session.members ? { members: session.members(credentials.roomId) } : {}),
+          messages: withReplyContext(messages).map(entry => {
+            const seenBy = entry.sender === session.userId ? session.seenBy?.(credentials.roomId, entry.eventId) ?? [] : [];
+            return seenBy.length ? { ...entry, seenBy } : entry;
+          }) };
+      };
+      if (filter?.kinds || filter?.mentionsOnly) {
+        const matches = (entry: InboxEntry) => (!filter.kinds || filter.kinds.includes(entry.kind === 'message' ? 'message' : entry.eventKind ?? 'event'))
+          && (!filter.mentionsOnly || entry.mention === true || mentions(entry, you));
+        const found = await scan(session, credentials.roomId, before, entries => entries.filter(matches).length > limit);
+        const selected = found.entries.filter(matches);
+        const messages = selected.slice(-limit);
+        const nextBefore = selected.length > limit ? messages[0]!.eventId : found.nextBefore;
+        return { ...presence(messages), ...(nextBefore !== undefined ? { nextBefore } : {}), ...state };
+      }
+      const page = await session.history(credentials.roomId, limit, before);
+      const acceptKey = createEventKeyFilter();
+      const messages = page.messages.filter(m => m.roomId === credentials.roomId).map(m => inboxEntry(m, session, acceptKey)).filter((entry): entry is InboxEntry => entry !== null);
+      return { ...presence(messages), ...(page.nextBefore !== undefined ? { nextBefore: page.nextBefore } : {}), ...state };
+    } catch (error) { throw safeError(error); }
+  }
+  /** Explicit rejoin without a link: reuse this session's saved, still-valid authorizations (resume() discards invalid ones). */
+  async function rejoin(): ReturnType<KhalaAgentClient['join']> {
+    await client.resume();
+    let result: Awaited<ReturnType<KhalaAgentClient['join']>> | undefined;
+    let failure: unknown;
+    for (const ref of refs()) {
+      const authorization = await readStateFile<ResumeAuthorization>(ref.files.dir, 'resume.json');
+      if (!rejoinSecret || authorization?.secretHash !== secretHash() || authorization.roomId !== ref.roomId) continue;
+      try {
+        const joined = await join(authorization.link, authorization.label, authorization).catch(error => {
+          // Control asked for confirmation: an explicit rejoin returns the confirmation link instead of failing.
+          if (safeError(error).message !== 'rejoin_needed') throw error;
+          return join(authorization.link, authorization.label);
+        });
+        if (result?.state !== 'awaiting_confirmation') result = joined;
+      } catch (error) { failure ??= error; }
+    }
+    if (result) return result;
+    if (failure) throw safeError(failure);
+    // Channels saved by an older layout, or joined before rejoin secrets, have no saved link.
+    throw new KhalaClientError('link_unavailable', 'no_saved_channel', refs().length ? { reason: 'reinvite_needed' } : undefined);
+  }
+  const client: KhalaAgentClient & { resume(): Promise<void> } = {
+    // A user-set session title names a new agent; servers keep an existing name on rejoin.
+    join: async (link, label) => link === undefined ? rejoin() : join(link, await sessionTitleName(options.harness, options.sessionId, options.env) ?? label),
     resume() {
       return resuming ??= (async () => {
         await initialize();
@@ -572,33 +803,47 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
             await (await import('./matrix/crypto-store')).wipeCryptoStore(ref.files.dir, stateRoot(options.env), options.fetch ?? fetch);
             return;
           }
-          if (!savedSecret || authorization.secretHash !== secretHash() || authorization.workspace !== workspace || authorization.roomId !== ref.roomId || authorization.localCredentials && (authorization.localCredentials.transport !== 'local' || authorization.localCredentials.roomId !== ref.roomId) || typeof authorization.link !== 'string' || typeof authorization.label !== 'string') {
+          if (!savedSecret || authorization.secretHash !== secretHash() || authorization.roomId !== ref.roomId || authorization.localCredentials && (authorization.localCredentials.transport !== 'local' || authorization.localCredentials.roomId !== ref.roomId) || typeof authorization.link !== 'string' || typeof authorization.label !== 'string') {
             await removeStateFile(ref.files.dir, 'resume.json');
             await (await import('./matrix/crypto-store')).wipeCryptoStore(ref.files.dir, stateRoot(options.env), options.fetch ?? fetch);
             return;
           }
-          void join(authorization.link, authorization.label, authorization).catch(() => {});
+          // Another cwd only skips the automatic restore; the agent's bare join may still use it.
+          if (authorization.workspace !== workspace) return;
+          const restoring = join(authorization.link, authorization.label, authorization).catch(() => {});
+          restores.set(ref.key, restoring);
+          void restoring.then(() => { if (restores.get(ref.key) === restoring) restores.delete(ref.key); });
         }));
       })();
     },
     async status(channel) {
       await initialize();
       const selected = channel === undefined ? refs() : [select(channel)];
-      await Promise.all(selected.map(ref => { const attempt = channels.get(ref.key); return attempt?.joined ? attempt.task : undefined; }));
+      const pendingRestores = selected.flatMap(ref => { const restoring = restores.get(ref.key); return restoring ? [restoring] : []; });
+      if (pendingRestores.length) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([Promise.all(pendingRestores), new Promise<void>(resolve => { timer = setTimeout(resolve, 1_000); })]);
+        } finally { if (timer) clearTimeout(timer); }
+      }
+      await Promise.all(selected.map(ref => { const attempt = channels.get(ref.key); return attempt?.joined && !attempt.restore ? attempt.task : undefined; }));
       await Promise.all(selected.map(ref => channels.get(ref.key)?.appends));
       const items: import('./client').ChannelStatus[] = await Promise.all(selected.map(async ref => {
         const attempt = channels.get(ref.key);
         const session = attempt?.joined && current(attempt) ? attempt.session : undefined;
         const you = session ? ownName(session) : undefined;
+        const modeState = await readModeState(ref.files);
         return { channel: attempt?.status.channelName ?? ref.channelName ?? ref.roomId, roomId: ref.roomId,
           state: attempt?.status.state ?? 'disconnected', ...(attempt?.status.detail ? { detail: attempt.status.detail } : {}),
           ...(you !== undefined ? { you } : {}), ...(session ? { agentUserId: session.userId } : {}),
-          unread: (await unreadCount(ref.files.dir)).total, listeningMode: await readListeningMode(ref.files) };
+          unread: (await unreadCount(ref.files.dir)).total, listeningMode: modeState.mode,
+          ...(modeState.archived ? { archived: true } : {}), ...(modeState.locked ? { modeLocked: true } : {}), ...(await isDelegated(ref.files) ? { delegated: true } : {}),
+          ...(session?.members ? { members: session.members(ref.roomId) } : {}) };
       }));
       if (channel === undefined) {
         for (const attempt of pendingAttempts()) {
           items.push({ channel: attempt.link, ...(attempt.credentials ? { roomId: attempt.credentials.roomId } : {}),
-            link: attempt.link, state: 'joining', unread: 0, listeningMode: defaultMode });
+            link: attempt.link, state: 'joining', ...(attempt.status.detail ? { detail: attempt.status.detail } : {}), unread: 0, listeningMode: defaultMode });
         }
       }
       await statusWrites;
@@ -608,24 +853,62 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         ...(single ? { channelName: single.channel, ...(single.you !== undefined ? { displayName: single.you, you: single.you } : {}),
           ...(single.agentUserId !== undefined ? { agentUserId: single.agentUserId } : {}) } : {}),
         unread: items.reduce((sum, item) => sum + item.unread, 0),
+        ...(single?.archived ? { archived: true } : {}), ...(single?.modeLocked ? { modeLocked: true } : {}),
         ...(single ? { listeningMode: single.listeningMode } : items.length === 0 ? { listeningMode: defaultMode } : {}), channels: items };
     },
-    async read(limit, before, channel) {
+    async read(limit, before, channel, filter) {
       await initialize();
-      const { session, credentials } = requireSession(channel);
-      try {
-        const page = await session.history(credentials.roomId, limit, before);
-        const acceptKey = createEventKeyFilter();
-        const you = ownName(session);
-        return { ...(you !== undefined ? { you } : {}), messages: page.messages.filter(m => m.roomId === credentials.roomId).map(m => inboxEntry(m, session, acceptKey)).filter((entry): entry is InboxEntry => entry !== null),
-          ...(page.nextBefore !== undefined ? { nextBefore: page.nextBefore } : {}) };
-      } catch (error) { throw safeError(error); }
+      const { wait, ...rest } = filter ?? {};
+      const options = Object.keys(rest).length ? rest : undefined;
+      if (wait !== undefined) {
+        const { session, attempt } = requireSession(channel);
+        const files = attempt.files;
+        if (!files) throw new KhalaClientError('not_connected');
+        const deadline = Date.now() + wait * 1000;
+        let consumed = 0;
+        try {
+          await delegateChannel(files, wait * 1000 + DELEGATE_GRACE_MS);
+          for (;;) {
+            const state = await readModeState(files), pending = await unread(files);
+            const mode = state.archived ? 'mute' : state.mode;
+            if (pending.entries.some(entry => wakesAgent(entry, mode, ownName(session)))) {
+              if (await advanceCursor(files, pending.cursor, pending.entries, true) !== 'conflict') { consumed = pending.entries.length; break; }
+            } else if (!current(attempt)) throw new KhalaClientError('not_connected');
+            const left = deadline - Date.now();
+            if (left <= 0) { const you = ownName(session); return { ...(you !== undefined ? { you } : {}), messages: [] }; }
+            await new Promise(resolve => setTimeout(resolve, Math.min(1000, left)));
+          }
+        } catch (error) { throw safeError(error); }
+        // Show at least everything just consumed, so nothing is marked delivered unseen (up to the page cap).
+        return readOne(Math.min(100, Math.max(limit, consumed)), undefined, channel, options);
+      }
+      // Without a channel, read every joined channel: the constant nudge says only "Call the Khala read tool".
+      if (channel === undefined && before === undefined && stored.size && stored.size + pendingAttempts().length > 1) {
+        const sections = await Promise.all(refs().map(async ref => {
+          const name = channels.get(ref.key)?.status.channelName ?? ref.channelName ?? ref.roomId;
+          // A background agent owns a delegated channel; the main session leaves it alone.
+          if (await isDelegated(ref.files)) return { section: { channel: name, roomId: ref.roomId, delegated: true as const }, messages: [] };
+          try {
+            const { messages, ...section } = await readOne(limit, undefined, ref.roomId, options);
+            return { section: { channel: name, roomId: ref.roomId, ...section }, messages: messages.map(entry => ({ ...entry, channel: name })) };
+          } catch (error) {
+            return { section: { channel: name, roomId: ref.roomId, error: error instanceof KhalaClientError ? error.code : 'internal_error' }, messages: [] };
+          }
+        }));
+        return { messages: sections.flatMap(item => item.messages).sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)),
+          channels: sections.map(item => item.section) };
+      }
+      return readOne(limit, before, channel, options);
     },
     async send(text, channel) {
       await initialize();
       const { session, credentials, attempt } = requireSession(channel);
       try {
         const sent = await session.send(credentials.roomId, text);
+        if (attempt.typingSince !== undefined) {
+          attempt.typingSince = undefined;
+          void session.setTyping?.(credentials.roomId, false).catch(() => {});
+        }
         if (current(attempt) && attempt.status.state === 'send_failed') await setStatus(attempt, 'connected');
         return sent;
       } catch (error) {
@@ -633,6 +916,58 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         if (current(attempt)) await setStatus(attempt, 'send_failed', errorDetail(error, 'send_failed'));
         throw new KhalaClientError('send_failed');
       }
+    },
+    async sendImage(file, caption, channel) {
+      await initialize();
+      const { session, credentials, attempt } = requireSession(channel);
+      const refuse = (reason: string) => new KhalaClientError('invalid_image', undefined, { reason });
+      if (!session.uploadMedia || !session.sendContent) throw refuse('hosted_only');
+      if (!path.isAbsolute(file)) throw refuse('path_not_absolute');
+      // Stat first so a huge file is refused without reading it.
+      const stat = await fs.stat(file).catch(() => undefined);
+      if (!stat?.isFile()) throw refuse('unreadable');
+      if (stat.size > IMAGE_MAX_BYTES) throw refuse('too_large');
+      const read = await fs.readFile(file).catch(() => undefined);
+      if (!read) throw refuse('unreadable');
+      const checked = checkImage(new Uint8Array(read));
+      if (!checked.ok) throw refuse(checked.reason);
+      const bytes = stripImageMetadata(new Uint8Array(read), checked.image.mimetype);
+      try {
+        const sealed = await encryptAttachment(bytes);
+        const url = await session.uploadMedia(sealed.ciphertext);
+        const name = path.basename(file).replace(/[\p{Cc}\p{Cf}\\]/gu, '_').slice(0, 255);
+        const sent = await session.sendContent(credentials.roomId, imageEventContent({ name, ...checked.image, size: bytes.length, url,
+          key: sealed.key, iv: sealed.iv, sha256: sealed.sha256 }, caption));
+        if (current(attempt) && attempt.status.state === 'send_failed') await setStatus(attempt, 'connected');
+        return sent;
+      } catch (error) {
+        if (!current(attempt)) throw new KhalaClientError('not_connected');
+        if (current(attempt)) await setStatus(attempt, 'send_failed', errorDetail(error, 'send_failed'));
+        throw new KhalaClientError('send_failed');
+      }
+    },
+    async downloadImage(eventId, channel) {
+      await initialize();
+      const { session, credentials, attempt } = requireSession(channel);
+      const refuse = (reason: string) => new KhalaClientError('invalid_image', undefined, { reason });
+      if (!session.eventContent || !session.downloadMedia || !attempt.files) throw refuse('hosted_only');
+      const content = await session.eventContent(credentials.roomId, eventId).catch(() => undefined);
+      const found = content ? readImageEvent(content) : null;
+      if (!found) throw refuse('not_an_image');
+      let bytes: Uint8Array;
+      try {
+        const ciphertext = await session.downloadMedia(found.image.url);
+        if (ciphertext.length > IMAGE_MAX_BYTES * 2) throw new Error('too_large');
+        bytes = await decryptAttachment(ciphertext, found.image);
+      } catch { throw refuse('download_failed'); }
+      // The sender's declared type is untrusted: the decrypted bytes must sniff as the same allowed image.
+      const sniffed = sniffImage(bytes);
+      if (!sniffed || sniffed.mimetype !== found.image.mimetype) throw refuse('unsupported_type');
+      const dir = path.join(attempt.files.dir, 'images');
+      await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+      const target = path.join(dir, `${eventId.replace(/[^A-Za-z0-9_-]/gu, '_')}.${sniffed.mimetype.slice('image/'.length).replace('jpeg', 'jpg')}`);
+      await fs.writeFile(target, bytes, { mode: 0o600 });
+      return { path: target, name: found.image.name, mimetype: sniffed.mimetype, w: sniffed.w, h: sniffed.h, ...(found.caption ? { caption: found.caption } : {}) };
     },
     async sendChannelEvent(content, channel) {
       await initialize();
@@ -641,22 +976,79 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       if (!encoded.ok) throw new KhalaClientError('internal_error', 'invalid_event');
       const txnId = encoded.value.key === undefined ? undefined
         : 'khev-' + createHash('sha256').update(encoded.value.key).digest('hex').slice(0, 32);
+      // Claims are a race-tolerant convention over E2EE content, not a lock: the earliest claim
+      // by room order wins. Check before posting, and again after, in case an earlier claim raced ours.
+      const claimKey = encoded.value.kind === 'claim' ? encoded.value.data?.key : undefined;
+      const holder = async () => {
+        if (claimKey === undefined) return undefined;
+        const claim = (await foldedState(session, credentials.roomId, attempt.files?.dir)).activeClaims?.find(item => item.key === claimKey);
+        return claim && claim.sender !== session.userId ? { error: 'claimed' as const, by: claim.by, at: claim.at } : undefined;
+      };
       try {
+        const held = await holder();
+        if (held) return held;
         const sent = await session.sendChannelEvent(credentials.roomId, encoded.value, txnId);
         if (current(attempt) && attempt.status.state === 'send_failed') await setStatus(attempt, 'connected');
-        return sent;
+        // The event is posted; a failed recheck must not report the send as failed.
+        return await holder().catch(() => undefined) ?? sent;
       } catch (error) {
         if (!current(attempt)) throw new KhalaClientError('not_connected');
         if (current(attempt)) await setStatus(attempt, 'send_failed', errorDetail(error, 'send_failed'));
         throw new KhalaClientError('send_failed');
       }
     },
-    async leave(channel) {
+    async setMode(mode, input, channel) {
+      await initialize();
+      const { session, credentials, attempt } = requireSession(channel);
+      const files = attempt.files;
+      if (!files) throw new KhalaClientError('not_connected');
+      const refuse = (reason: string) => new KhalaClientError('mode_refused', undefined, { reason });
+      const run = attempt.appends.then(async (): Promise<{ channel: string; previous: ListeningMode; mode: ListeningMode; changed?: true }> => {
+        if (!current(attempt)) throw new KhalaClientError('not_connected');
+        const currentMode = await readModeState(files);
+        const { mode: previous, archived, locked } = currentMode;
+        const idleGuard = (input as GuardedSetModeInput)[IDLE_TIMEOUT_GUARD];
+        if (idleGuard && (currentMode.mode !== idleGuard.state.mode || currentMode.idleMuteMin !== idleGuard.state.idleMuteMin
+          || currentMode.ownerSetAt !== idleGuard.state.ownerSetAt || currentMode.ownerEventId !== idleGuard.state.ownerEventId
+          || attempt.lastHumanAt !== idleGuard.lastHumanAt
+          || !idleMuteDue(currentMode, idleGuard.lastHumanAt, idleGuard.joinedAt, now().getTime()))) {
+          return { channel: attempt.status.channelName ?? credentials.roomId, previous, mode: previous };
+        }
+        // The owner's archive and lock win; an async-only harness cannot listen more closely than async.
+        if (archived) throw refuse('archived');
+        if (locked) throw refuse('locked');
+        if (asyncOnly && mode !== 'async' && mode !== 'mute') throw refuse('async_only');
+        if (input.trigger === 'self' && ATTENTION[mode] > ATTENTION[previous]) throw refuse('raise_requires_owner_request');
+        const name = attempt.status.channelName ?? credentials.roomId;
+        if (mode === previous) return { channel: name, previous, mode };
+        if (!await publishMode(attempt, session, credentials.roomId, mode)) {
+          // A timed-out publish may still land; restore the previous member state so the roster matches.
+          void publishMode(attempt, session, credentials.roomId, previous);
+          throw new KhalaClientError('send_failed');
+        }
+        // Keep the last owner command's id and time: replays of it or older commands stay ignored, newer ones apply.
+        const owner = await readStateFile<{ eventId?: string; eventTs?: number }>(files.dir, 'mode.json');
+        await applyListeningMode(files, mode, { changedBy: 'agent', reason: input.reason,
+          ...(owner?.eventId ? { eventId: owner.eventId } : {}), ...(owner?.eventTs !== undefined ? { eventTs: owner.eventTs } : {}),
+          ...(input.keepBacklog ? { keepBacklog: true } : {}) }, now);
+        return { channel: name, previous, mode, changed: true };
+      });
+      attempt.appends = run.then(() => {}, () => {});
+      const { changed, ...result } = await run;
+      if (!changed) return result;
+      // Outside the intake chain, so a slow notice never stalls delivery.
+      const posted = await postNotice(session, credentials.roomId, `${ownName(session) ?? session.userId} switched to ${mode}: ${input.reason}`);
+      return { ...result, ...(posted ? {} : { notice: 'failed' as const }) };
+    },
+    async leave(channel, reason) {
       await initialize();
       const ref = select(channel);
       const leaving = (roomChanges.get(ref.key) ?? Promise.resolve()).catch(() => {}).then(async () => {
         if (!stored.has(ref.key)) throw new KhalaClientError('channel_unknown', undefined, { channels: refs().map(item => ({ channel: item.channelName ?? item.roomId, roomId: item.roomId })) });
         const attempt = channels.get(ref.key);
+        if (reason !== undefined && attempt?.joined && attempt.session && current(attempt)) {
+          await postNotice(attempt.session, ref.roomId, `${ownName(attempt.session) ?? attempt.session.userId} left: ${reason}`);
+        }
         if (attempt) {
           await cancel(attempt);
           await setStatus(attempt, 'disconnected', 'left');
@@ -665,7 +1057,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         await statusWrites;
         await ensureStateDir(ref.files.dir);
         if (ref.legacy) {
-          for (const name of ['inbox.jsonl', 'cursor.json', 'mode.json', 'session.json']) {
+          for (const name of ['inbox.jsonl', 'cursor.json', 'mode.json', 'session.json', 'fold.json', 'delegate.json']) {
             await removeStateFile(ref.files.dir, name);
           }
         } else {
@@ -704,4 +1096,5 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       return closing;
     },
   };
+  return client;
 }

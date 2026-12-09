@@ -1,0 +1,27 @@
+{
+  "name": "@khala/companion-vscode",
+  "displayName": "Khala companion",
+  "description": "Wakes an idle Khala-joined chat in VS Code and Cursor",
+  "version": "0.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aiur-team/khala.git",
+    "directory": "packages/companion-vscode"
+  },
+  "engines": {
+    "vscode": "^1.99.0"
+  },
+  "scripts": {
+    "test": "vitest run --config ../../vitest.config.ts",
+    "typecheck": "node ../../scripts/package-task.mjs typecheck",
+    "build": "node scripts/build.mjs"
+  },
+  "devDependencies": {
+    "@khala/agent": "workspace:*",
+    "@types/vscode": "1.99.0",
+    "@vscode/vsce": "3.9.2",
+    "esbuild": "0.28.2"
+  }
+}

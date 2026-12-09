@@ -14,6 +14,7 @@ import { writeWakeSettings } from '../wake/shared';
 import { stateRoot } from '../state';
 import { runConformance } from './conformance/run';
 import { antigravityDriver, createAntigravityConformanceDriver } from './conformance/drivers/antigravity';
+import { STOP_NUDGE } from './adapter';
 
 let root: string, files: SessionFiles, env: NodeJS.ProcessEnv;
 const now = () => new Date('2026-10-05T12:00:00Z');
@@ -48,9 +49,9 @@ it('delivers steer only after tools and sync once per unread batch including con
   expect(await hook('PreInvocation', 2)).toEqual({});
   await writeStateFile(files.dir, 'mode.json', { mode: 'sync' }); await emit('$sync');
   expect(await hook('PreInvocation', 1)).toEqual({});
-  expect((await hook('Stop')).reason).toContain('$sync');
+  expect((await hook('Stop')).reason).toBe(STOP_NUDGE);
   expect(await hook('Stop')).toEqual({ decision: 'stop' });
-  await emit('$continued'); expect((await hook('Stop')).reason).toContain('$continued');
+  await emit('$continued'); expect((await hook('Stop')).reason).toBe(STOP_NUDGE);
   expect(await hook('Stop')).toEqual({ decision: 'stop' });
 });
 it('keeps async unread and rejects unsupported permission-changing hooks', async () => {
@@ -86,4 +87,33 @@ it('falls back to the guarded terminal when native credentials are missing', asy
 it.each(['terminal', 'rejected-native'] as const)('passes Tier A through %s fallback with its own transcript input shape', async transport => {
   const result = await runConformance(antigravity, createAntigravityConformanceDriver(transport));
   expect(result.rows.find(row => row.feature === 'idle wake')?.status).toBe('pass');
+});
+
+it('resolves the resumed CLI conversation at startup without guessing from workspace state', async () => {
+  const readProcess = async (pid: number) => ({ pid, ppid: pid === 300 ? 200 : 0, command: pid === 200 ? '/usr/bin/agy' : 'node', startTime: '1' });
+  for (const args of [['agy', '--conversation', 'older-session'], ['agy', '--conversation=older-session']]) {
+    expect(await resolveSources(antigravity.sessionSources, undefined, {}, {
+      harness: 'antigravity', pid: 300, readProcess, readArguments: async () => args,
+    })).toEqual({ sessionId: 'older-session', rejoinable: true });
+  }
+  for (const args of [['agy'], ['agy', '--conversation', '../unsafe'], ['agy', '--conversation', '', 'other'], ['agy', '--', '--conversation', 'other'], ['agy', '-p', '--conversation older-session']]) {
+    expect(await resolveSources(antigravity.sessionSources, undefined, {}, {
+      harness: 'antigravity', pid: 300, readProcess, readArguments: async () => args,
+    })).toBeNull();
+  }
+});
+
+it('refuses missing arguments, a replaced process, and an outer resumed CLI behind a fresh inner CLI', async () => {
+  const tree = async (pid: number) => ({ pid, ppid: pid === 300 ? 200 : pid === 200 ? 100 : 0,
+    command: pid === 300 ? 'node' : 'agy', startTime: '1' });
+  const context = { harness: 'antigravity' as const, pid: 300, readProcess: tree };
+  expect(await resolveSources(antigravity.sessionSources, undefined, {}, { ...context, readArguments: async () => null })).toBeNull();
+  expect(await resolveSources(antigravity.sessionSources, undefined, {}, { ...context,
+    readArguments: async pid => pid === 200 ? ['agy'] : ['agy', '--conversation', 'outer'],
+  })).toBeNull();
+  let replaced = false;
+  expect(await resolveSources(antigravity.sessionSources, undefined, {}, {
+    ...context, readProcess: async pid => ({ ...await tree(pid), startTime: replaced ? '2' : '1' }),
+    readArguments: async () => { replaced = true; return ['agy', '--conversation', 'wrong']; },
+  })).toBeNull();
 });

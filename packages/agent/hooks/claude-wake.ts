@@ -2,17 +2,24 @@ import type { Harness } from '@khala/contracts/m1/agent-join';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { driverAllowed } from '../src/wake/shared/settings';
-import { filesForDir, stateRoot, resolveStateDir } from '../src/state';
+import { filesForDir, stateRoot, resolveStateDir, readJson as readState, type StatusFile } from '../src/state';
+import { readListeningMode } from '../src/mode';
+import { wakesAgent } from '../src/events/receive';
+import { wakeStart } from '../src/inbox';
 import { sessionStartWakeChannels } from '../src/session-start-wake';
 import { adapterFor } from '../src/harness';
+import { claudeAgentId, supersededHarness } from '../src/folder-agent';
+import { claudeTranscriptInterrupted } from '../src/harness/claude-transcript';
 import { randomBytes } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const NOTICE = 'Khala: new channel messages. They arrive in the next hook context.\n';
-export const DEADLINE_MS = 24 * 60 * 60 * 1000;
+// Only an asyncRewake hook can wake an idle Claude session, and Claude kills it at the hook timeout.
+// ponytail: 24 days stays under Node's 2^31 ms timer cap; a session idle longer shows "lapsed" until any prompt.
+export const DEADLINE_MS = 24 * 24 * 60 * 60 * 1000;
 const POLL_MS = 500;
 type IO = { stderr: Pick<NodeJS.WriteStream, 'write'>; env: NodeJS.ProcessEnv; now: () => Date };
-async function readJson(file: string): Promise<{ nonce?: string; mode?: string; state?: string; updatedAt?: string; lastDeliveredEventId?: string | null; deliveredCount?: number } | null> {
+async function readJson(file: string): Promise<{ nonce?: string; mode?: string; state?: string; updatedAt?: string; lastDeliveredEventId?: string | null; deliveredCount?: number; nudgedCount?: number } | null> {
   try { return JSON.parse(await fs.readFile(file, 'utf8')); }
   catch (error) {
     if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -22,9 +29,12 @@ async function readJson(file: string): Promise<{ nonce?: string; mode?: string; 
 
 /** Match inbox unreadCount: ignore corrupt records and incomplete trailing writes. */
 async function unreadChannelMessages(dir: string): Promise<number> {
+  const files = filesForDir(dir);
+  const mode = await readListeningMode(files);
+  const you = (await readState<StatusFile>(files.status))?.displayName;
   const cursor = await readJson(path.join(dir, 'cursor.json'));
   const delivered = cursor && (cursor.lastDeliveredEventId === null || typeof cursor.lastDeliveredEventId === 'string')
-    && Number.isSafeInteger(cursor.deliveredCount) && typeof cursor.deliveredCount === 'number' && cursor.deliveredCount >= 0 ? cursor.deliveredCount : 0;
+    && Number.isSafeInteger(cursor.deliveredCount) && typeof cursor.deliveredCount === 'number' && cursor.deliveredCount >= 0 ? wakeStart({ ...cursor, deliveredCount: cursor.deliveredCount }) : 0;
   let content: string;
   try { content = await fs.readFile(path.join(dir, 'inbox.jsonl'), 'utf8'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0; throw error; }
@@ -34,7 +44,7 @@ async function unreadChannelMessages(dir: string): Promise<number> {
     try { entry = JSON.parse(line); } catch { continue; }
     if (!entry || !['eventId', 'roomId', 'ts', 'sender', 'senderLabel', 'body'].every(key => typeof entry[key] === 'string')
       || !['human', 'agent', 'unknown'].includes(entry.senderKind) || !['message', 'event'].includes(entry.kind)) continue;
-    if (index++ >= delivered && entry.kind === 'message') messages++;
+    if (index++ >= delivered && wakesAgent(entry, mode, you)) messages++;
   }
   return messages;
 }
@@ -50,7 +60,7 @@ export async function unreadMessages(dir: string): Promise<number> {
   }
   let messages = 0;
   for (const directory of directories) {
-    if ((await readJson(path.join(directory, 'mode.json')))?.mode === 'async') continue;
+    if (await readListeningMode(filesForDir(directory)) === 'mute') continue;
     messages += await unreadChannelMessages(directory);
   }
   return messages;
@@ -68,15 +78,20 @@ function parentAlive(parent: number): boolean {
 export async function watch(stdin: string, _argv: readonly string[], io: IO = { stderr: process.stderr, env: process.env, now: () => new Date() }): Promise<number> {
   let temporary: string | undefined;
   let finish: (() => Promise<void>) | undefined;
-  let state: 'woke' | 'exited' | 'expired' = 'exited';
+  let state: 'armed' | 'failing' | 'woke' | 'exited' | 'expired' = 'exited';
   try {
     const parent = process.ppid;
     const input = JSON.parse(stdin);
     if (!['Stop', 'SessionStart'].includes(input?.hook_event_name) || typeof input.session_id !== 'string'
       || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(input.session_id)) return 0;
     if (!await driverAllowed(stateRoot(io.env), 'claude', 'watcher', false)) return 0;
-    const dir = resolveStateDir(adapterFor('claude')!.id as Harness, input.session_id, io.env);
+    const dir = resolveStateDir(adapterFor('claude')!.id as Harness,
+      await claudeAgentId(io.env, input.session_id), io.env);
     if (!(await fs.stat(dir)).isDirectory()) return 0;
+    // A newer session in this folder owns the agent; re-arming here would steal its watcher.
+    if (await supersededHarness(dir)) return 0;
+    // `claude -p` (sdk-cli) waits for this hook before exiting, and an ended run has nothing to wake.
+    if (io.env.CLAUDE_CODE_ENTRYPOINT === 'sdk-cli') return 0;
     if (input.hook_event_name === 'SessionStart') {
       // Claude maps -p to sdk-cli; hooks have piped stdio even in the TUI.
       // Fail closed for SDK, desktop and unknown hosts. Stop keeps its existing behavior.
@@ -108,26 +123,40 @@ export async function watch(stdin: string, _argv: readonly string[], io: IO = { 
     const owns = async () => (await readJson(owner))?.nonce === nonce;
     const idle = async () => {
       const activity = await readJson(path.join(dir, 'activity.json'));
-      return activity?.state === 'idle' && typeof activity.updatedAt === 'string' && Number.isFinite(Date.parse(activity.updatedAt));
+      const at = typeof activity?.updatedAt === 'string' ? Date.parse(activity.updatedAt) : NaN;
+      // Esc skips Stop and leaves busy behind; only a transcript interrupt ends that turn.
+      // A busy age limit would wake mid-turn during one long tool call.
+      return Number.isFinite(at) && (activity?.state === 'idle' || activity?.state === 'busy' && at > 0
+        && await claudeTranscriptInterrupted(typeof input.transcript_path === 'string' ? input.transcript_path : undefined, activity.updatedAt!));
     };
     const unread = async () => {
       if (input.hook_event_name !== 'SessionStart') return unreadMessages(dir);
       let messages = 0;
       for (const channel of await sessionStartWakeChannels(filesForDir(dir), io.env)) {
-        if (channel.connected && (await readJson(channel.files.mode))?.mode !== 'async') messages += await unreadChannelMessages(channel.files.dir);
+        if (channel.connected && await readListeningMode(channel.files) !== 'mute') messages += await unreadChannelMessages(channel.files.dir);
       }
       return messages;
     };
     while (io.now().getTime() < deadline) {
-      if (!await driverAllowed(stateRoot(io.env), 'claude', 'watcher', false) || !await owns() || !parentAlive(parent)) return 0;
-      if (input.hook_event_name === 'SessionStart' && !(await sessionStartWakeChannels(filesForDir(dir), io.env)).length) return 0;
-      if (await idle() && await unread() > 0) {
-        // Delivery or a new prompt may have raced the first observation.
-        if (await driverAllowed(stateRoot(io.env), 'claude', 'watcher', false) && await unread() > 0 && await idle() && await owns()
-          && parentAlive(parent) && io.now().getTime() < deadline) {
-          io.stderr.write(NOTICE);
-          state = 'woke';
-          return 2;
+      try {
+        if (!await driverAllowed(stateRoot(io.env), 'claude', 'watcher', false) || !await owns() || !parentAlive(parent)) return 0;
+        if (input.hook_event_name === 'SessionStart' && !(await sessionStartWakeChannels(filesForDir(dir), io.env)).length) return 0;
+        if (await idle() && await unread() > 0) {
+          // Delivery or a new prompt may have raced the first observation.
+          if (await driverAllowed(stateRoot(io.env), 'claude', 'watcher', false) && await unread() > 0 && await idle() && await owns()
+            && parentAlive(parent) && io.now().getTime() < deadline) {
+            io.stderr.write(NOTICE);
+            state = 'woke';
+            return 2;
+          }
+        }
+        if (state === 'failing') { state = 'armed'; await finish!(); state = 'exited'; }
+      } catch (error) {
+        // Keep listening through transient storage errors; status shows "failing" meanwhile.
+        if (state !== 'failing') {
+          state = 'failing';
+          try { io.stderr.write(`khala: wake watcher error (${(error as NodeJS.ErrnoException).code ?? 'unknown'}); retrying.\n`); } catch { /* Logging must not stop listening. */ }
+          try { await finish!(); } catch { /* Retry next poll. */ }
         }
       }
       await sleep(Math.min(poll, Math.max(0, deadline - io.now().getTime())));

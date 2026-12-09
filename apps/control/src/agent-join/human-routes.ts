@@ -1,5 +1,6 @@
 import { rejoinIdentity, rejoinApprovalKey, validRejoinApproval, type RejoinApproval } from './rejoin';
-import { readRoomRemovals } from '../invitations/removals';
+import { agentRemoved, readRoomRemovals, setAgentRemoved } from '../invitations/removals';
+import { readApproveJoins } from '../invitations/approve-joins';
 import { rememberAgentSession, rememberRoomAgent } from './session-status';
 import { createHash } from 'node:crypto';
 import type { AgentJoinView } from '@khala/contracts/m1/agent-join';
@@ -7,13 +8,13 @@ import { agentOwnerRecordKey, decodeAgentOwnerRecord, type AgentOwnerRecord } fr
 import { freeAgentName } from '@khala/contracts/m1/channel-names';
 import { suggestUsername } from '@khala/contracts/m1/names';
 import { decodeProfileRecord, profileRecordKey } from '@khala/contracts/m1/profile';
-import type { AuthPrincipal, ControlStore, OwnerId, RoomId } from '@khala/contracts/messaging/index';
+import type { AuthPrincipal, ControlStore, DeviceId, OwnerId, RoomId } from '@khala/contracts/messaging/index';
 import type { AuthService } from '../auth/index';
-import type { GatewayInspection } from '../invitations/index';
+import type { AdmissionService, GatewayInspection } from '../invitations/index';
 import { safeRead, writeAndResolve } from '../invitations/internal';
 import { indexOwnerAgent } from './names';
 import type { AgentProvisioner } from './provision';
-import { createJoinStore, effectiveState, isJoinId, sealCredentials, type JoinRecord } from './store';
+import { createJoinStore, effectiveState, isJoinId, openInvite, sealCredentials, type JoinRecord } from './store';
 
 export const AGENT_JOIN_HUMAN_VIEW_PATH = '/api/human/agent-join';
 export const AGENT_JOIN_HUMAN_CONFIRM_PATH = '/api/human/agent-join/confirm';
@@ -27,6 +28,8 @@ export type AgentJoinHumanDeps = Readonly<{
   roomMemberNames(ownerId: OwnerId, roomId: RoomId): Promise<readonly string[] | null>;
   provisioner: AgentProvisioner;
   revokeAgentSession?: (userId: string, roomId: RoomId) => Promise<boolean>;
+  /** `/join` admission as the requesting human, so a non-member confirmer is held to the same invite rules. */
+  admissionFor(request: Request): Promise<Pick<AdmissionService, 'inspect' | 'admit'> | null>;
 }>;
 const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status, headers: {
   'cache-control': 'no-store', 'content-type': 'application/json', 'x-content-type-options': 'nosniff',
@@ -42,10 +45,36 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
     const decoded = decodeProfileRecord(read.record.value);
     return decoded.ok && decoded.value.ownerId === principal.ownerId ? decoded.value.username : null;
   }
+  /**
+   * A non-member may confirm through the invite the agent joined with, under the same
+   * rules as `/join`: null when they may (`admit` then admits them), else the refusal.
+   */
+  async function inviteAccess(request: Request, principal: AuthPrincipal, record: JoinRecord, admit: boolean): Promise<Response | null> {
+    const inviteRef = record.sealedInvite ? openInvite(deps.sealSecret, record.joinId, record.sealedInvite) : null;
+    if (!inviteRef) return error(403, 'not_member');
+    const admission = await deps.admissionFor(request);
+    if (!admission) return unavailable();
+    if (!admit) {
+      const state = await admission.inspect(inviteRef);
+      if (state === 'eligible' || state === 'already_joined') return null;
+      return inviteRefusal(state);
+    }
+    // One operation per join and human, so a retried click resumes the same admission.
+    const operationId = `agent-join.${record.joinId}.${createHash('sha256').update(principal.ownerId).digest('hex').slice(0, 16)}`;
+    const result = await admission.admit({ operationId, inviteRef, deviceId: `agent-join.${record.joinId}` as DeviceId });
+    return result.kind === 'ok' ? null : inviteRefusal(result.kind === 'rejected' ? result.code : 'unavailable');
+  }
+  function inviteRefusal(code: string): Response {
+    if (code === 'identity_mismatch') return error(403, 'wrong_account');
+    if (code === 'expired' || code === 'revoked') return error(410, 'invite_unavailable');
+    if (code === 'auth_required') return error(401, 'signed_out');
+    if (code === 'forbidden') return error(403, 'not_member');
+    return unavailable();
+  }
   function viewOf(record: JoinRecord): AgentJoinView {
     const state = effectiveState(record, deps.clock());
     return { joinId: record.joinId, label: record.label, harness: record.harness, channelName: record.channelName,
-      roomId: record.roomId, state: state === 'claimed' ? 'confirmed' : state,
+      roomId: record.roomId, state,
       ...(record.agentUserId ? { agentUserId: record.agentUserId } : {}),
     };
   }
@@ -58,9 +87,10 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
       const read = await deps.joins.read(joinId);
       if (read.kind !== 'found') return read.kind === 'absent' ? error(404, 'not_found') : unavailable();
       let { record, revision } = read;
-      if (effectiveState(record, deps.clock()) === 'expired') return error(404, 'not_found');
       const denied = await membership(principal, record);
       if (denied) return denied;
+      // Members only: an expired view names the agent and channel.
+      if (effectiveState(record, deps.clock()) === 'expired') return json(200, viewOf(record));
       if (record.ownerId && record.ownerId !== principal.ownerId) return error(409, 'already_confirmed_by_other');
       if (record.state === 'confirmed' || record.state === 'claimed' || record.state === 'ready') {
         if (record.rejoinApproval && !await rememberApproval(record, record.rejoinApproval.ownerLabel, record.rejoinApproval.generation, true)) return unavailable();
@@ -77,19 +107,21 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
       if (!username) return unavailable();
       const identityId = rejoinIdentity(record) ?? joinId;
       const userId = deps.provisioner.agentUserId(identityId, principal.ownerId);
+      // Only a human confirm (no approvedUsername) re-adds an agent someone removed (#1396).
+      if (approvedUsername === undefined && !await setAgentRemoved(deps.store, record.roomId as RoomId, userId, false)) return unavailable();
       const existing = await safeRead(deps.store, agentOwnerRecordKey(userId));
       if (existing.kind === 'unavailable') return unavailable();
       const decoded = existing.kind === 'record' ? decodeAgentOwnerRecord(existing.record.value) : null;
       if (existing.kind === 'record' && (!decoded?.ok || decoded.value.ownerId !== principal.ownerId || decoded.value.harness !== record.harness)) return unavailable();
       const previous = decoded?.ok ? decoded.value : undefined;
       // A rejoining session keeps its name. Agent names are not unique across Khala, only within a
-      // channel: a new agent takes its default name, or the lowest free `-N` when someone here holds it.
+      // channel: a new agent takes its session title or default name, or the lowest free `-N` when someone here holds it.
       const rejoin = previous !== undefined;
       let name = previous?.label ?? (record.agentUserId === userId ? record.label : null);
       if (name === null) {
         const names = await deps.roomMemberNames(principal.ownerId, record.roomId as RoomId);
         if (!names) return unavailable();
-        name = freeAgentName(username, record.harness, names);
+        name = freeAgentName(username, record.harness, names, record.label);
       }
       const removal = await readRoomRemovals(deps.store, record.roomId as RoomId);
       if (removal === 'unavailable' || removal?.owners[principal.ownerId] && !removal.owners[principal.ownerId]!.complete) return unavailable();
@@ -113,7 +145,7 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
         next: { value: owner, expiresAt: null },
       });
       if (mapped.kind !== 'applied' && !(mapped.kind === 'conflict' && mapped.current?.value.ownerId === principal.ownerId && mapped.current.value.label === name)) return unavailable();
-      if (effectiveState(record, deps.clock()) === 'expired') return error(404, 'not_found');
+      if (effectiveState(record, deps.clock()) === 'expired') return json(200, viewOf(record));
       // Persist the cleanup pointer before making the claim permanent. A failed final
       // confirmation (including a process crash) remains a pending, expirable join.
       const staged: JoinRecord = { ...record, ...(rejoin ? { rejoin: true } : {}), label: name, agentUserId: userId };
@@ -122,13 +154,13 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
         const latest = await deps.joins.read(joinId);
         if (latest.kind !== 'found' || latest.record.ownerId !== principal.ownerId) return unavailable();
         if (['confirmed', 'claimed', 'ready'].includes(latest.record.state)) return json(200, viewOf(latest.record));
-        if (latest.record.state !== 'pending' || effectiveState(latest.record, deps.clock()) === 'expired') return error(404, 'not_found');
+        if (latest.record.state !== 'pending' || effectiveState(latest.record, deps.clock()) === 'expired') return json(200, viewOf(latest.record));
         if (latest.record.agentUserId === userId && latest.record.label === name) stagedResult = { kind: 'applied', revision: latest.revision };
         else stagedResult = await deps.joins.replace(joinId, latest.revision, staged, 'name');
       }
       if (stagedResult.kind !== 'applied') return unavailable();
       record = staged; revision = stagedResult.revision;
-      if (effectiveState(record, deps.clock()) === 'expired') { await deps.joins.read(joinId); return error(404, 'not_found'); }
+      if (effectiveState(record, deps.clock()) === 'expired') { await deps.joins.read(joinId); return json(200, viewOf(record)); }
       if (approvedUsername !== undefined) {
         const approval = await safeRead(deps.store, rejoinApprovalKey(identityId));
         if (approval.kind !== 'record' || !validRejoinApproval(approval.record.value)
@@ -184,6 +216,9 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
     if (removals === 'unavailable') throw Error('unavailable');
     const removal = removals?.owners[grant.ownerId];
     if (removal && (!removal.complete || removal.generation > grant.generation)) return true;
+    const agentGone = await agentRemoved(deps.store, read.record.roomId as RoomId, deps.provisioner.agentUserId(identity, grant.ownerId));
+    if (agentGone === 'unavailable') throw Error('unavailable');
+    if (agentGone) return true;
     const response = await confirm(joinId, { ownerId: grant.ownerId, verifiedEmail: '' }, grant.ownerLabel);
     // Losing membership never reuses approval; the ordinary human flow can authorize anew.
     if (response.status === 403) {
@@ -211,18 +246,34 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
       const params = new URL(request.url).searchParams;
       const keys = [...params.keys()], joinId = params.get('joinId');
       if (keys.length !== 1 || keys[0] !== 'joinId' || !isJoinId(joinId)) return error(404, 'not_found');
-      if (mutation) return await confirm(joinId, principal);
       const read = await deps.joins.read(joinId);
       if (read.kind !== 'found') return read.kind === 'absent' ? error(404, 'not_found') : unavailable();
-      const denied = await membership(principal, read.record);
+      let denied = await membership(principal, read.record);
+      // Only this human route, on a pending join, ever admits; autoConfirm calls confirm() directly and never does.
+      const joining = denied?.status === 403 && read.record.state === 'pending' && effectiveState(read.record, deps.clock()) === 'pending';
+      if (joining) denied = await inviteAccess(request, principal, read.record, mutation);
+      // confirm() keeps its own checks (expiry, membership, owner); it now runs after any admission.
+      if (mutation) return joining && denied ? denied : await confirm(joinId, principal);
       if (denied) return denied;
-      const view = viewOf(read.record);
+      const view: AgentJoinView = { ...viewOf(read.record), ...(joining ? { access: 'join' as const } : {}) };
+      // Approve joins off: a member opening the confirm page for an agent using their own link needs no click.
+      // Never for a non-member or a revoked link, and an unreadable setting keeps the click.
+      if (!joining && view.state === 'pending' && read.record.issuerOwnerId === principal.ownerId
+        && await readApproveJoins(deps.store, read.record.roomId as RoomId) === false
+        && await inviteAccess(request, principal, read.record, false) === null) view.access = 'auto';
       if (view.state === 'pending') {
         const username = await usernameOf(principal);
         if (!username) return unavailable();
-        // The name it will join as: its default, numbered when someone in this channel holds it.
-        const names = await deps.roomMemberNames(principal.ownerId, read.record.roomId as RoomId);
-        view.label = freeAgentName(username, read.record.harness, names ?? []);
+        // The name it will join as, as confirm() picks it: a rejoining agent keeps its current name (owner renames
+        // included); a new one takes its session title or default, numbered when someone in this channel holds it.
+        const userId = deps.provisioner.agentUserId(rejoinIdentity(read.record) ?? joinId, principal.ownerId);
+        const owned = await safeRead(deps.store, agentOwnerRecordKey(userId));
+        const previous = owned.kind === 'record' ? decodeAgentOwnerRecord(owned.record.value) : null;
+        if (previous?.ok && previous.value.ownerId === principal.ownerId) view.label = previous.value.label;
+        else {
+          const names = await deps.roomMemberNames(principal.ownerId, read.record.roomId as RoomId);
+          view.label = freeAgentName(username, read.record.harness, names ?? [], read.record.label);
+        }
       }
       return json(200, view);
     } catch { return unavailable(); }

@@ -49,6 +49,7 @@ const c2 = [
   ['/api/agent/session/status', ['GET']],
   ['/api/human/agents/rename', ['POST']],
   ['/api/agent/join', ['POST']],
+  ['/api/agent/rejoin', ['POST']],
   ['/api/agent/join/poll', ['GET']],
   ['/api/agent/join/ready', ['POST']],
   ['/api/human/agent-join', ['GET']],
@@ -59,7 +60,7 @@ const json = (value: unknown) => new Response(JSON.stringify(value), { headers: 
 
 it('registers join and rename paths with their methods without loading adapters', () => {
   const load = vi.fn(() => { throw Error('unavailable'); });
-  expect(createAgentJoinRoutes(load).map(({ path, methods }) => [path, methods])).toEqual(c2);
+  expect(createAgentJoinRoutes(load, vi.fn()).map(({ path, methods }) => [path, methods])).toEqual(c2);
   expect(load).not.toHaveBeenCalled();
   const registrations = registerHostedProductionRoutes();
   for (const [path, methods] of c2) {
@@ -69,17 +70,17 @@ it('registers join and rename paths with their methods without loading adapters'
 
 it('maps runtime initialization failures to 503 on every C2 route', async () => {
   const load = vi.fn(() => { throw Error('private configuration'); });
-  const handle = createGateway({ registrations: createAgentJoinRoutes(load), absentPrefixes: [], appOrigin: origin });
+  const handle = createGateway({ registrations: createAgentJoinRoutes(load, vi.fn()), absentPrefixes: [], appOrigin: origin });
   for (const [path, [method]] of c2) {
     const response = await handle(new Request(origin + path, { method, headers: { origin } }));
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'unavailable' });
   }
-  expect(load).toHaveBeenCalledTimes(8);
+  expect(load).toHaveBeenCalledTimes(9);
   const response = await handle(new Request(origin + '/api/agent/join/poll/abc'));
   expect(response.status).toBe(404);
   expect(await response.json()).toMatchObject({ code: 'not_found' });
-  expect(load).toHaveBeenCalledTimes(8);
+  expect(load).toHaveBeenCalledTimes(9);
 });
 
 it.each([

@@ -1,5 +1,3 @@
-import { AgentConfirm, AgentConfirmFrame } from '../../features/agent-confirm/AgentConfirm';
-import { createAgentConfirmController } from '../../features/agent-confirm/controller';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { IdentityPort } from '@khala/contracts/messaging/index';
@@ -15,11 +13,12 @@ import { HumanScreen, type HumanShellChrome } from './screen';
 import { ConversationIndexRoute } from './ConversationIndexRoute';
 import { useConversationIndex } from './ConversationIndexRoute';
 import { ConversationList, type ConversationSummary } from '../../ui/conversation';
+import { archiveChannel, ArchivedChannelsRoute } from './ArchivedChannelsRoute';
 import { KhalaApp } from '../../ui/khala/KhalaApp';
 import { CopyIcon, LogOutIcon, PlusIcon } from '../../ui/khala/icons';
-import { LoadingSpinner } from '../../ui/khala/LoadingSpinner';
 import { NewChannelPopover } from '../../ui/khala/NewChannelPopover';
 import { SettingsMenu } from '../../ui/khala/SettingsMenu';
+import { requestDeviceSync } from './device-link';
 import { useToast } from '../../ui/khala/Toast';
 import { copyShareLink } from '../../ui/share-link';
 import { ProfileProvider, useProfile } from '../../features/profile/ProfileProvider';
@@ -83,39 +82,6 @@ function JoinRoute({ context, routes, navigateExternal, navigateRoute }: {
   );
 }
 
-/** The confirm page draws its own full-viewport frame (§20), with the shell's theme. */
-function ConfirmFrame({ chrome, routes, children }: { chrome: HumanShellChrome; routes: HumanRouteCodec; children: ReactNode }) {
-  return <AgentConfirmFrame theme={chrome.theme.theme} onThemeChange={chrome.theme.onThemeChange}
-    homeHref={routes.conversationsPath()}>{children}</AgentConfirmFrame>;
-}
-
-function AgentConfirmRoute({ context, chrome, joinId, routes, navigateRoute }: {
-  context: HumanRouteContext;
-  chrome: HumanShellChrome;
-  joinId: string;
-  routes: HumanRouteCodec;
-  navigateRoute: (path: string) => void;
-}) {
-  const controller = useMemo(() => context.agentJoin && context.inviteAgent
-    ? createAgentConfirmController({ joinId, port: context.agentJoin, invite: context.inviteAgent }) : null,
-  [context, joinId]);
-  useEffect(() => {
-    if (!controller) return;
-    const dispose = context.registerDisposer(() => controller.dispose());
-    controller.start();
-    return dispose;
-  }, [context, controller]);
-  if (!controller) {
-    return <ConfirmFrame chrome={chrome} routes={routes}>
-      <h1 className="kh-fin-n">Agent confirmation unavailable</h1>
-      <p className="kh-fin-p kh-fin-err" role="alert">Khala is unavailable right now.</p>
-    </ConfirmFrame>;
-  }
-  return <AgentConfirm controller={controller} roomHref={routes.roomPath}
-    theme={chrome.theme.theme} onThemeChange={chrome.theme.onThemeChange} homeHref={routes.conversationsPath()}
-    onOpenRoom={roomId => navigateRoute(routes.roomPath(roomId))} />;
-}
-
 /** Starts sign-in that returns to `path` and leaves the page; false when sign-in cannot start. */
 export async function redirectToSignIn(identity: IdentityPort, path: string,
   navigateExternal: (url: string) => void): Promise<boolean> {
@@ -133,7 +99,7 @@ export async function redirectToSignIn(identity: IdentityPort, path: string,
  * Every signed-out route goes straight to sign-in and back to the same path.
  * Cancelled and failed sign-ins return to the landing page, which reports them.
  */
-function SignInRedirect({ identity, path, navigateExternal }: {
+export function SignInRedirect({ identity, path, navigateExternal }: {
   identity: IdentityPort;
   path: string;
   navigateExternal: (url: string) => void;
@@ -167,7 +133,7 @@ function SignInRedirect({ identity, path, navigateExternal }: {
   );
 }
 
-function SigningIn() {
+export function SigningIn() {
   return <div className="kh-state-c"><span className="kh-spin" aria-hidden="true"></span><b>Signing in…</b></div>;
 }
 
@@ -254,14 +220,15 @@ function PendingOwnerShell({ application, routes, chrome, phase, local, children
   // No Log out while identity is still being checked, nor ever for the local owner; the theme stays switchable.
   const checking = phase === 'checking_identity';
   const noSignOut = checking || local;
-  // The device status and its retry stay reachable on a phone: the pending
-  // frame stacks the list above the status instead of hiding either.
-  return <KhalaApp className="khala-owner-shell khala-pending" theme={chrome.theme.theme} onThemeChange={chrome.theme.onThemeChange}
+  // While loading, only the list skeleton shows. A failed or paused device's status and retry stay
+  // reachable on a phone: the pending frame stacks the list above the status instead of hiding either.
+  const loading = checking || phase === 'initializing_device';
+  return <KhalaApp className={`khala-owner-shell${loading ? '' : ' khala-pending'}`} theme={chrome.theme.theme} onThemeChange={chrome.theme.onThemeChange}
     homeHref={routes.conversationsPath()} brandActions={noSignOut ? null : <SignOutStatus signingOut={signingOut} failed={failed} />}
     brandMenu={<SettingsMenu theme={chrome.theme.theme} onThemeChange={chrome.theme.onThemeChange}
       username={null} {...(noSignOut ? {} : { onSignOut: signOut, signingOut })} />}
     list={<ConversationList conversations={[]} selectedId={null} query="" onQueryChange={() => undefined} onSelect={() => undefined}
-      showSearch={false} status={phase === 'unavailable' || phase === 'inactive' ? 'ready' : 'loading'}
+      showSearch={false} status={loading ? 'loading' : 'ready'}
       emptyLabel={phase === 'inactive' ? 'Channels are paused in this tab.' : 'Channels are unavailable on this device.'}
       action={<button type="button" className="kh-ib sm" aria-label="New channel" disabled><PlusIcon /></button>} />}
     main={children} />;
@@ -311,21 +278,31 @@ function OwnerShell({ application, routes, chrome, context, navigateRoute, local
   const createButton = useRef<HTMLButtonElement>(null);
   const closeCreate = useCallback(() => setCreating(false), []);
   const openCreatedRoom = useCallback((roomId: string) => navigateRoute(routes.roomPath(roomId)), [navigateRoute, routes]);
-  useEffect(() => { setCreating(false); }, [chrome.path]);
+  const [archiveFailed, setArchiveFailed] = useState(false);
+  useEffect(() => { setCreating(false); setArchiveFailed(false); }, [chrome.path]);
   const { username, color, initials: viewerInitials } = useProfile();
   const [editingProfile, setEditingProfile] = useState(false);
   const closeProfile = useCallback(() => setEditingProfile(false), []);
   const { signOut, signingOut, failed } = useSignOut(application, routes, chrome.mode);
-  const inThread = route.kind === 'channel' || route.kind === 'join';
+  const inThread = route.kind === 'channel' || route.kind === 'join' || route.kind === 'archived';
+  const setArchived = context.setArchived;
+  const openArchived = setArchived ? () => navigateRoute(routes.archivedPath()) : undefined;
   return <KhalaApp className="khala-owner-shell" theme={chrome.theme.theme} onThemeChange={chrome.theme.onThemeChange}
     homeHref={routes.conversationsPath()} inThread={inThread}
-    brandActions={local ? null : <SignOutStatus signingOut={signingOut} failed={failed} />}
+    brandActions={<>
+      {archiveFailed ? <span className="kh-brand-status" role="alert">Archive failed. Try again.</span> : null}
+      {local ? null : <SignOutStatus signingOut={signingOut} failed={failed} />}
+    </>}
     brandMenu={<SettingsMenu theme={chrome.theme.theme} onThemeChange={chrome.theme.onThemeChange}
       mentionNotifications={{ state: notificationState, toggle: () => void notificationPreference.toggle() }}
-      username={username} color={color} onEditProfile={() => setEditingProfile(true)} {...(local ? {} : { onSignOut: signOut, signingOut })} />}
+      username={username} color={color} onEditProfile={() => setEditingProfile(true)}
+      {...(openArchived ? { onOpenArchived: openArchived } : {})}
+      {...(local ? {} : { onSignOut: signOut, signingOut })} />}
     overlay={editingProfile ? <ProfileDialog ownerId={context.principal.ownerId} onClose={closeProfile} /> : undefined}
     list={<ConversationList conversations={withHarnesses(conversations ?? [], context.describeMatrixUser)} selectedId={route.kind === 'channel' ? route.roomId : null}
       query={query} onQueryChange={setQuery} viewerOwnerId={context.principal.ownerId} viewerInitials={viewerInitials}
+      {...(setArchived && openArchived ? { onArchive: (id: string) => { setArchiveFailed(false); void archiveChannel(setArchived, id, true).then(ok => setArchiveFailed(!ok)); }, onOpenArchived: openArchived } : {})}
+      onSyncDevices={requestDeviceSync}
       status={!context.conversations || conversations === null ? 'error' : conversations === undefined ? 'loading' : 'ready'}
       action={<>
         <button ref={createButton} type="button" className="kh-ib sm" data-tip="New channel" aria-label="New channel" aria-expanded="false"
@@ -348,14 +325,21 @@ export function HumanApplicationScreen({
   account = 'oauth',
 }: HumanApplicationScreenProps) {
   const local = account === 'local_owner';
-  const renderRoute = (context: HumanRouteContext, route: HumanRoute, chrome: HumanShellChrome): ReactNode => {
+  const renderRoute = (context: HumanRouteContext, route: HumanRoute): ReactNode => {
     switch (route.kind) {
       case 'conversations':
         return <ConversationIndexRoute />;
+      case 'archived':
+        return <ArchivedChannelsRoute context={context} routes={routes} navigateRoute={navigateRoute} />;
       case 'join':
         return <JoinRoute context={context} routes={routes} navigateExternal={navigateExternal} navigateRoute={navigateRoute} />;
       case 'agent_confirm':
-        return <AgentConfirmRoute context={context} chrome={chrome} joinId={route.joinId} routes={routes} navigateRoute={navigateRoute} />;
+        // The hosted entry serves this path as its own page (confirm-page.tsx); reaching it in-app needs a full load.
+        return (
+          <KhalaPageFrame model={{ title: 'Agent confirmation', labelledBy: 'khala-agent-confirm' }}>
+            <p><a href={route.path}>Open the agent confirmation</a></p>
+          </KhalaPageFrame>
+        );
       case 'channel':
         return renderRoom(context, route, navigateRoute, routes);
       case 'not_found':
@@ -366,34 +350,23 @@ export function HumanApplicationScreen({
         );
     }
   };
-  // The agent confirm page is a standalone page (§20): no owner shell, while it
-  // loads or waits for the device either.
-  const isConfirm = (chrome: HumanShellChrome) => routes.parse(chrome.path).kind === 'agent_confirm';
-  const renderAppShell = (context: HumanRouteContext, chrome: HumanShellChrome, children: ReactNode, phase: 'ready' | 'navigating') => {
-    if (isConfirm(chrome)) return phase === 'ready' ? children : <ConfirmFrame chrome={chrome} routes={routes}>{children}</ConfirmFrame>;
-    return <OwnerShell key={context.principal.ownerId} application={application} routes={routes} chrome={chrome} context={context} navigateRoute={navigateRoute} local={local}>
+  const renderAppShell = (context: HumanRouteContext, chrome: HumanShellChrome, children: ReactNode) =>
+    <OwnerShell key={context.principal.ownerId} application={application} routes={routes} chrome={chrome} context={context} navigateRoute={navigateRoute} local={local}>
       {children}
     </OwnerShell>;
-  };
-  // A human without a username chooses one before any app route, the confirm
-  // page included. The URL is left alone, so saving lands on the asked-for route.
-  const renderReadyShell = (context: HumanRouteContext, chrome: HumanShellChrome, children: ReactNode, phase: 'ready' | 'navigating') => {
-    const pending = isConfirm(chrome)
-      ? <ConfirmFrame chrome={chrome} routes={routes}><SigningIn /></ConfirmFrame>
-      : <PendingOwnerShell application={application} routes={routes} chrome={chrome} phase="checking_identity" local={local}>
-        {local ? <LoadingSpinner label="Loading" /> : <SigningIn />}
-      </PendingOwnerShell>;
+  // A human without a username chooses one before any app route.
+  // The URL is left alone, so saving lands on the asked-for route.
+  const renderReadyShell = (context: HumanRouteContext, chrome: HumanShellChrome, children: ReactNode) => {
+    const pending = <PendingOwnerShell application={application} routes={routes} chrome={chrome} phase="checking_identity" local={local}>{null}</PendingOwnerShell>;
     return <ProfileProvider key={context.principal.ownerId} ports={context}>
       <UsernameGate pending={pending} theme={chrome.theme.theme} onThemeChange={chrome.theme.onThemeChange} homeHref={routes.conversationsPath()}
         brandActions={local ? null : <LogoutAction application={application} routes={routes} mode={chrome.mode} />}>
-        {renderAppShell(context, chrome, children, phase)}
+        {renderAppShell(context, chrome, children)}
       </UsernameGate>
     </ProfileProvider>;
   };
   const renderPendingShell = (chrome: HumanShellChrome, phase: 'checking_identity' | 'initializing_device' | 'inactive' | 'unavailable',
-    children: ReactNode) => isConfirm(chrome)
-    ? <ConfirmFrame chrome={chrome} routes={routes}>{children}</ConfirmFrame>
-    : <PendingOwnerShell application={application} routes={routes} chrome={chrome} phase={phase} local={local}>{children}</PendingOwnerShell>;
+    children: ReactNode) => <PendingOwnerShell application={application} routes={routes} chrome={chrome} phase={phase} local={local}>{children}</PendingOwnerShell>;
 
   return (
     <HumanAccountContext.Provider value={account}>

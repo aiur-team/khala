@@ -37,6 +37,7 @@ import {
 } from '@khala/contracts/messaging/index';
 import { createIndexedDbMarkerStore, hasOwnerCryptoStore, type CredentialSource } from '@khala/messaging/browser-device/index';
 import { parsePublicOrigin } from './hosted-config';
+import { rememberSignInReturn } from './sign-in-return';
 import type { HumanChannelLinks } from './channel-links';
 
 const ME_PATH = '/api/human/me';
@@ -208,6 +209,7 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
 
     async beginSignIn(returnPath) {
       if (!isSameOriginReturnPath(returnPath)) return rejected('invalid_return_path');
+      rememberSignInReturn(returnPath);
       const url = new URL(LOGIN_PATH, origin);
       url.searchParams.set('return_to', returnPath);
       return { kind: 'ok', value: { kind: 'navigate', url: url.href } };
@@ -365,8 +367,8 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
       const decoded = response && decodeHumanChannelLinkResult(await jsonObject(response));
       return decoded?.ok ? decoded.value : { v: 1, kind: 'unavailable' };
     },
-    async personal(roomId, signal) {
-      const response = await mutation(LINK_PERSONAL_PATH, { v: 1, roomId }, signal);
+    async personal(roomId, signal, lifetimeMs) {
+      const response = await mutation(LINK_PERSONAL_PATH, { v: 1, roomId, ...(lifetimeMs === undefined ? {} : { lifetimeMs }) }, signal);
       const decoded = response && decodePersonalChannelLinkResult(await jsonObject(response));
       return decoded?.ok && (decoded.value.kind !== 'personal_link' || new URL(decoded.value.shareUrl).origin === origin)
         ? decoded.value : { v: 1, kind: 'unavailable' };
@@ -374,13 +376,17 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
   };
   async function agentJoinRequest(path: string, post: boolean, signal?: AbortSignal): Promise<AgentJoinResult> {
     try {
+      // mutation() reports signed out as null, the same as an outage.
+      if (post && csrfToken === null && (await readCurrent(signal)).kind === 'signed_out') return { kind: 'error', code: 'signed_out' };
       const response = post ? await mutation(path, {}, signal) : await request(`${origin}${path}`, {
         method: 'GET', credentials: 'same-origin', headers: { accept: 'application/json' }, signal: requestSignal(signal),
       });
       if (!response) return { kind: 'error', code: 'unavailable' };
       const codes: Partial<Record<number, AgentJoinError>> = {
-        401: 'signed_out', 403: 'not_member', 404: 'not_found', 409: 'already_confirmed_by_other',
+        401: 'signed_out', 403: 'not_member', 404: 'not_found', 409: 'already_confirmed_by_other', 410: 'invite_unavailable',
       };
+      // 403 also means the invite is for another account; only that code is read from the body.
+      if (response.status === 403 && (await jsonObject(response))?.error === 'wrong_account') return { kind: 'error', code: 'wrong_account' };
       if (response.status !== 200) return { kind: 'error', code: codes[response.status] ?? 'unavailable' };
       const decoded = decodeAgentJoinView(await jsonObject(response));
       return decoded.ok ? { kind: 'ok', view: decoded.value } : { kind: 'error', code: 'unavailable' };
@@ -491,6 +497,34 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
         const owner = body && hasExactKeys(body, ['ownerId']) && decodeOwnerId(body.ownerId);
         return owner && owner.ok ? { kind: 'ok', value: owner.value } : unavailable();
       } catch { return unavailable(); }
+    },
+    async approveJoins(roomId, callOptions) {
+      try {
+        const response = await request(`${origin}/api/human/channels/approve-joins?roomId=${encodeURIComponent(roomId)}`, {
+          method: 'GET', credentials: 'same-origin', headers: { accept: 'application/json' }, signal: requestSignal(callOptions?.signal),
+        });
+        if (response.status === 403) return rejected('forbidden');
+        if (response.status !== 200) return unavailable();
+        const body = await jsonObject(response);
+        return body && hasExactKeys(body, ['on', 'owner']) && typeof body.on === 'boolean' && typeof body.owner === 'boolean'
+          ? { kind: 'ok', value: { on: body.on, owner: body.owner } } : unavailable();
+      } catch { return unavailable(); }
+    },
+    async setApproveJoins(input, callOptions) {
+      const response = await mutation('/api/human/channels/approve-joins', input, callOptions?.signal);
+      if (response?.status === 403) return rejected('forbidden');
+      if (response?.status !== 200) return unavailable();
+      const body = await jsonObject(response);
+      return body && hasExactKeys(body, ['on']) && body.on === input.on ? { kind: 'ok', value: null } : unavailable();
+    },
+    async removeAgent(input, callOptions) {
+      const response = await mutation('/api/human/channels/remove-agent', input, callOptions?.signal);
+      if (response?.status === 403) return rejected('forbidden');
+      if (response?.status === 404) return rejected('not_found');
+      if (response?.status === 400) return rejected('invalid_request');
+      if (response?.status !== 200) return unavailable();
+      const body = await jsonObject(response);
+      return body && hasExactKeys(body, ['kind']) && body.kind === 'ok' ? { kind: 'ok', value: null } : unavailable();
     },
     async removeHuman(input, callOptions) {
       const response = await mutation('/api/human/channels/remove-human', input, callOptions?.signal);

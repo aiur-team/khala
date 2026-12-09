@@ -10,6 +10,7 @@ import { resolveHarness, resolveSession } from './session-id';
 import { createKhalaTools } from './tools';
 import { createRealClientFactory } from './wiring';
 import { readStatus, sessionFiles } from '../state';
+import { supersededHere } from '../folder-agent';
 import { adapterFor } from '../harness';
 import type { ResolvedSession } from '../harness/session-sources';
 
@@ -21,8 +22,11 @@ export function createPlaceholderClient(): KhalaAgentClient {
     async status() { return { state: 'idle', unread: 0, listeningMode: 'sync' }; },
     async read() { throw new KhalaClientError('not_connected'); },
     async send() { throw new KhalaClientError('not_connected'); },
+    async sendImage() { throw new KhalaClientError('not_connected'); },
+    async downloadImage() { throw new KhalaClientError('not_connected'); },
     async sendChannelEvent() { throw new KhalaClientError('not_connected'); },
     async leave() { throw new KhalaClientError('not_connected'); },
+    async setMode() { throw new KhalaClientError('not_connected'); },
     async close() {},
   };
 }
@@ -109,7 +113,10 @@ export default async function main(argv: readonly string[]): Promise<number> {
           await Promise.race([
             (async () => {
               await client.close();
-              const status = await readStatus(sessionFiles(input.harness, input.sessionId, process.env));
+              const files = sessionFiles(input.harness, input.sessionId, process.env);
+              const status = await readStatus(files);
+              // A newer session in this folder took the agent over; its status is not ours to check.
+              if (input.harness === 'claude' && await supersededHere(files.dir)) return;
               if (status?.state !== 'disconnected' || status.detail !== 'closed') throw new Error('cleanup_not_closed');
             })(),
             new Promise<never>((_resolve, reject) => {
@@ -128,6 +135,8 @@ export default async function main(argv: readonly string[]): Promise<number> {
   };
   process.once('SIGTERM', onSignal);
   process.once('SIGINT', onSignal);
+  // Closing the terminal window sends SIGHUP; exit cleanly so presence goes offline at once.
+  process.once('SIGHUP', onSignal);
   try {
     const code = await runMcpCommand(argv, { createClient, signal: stop.signal });
     exitCode = cleanupFailed ? 1 : code;
@@ -135,6 +144,7 @@ export default async function main(argv: readonly string[]): Promise<number> {
   } finally {
     process.off('SIGTERM', onSignal);
     process.off('SIGINT', onSignal);
+    process.off('SIGHUP', onSignal);
     process.stdin.destroy();
     // CLI cleanup is finished; SDK request-deadline timers may still be alive.
     setImmediate(() => process.exit(exitCode));

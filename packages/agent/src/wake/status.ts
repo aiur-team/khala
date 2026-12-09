@@ -7,7 +7,7 @@ import { filesForDir, readStateFile, stateRoot, type SessionFiles } from '../sta
 import { readWakeSettings, readWakeState } from './shared';
 import type { WakeDriver } from './driver';
 
-export const CODEX_DAEMON_WAKE_NOTE = 'Codex threads can keep answering mentions while the app-server daemon runs, even after the TUI exits. Stop with khala_leave, khala wake off --harness codex, or codex app-server daemon stop.';
+export const CODEX_DAEMON_WAKE_NOTE = 'Codex threads can keep answering mentions while the app-server daemon runs, even after the TUI exits. Stop with the Khala leave tool, khala wake off --harness codex, or codex app-server daemon stop.';
 
 export const WAKE_STATES = {
   held: { reason: 'Held by your Qwen setting.', remedy: '/peers accept, or change agents.crossSessionInbound in Qwen settings.' },
@@ -19,7 +19,7 @@ export const WAKE_STATES = {
     antigravity_credentials_rejected: 'Antigravity native wake credentials were rejected.',
     qwen_session_missing: 'Run wake status inside a Qwen session; its messaging socket is not inherited here.',
     qwen_socket_missing: 'Qwen session registry or private controller credential is unavailable.',
-    qwen_watcher_missing: 'The Qwen background shell watcher is not armed; call khala_status inside Qwen for its installed run_shell_command command.',
+    qwen_watcher_missing: 'The Qwen background shell watcher is not armed; call the Khala status tool inside Qwen for its installed run_shell_command command.',
     qwen_refused: 'Qwen cross-session messaging is refused or off.',
     queue_missing: 'Codex queue is missing.',
     codex_binary_missing: 'Codex queue is missing.',
@@ -29,6 +29,7 @@ export const WAKE_STATES = {
     driver_missing: 'No wake driver is installed for this transport.',
     monitor_missing: 'The Muse monitor is not armed; start monitor on khala watch with persistent: true, wake_delay_ms: 0, show_lines: true.',
     watcher_missing: 'The Claude watcher is not armed.',
+    watcher_failing: 'The Claude watcher hit a storage error and cannot wake you until it recovers.',
     terminal_aborted: 'The terminal wake check was cancelled.',
     terminal_unavailable_on_platform: 'This platform has no supported terminal remote-control API.',
     terminal_empty_prompt_unavailable: 'This harness has no verified empty-prompt pattern.',
@@ -44,6 +45,9 @@ export const WAKE_STATES = {
     wezterm_pane_missing: 'The captured WezTerm pane is no longer available.',
     wezterm_tty_unavailable: 'WezTerm did not report the pane terminal device; ownership cannot be verified.',
     wezterm_cursor_unavailable: 'WezTerm did not report the cursor position; an empty prompt cannot be verified.',
+    companion_missing: 'The Khala companion extension is not active in this editor window.',
+    companion_command_missing: 'This editor has no prompt submit command the companion can use.',
+    companion_waiting_for_unfocus: 'The companion wakes the agent only while the editor window is unfocused.',
   } },
   disabled: { reason: 'Idle wake is off.', remedy: 'khala wake on --driver <d>' },
   disabled_after_failures: { reason: 'Idle wake was disabled after two unverified wakes.', remedy: 'khala wake on --driver <d>' },
@@ -97,7 +101,7 @@ export async function wakeStatus(harness: string, options: { env?: NodeJS.Proces
     else if (driver.id === 'watcher') {
       const watcher = options.files ? await readStateFile<{ state?: string; pid?: unknown }>(options.files.dir, 'watcher.json') : null;
       state = watcher?.state === 'expired' ? 'lapsed' : watcher?.state === 'armed' && watcherAlive(watcher.pid) ? 'active' : 'unavailable';
-      if (state === 'unavailable') unavailableReason = 'watcher_missing';
+      if (state === 'unavailable') unavailableReason = watcher?.state === 'failing' && watcherAlive(watcher.pid) ? 'watcher_failing' : 'watcher_missing';
     } else if (driver.runtime) {
       const files = options.files ?? filesForDir(path.join(stateRoot(env), harness, 'status'));
       const ctx = { files, harness, sessionId: options.sessionId ?? 'status', env, signal: new AbortController().signal, now: Date.now() };

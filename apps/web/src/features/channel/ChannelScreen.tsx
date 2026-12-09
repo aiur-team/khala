@@ -10,15 +10,16 @@ import type { OwnerId, ParticipantId } from '@khala/contracts/messaging/ids';
 import type { ThemeChoice } from '../../shell/types';
 import { ParticipantDetail } from '../../ui/conversation/ParticipantDetail';
 import { Avatar } from '../../ui/khala/Avatar';
-import { defaultHumanColor, type HumanColorId } from '@khala/contracts/m1/colors';
-import { HumanColorsProvider, humanColorOf, ownerColorOf, resolveHumanColors, resolvedColor, colorSwatch } from '../../ui/khala/human-colors';
-import { clockLabel, dayLabel, type TimeOptions } from '../../ui/khala/format-time';
+import { defaultHumanColor, type ChannelColors, type HumanColorId } from '@khala/contracts/m1/colors';
+import { HumanColorsProvider, channelPalette, colorOf, colorSwatch, humanColorOf, ownerColorOf, resolveChannelColors } from '../../ui/khala/human-colors';
+import { ChannelColorsPicker } from './ChannelColors';
+import { clockLabel, type TimeOptions } from '../../ui/khala/format-time';
 import { ChevronDownIcon, ChevronLeftIcon, ShareIcon } from '../../ui/khala/icons';
 import { useDetailHost } from '../../ui/khala/KhalaApp';
 import { Popover } from '../../ui/khala/Popover';
-import type { ListeningMode } from '@khala/contracts/m1/listening-mode';
-import { AgentName, ChannelRoster, harnessName, MemberAvatar, RenameAgent, type RenameAgentHandler, type RemoveHumanHandler, type SetModeHandler } from './AgentPresencePanel';
-import type { ChannelController } from './controller';
+import type { IdleMuteMinutes, ListeningMode } from '@khala/contracts/m1/listening-mode';
+import { AgentName, ChannelRoster, harnessName, ListenerTimeout, MemberAvatar, RemoveAgent, RenameAgent, type RemoveAgentHandler, type RenameAgentHandler, type RemoveHumanHandler, type SetModeHandler } from './AgentPresencePanel';
+import type { ChannelAgentView, ChannelController } from './controller';
 import { agentsOwnedBy, resolveMembers, type AgentMember, type ChannelMembers, type HumanMember } from './members';
 import { memberCountLabel, ownerOfLabel } from './roster-model';
 
@@ -33,6 +34,8 @@ export interface ChannelScreenProps {
   title: string;
   creatorOwnerId?: string;
   onRemoveHuman?: RemoveHumanHandler;
+  /** Removes an agent; the detail pane offers it for the viewer's agents, or any agent when the viewer owns the channel. */
+  onRemoveAgent?: RemoveAgentHandler;
   /** @deprecated The design header has no description line. */
   description?: string;
   /** @deprecated The surrounding `KhalaApp` owns the theme. */
@@ -47,6 +50,10 @@ export interface ChannelScreenProps {
   viewerParticipantId?: ParticipantId;
   /** The viewer's chosen colour; `null`/absent (profile loading or errored) uses their default colour. */
   viewerColor?: HumanColorId | null;
+  /** A human's colours in this channel (#1308), from their own member event, by owner id. */
+  channelColors?: (ownerId: string) => ChannelColors | null;
+  /** Saves the viewer's own colours in this channel; without it the roster has no Colours button. */
+  onSetChannelColors?: (colors: ChannelColors) => Promise<'sent' | 'failed'>;
   /** Other humans in member order. */
   humanParticipants?: readonly Readonly<{ participantId: ParticipantId; displayName: string; ownerId?: OwnerId }>[];
   currentNames?: ReadonlyMap<ParticipantId, string>;
@@ -54,6 +61,10 @@ export interface ChannelScreenProps {
   renameAgent?: RenameAgentHandler;
   /** An agent's reported listening mode; read-only rows show it. */
   modeFor?: (participantId: string) => ListeningMode;
+  /** Whether the viewer locked an agent's mode; without it there is no Lock mode toggle. */
+  lockedFor?: (participantId: string) => boolean;
+  /** The listener timeout the viewer set for their agent; with `onSetMode` the detail pane offers to change it. */
+  idleMuteFor?: (participantId: string) => IdleMuteMinutes;
   /** Sends a listening-mode change for one of the viewer's agents. Without it the control stays locked. */
   onSetMode?: SetModeHandler;
   /** C3 participant details: an agent's harness and owner label. */
@@ -63,8 +74,6 @@ export interface ChannelScreenProps {
    * `render`, so its `@mentions` are the timeline's chips and open their detail.
    */
   recentActivity?: (participantId: string, render: RecentRender) => readonly RecentEntry[];
-  /** When an agent joined, if known (RFC 3339). */
-  agentJoinedAt?: (participantId: string) => string | undefined;
   /**
    * The thread; `openParticipant` opens (or, if open, closes) a participant's detail.
    * `openInvite` opens the Invite popover, and is absent when Invite is hidden.
@@ -91,12 +100,6 @@ export interface ChannelScreenProps {
 
 /** @deprecated Use `ChannelScreenProps`. Kept through the first tagged release containing #163. */
 export type RoomScreenProps = ChannelScreenProps;
-
-function timeLabel(at: string): string {
-  const date = new Date(at);
-  const now = new Date();
-  return dayLabel(date, now) === 'Today' ? clockLabel(date) : dayLabel(date, now);
-}
 
 /** The detail pane's "Recent in Khala" list. */
 export function Recent({ entries, timeOptions }: Readonly<{ entries: readonly RecentEntry[]; timeOptions: TimeOptions }>) {
@@ -130,9 +133,9 @@ function HumanDetail({ human, members, recent, timeOptions, onOpen, onMention, o
   </ParticipantDetail>;
 }
 
-function AgentDetail({ agent, members, recent, timeOptions, joinedAt, rename, onOpen, onMention, onClose }: Readonly<{
-  agent: AgentMember; members: ChannelMembers; recent: readonly RecentEntry[]; joinedAt: string | undefined;
-  rename: ReactNode; onOpen(participantId: string): void; onMention: ((label: string) => void) | undefined; onClose(): void; timeOptions: TimeOptions;
+function AgentDetail({ agent, members, recent, timeOptions, rename, timeout, remove, onOpen, onMention, onClose }: Readonly<{
+  agent: AgentMember; members: ChannelMembers; recent: readonly RecentEntry[];
+  rename: ReactNode; timeout: ReactNode; remove: ReactNode; onOpen(participantId: string): void; onMention: ((label: string) => void) | undefined; onClose(): void; timeOptions: TimeOptions;
 }>) {
   const owner = [members.viewer, ...members.humans].find(human => human.ownerId === agent.ownerId);
   const pill = <><i>{agent.ownerInitials}</i>
@@ -144,14 +147,13 @@ function AgentDetail({ agent, members, recent, timeOptions, joinedAt, rename, on
       {owner ? <button type="button" className="kh-d-owner" data-kh-human={owner.participantId} style={pillStyle}
         onClick={() => onOpen(owner.participantId)}>{pill}</button>
         : <span className="kh-d-owner" style={pillStyle}>{pill}</span>}</div>
-    <div className="kh-d-sec"><dl className="kh-d-kv">
-      <dt>Harness</dt><dd>{harnessName(agent)}</dd>
-      <dt>Owner</dt><dd>{agent.isViewerOwned ? 'You' : agent.ownerName}</dd>
-      {joinedAt ? <><dt>Joined</dt><dd>{timeLabel(joinedAt)}</dd></> : null}
-    </dl></div>
+    {/* Edit controls first and compact, so a phone needs no scroll (operator request): one-word labels, icon buttons. */}
+    {rename || timeout ? <div className="kh-d-sec kh-d-edit">{rename}{timeout}</div> : null}
+    {onMention || remove ? <div className="kh-d-act kh-d-icons">
+      {onMention ? <button type="button" className="kh-ib" aria-label="Mention" title="Mention" onClick={() => onMention(agent.name)}>@</button> : null}
+      {remove}
+    </div> : null}
     <Recent entries={recent} timeOptions={timeOptions} />
-    {onMention ? <div className="kh-d-act"><button type="button" className="pri" onClick={() => onMention(agent.name)}>@ Mention</button></div> : null}
-    {rename ? <div className="kh-d-sec"><span className="kh-d-lbl">Rename</span>{rename}</div> : null}
   </ParticipantDetail>;
 }
 
@@ -163,25 +165,34 @@ function measureRoster(main: HTMLElement, head: HTMLElement): void {
 }
 
 export function ChannelScreen({ title, controller, viewerOwnerId, viewerName, viewerEmail, viewerInitials = null, viewerParticipantId, viewerColor,
-  humanParticipants, currentNames, renameAgent, modeFor, onSetMode, describeParticipant, recentActivity, agentJoinedAt, renderTimeline, renderShare,
-  renderAddAgent, creatorOwnerId, onRemoveHuman, onMention, onRosterOpen, onBack, timeOptions = {}, headingLevel = 1 }: ChannelScreenProps) {
+  humanParticipants, currentNames, renameAgent, modeFor, lockedFor, idleMuteFor, onSetMode, describeParticipant, recentActivity, renderTimeline, renderShare,
+  renderAddAgent, creatorOwnerId, onRemoveHuman, onRemoveAgent, onMention, onRosterOpen, onBack, timeOptions = {}, headingLevel = 1, channelColors,
+  onSetChannelColors }: ChannelScreenProps) {
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
-  // Operator request 2026-10-02: per-human colours, resolved once per channel as this viewer sees them.
+  // Operator requests 2026-10-02/2026-10-23: per-member colours, resolved once per channel as this viewer sees them.
   const humanColors = useMemo(() => {
     const viewerOwner = viewerOwnerId ?? '';
-    const humans = (humanParticipants ?? []).map(human => ({ ownerId: human.ownerId ?? human.participantId,
-      color: humanColorOf(describeParticipant?.(human.participantId)) }));
-    const humanOwners = new Set(humans.map(human => human.ownerId));
-    const agentOwners = view.agents.flatMap(agent => agent.ownerId && !humanOwners.has(agent.ownerId)
-      ? [{ ownerId: agent.ownerId, color: ownerColorOf(describeParticipant?.(agent.participantId)) }] : []);
-    return resolveHumanColors({ viewer: { ownerId: viewerOwner, color: viewerColor ?? defaultHumanColor(viewerOwner) },
-      others: [...humans, ...agentOwners] });
-  }, [describeParticipant, humanParticipants, view.agents, viewerColor, viewerOwnerId]);
+    // A colour the human chose for this channel (#1308) outranks their profile colour.
+    const human = (ownerId: string, profile: HumanColorId | null | undefined) => ({ id: ownerId, ownerId, pick: channelColors?.(ownerId)?.color ?? profile ?? undefined });
+    // An agent's colour counts only from its owner's own record.
+    const agentPick = (agent: ChannelAgentView) => {
+      const matrixUserId = describeParticipant?.(agent.participantId)?.matrixUserId;
+      return agent.ownerId && matrixUserId ? channelColors?.(agent.ownerId)?.agents[matrixUserId] : undefined;
+    };
+    return resolveChannelColors(viewerOwner, [
+      human(viewerOwner, viewerColor),
+      ...(humanParticipants ?? []).map(entry => human(entry.ownerId ?? entry.participantId, humanColorOf(describeParticipant?.(entry.participantId)))),
+      // Owners outside the channel still colour their agents' owner badges.
+      ...view.agents.flatMap(agent => agent.ownerId ? [human(agent.ownerId, ownerColorOf(describeParticipant?.(agent.participantId)))] : []),
+      ...view.agents.map(agent => ({ id: agent.participantId, ownerId: agent.ownerId ?? '', pick: agentPick(agent) })),
+    ]);
+  }, [channelColors, describeParticipant, humanParticipants, view.agents, viewerColor, viewerOwnerId]);
   const members = useMemo(() => resolveMembers({
     viewer: { ...(viewerParticipantId ? { participantId: viewerParticipantId } : {}), ...(viewerOwnerId ? { ownerId: viewerOwnerId } : {}),
       ...(viewerName ? { name: viewerName } : {}), ...(viewerEmail ? { email: viewerEmail } : {}), initials: viewerInitials },
     humans: humanParticipants ?? [], agents: view.agents, currentNames, describeParticipant,
-    colorFor: ownerId => humanColors.get(ownerId) ?? resolvedColor(defaultHumanColor(ownerId), 0),
+    colorFor: ownerId => humanColors.get(ownerId) ?? colorOf(defaultHumanColor(ownerId)),
+    agentColorFor: participantId => humanColors.get(participantId),
   }), [describeParticipant, currentNames, humanColors, humanParticipants, view.agents, viewerEmail, viewerInitials, viewerName, viewerOwnerId,
     viewerParticipantId]);
 
@@ -256,9 +267,14 @@ export function ChannelScreen({ title, controller, viewerOwnerId, viewerName, vi
   } else if (selectedMember?.kind === 'agent') {
     const focus = renameFocus?.participantId === selectedMember.participantId ? renameFocus : null;
     detail = <AgentDetail key={selectedMember.participantId} agent={selectedMember} members={members}
-      recent={recent(selectedMember.participantId)} joinedAt={agentJoinedAt?.(selectedMember.participantId)}
+      recent={recent(selectedMember.participantId)}
       rename={selectedMember.isViewerOwned && renameAgent ? <RenameAgent key={focus?.request ?? 0}
         participantId={selectedMember.participantId} name={selectedMember.name} renameAgent={renameAgent} autoFocus={focus !== null} /> : null}
+      timeout={selectedMember.isViewerOwned && onSetMode && idleMuteFor ? <ListenerTimeout agent={selectedMember}
+        value={idleMuteFor(selectedMember.participantId)} onChange={minutes => onSetMode(selectedMember.participantId,
+          modeFor?.(selectedMember.participantId) ?? 'sync', undefined, minutes)} /> : null}
+      remove={onRemoveAgent && (selectedMember.isViewerOwned || creatorOwnerId !== undefined && creatorOwnerId === viewerOwnerId)
+        ? <RemoveAgent agent={selectedMember} remove={onRemoveAgent} /> : null}
       onOpen={setSelected} onMention={onMention} onClose={closeDetail} timeOptions={timeOptions} />;
   }
 
@@ -302,7 +318,14 @@ export function ChannelScreen({ title, controller, viewerOwnerId, viewerName, vi
         onScroll={event => { const list = event.currentTarget; setMore(list.scrollHeight - list.scrollTop - list.clientHeight >= 4); }}>
         <ChannelRoster creatorOwnerId={creatorOwnerId} onRemoveHuman={onRemoveHuman} members={members} phase={view.phase} onOpen={openFromRoster}
           {...(renameAgent ? { onRename: renameFromRoster } : {})}
-          {...(renderAddAgent ? { renderAddAgent } : {})} {...(modeFor ? { modeFor } : {})} {...(onSetMode ? { onSetMode } : {})} />
+          {...(renderAddAgent ? { renderAddAgent } : {})} {...(modeFor ? { modeFor } : {})} {...(lockedFor ? { lockedFor } : {})} {...(onSetMode ? { onSetMode } : {})}
+          {...(onSetChannelColors && viewerOwnerId ? { renderColors: () => <ChannelColorsPicker save={onSetChannelColors}
+            channelColor={channelColors?.(viewerOwnerId)?.color} shownColor={humanColors.get(viewerOwnerId)?.key ?? defaultHumanColor(viewerOwnerId)}
+            palette={channelPalette(humanColors.size)} agents={members.agents.flatMap(agent => {
+              const matrixUserId = agent.isViewerOwned ? describeParticipant?.(agent.participantId)?.matrixUserId : undefined;
+              const color = matrixUserId && (channelColors?.(viewerOwnerId)?.agents[matrixUserId] ?? humanColors.get(agent.participantId)?.key);
+              return matrixUserId && color ? [{ participantId: agent.participantId, matrixUserId, name: agent.name, color }] : [];
+            })} /> } : {})} />
       </div>
     </div>
     <div className="kh-channel-thread" onPointerDown={() => { if (rosterOpen) closeRoster(false); }}>

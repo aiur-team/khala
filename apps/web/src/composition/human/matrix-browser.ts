@@ -4,6 +4,7 @@ import {
   ClientEvent,
   Direction,
   EventType,
+  Filter,
   MatrixEvent,
   MatrixEventEvent,
   MsgType,
@@ -11,15 +12,18 @@ import {
   Preset,
   Room,
   RoomEvent,
+  RoomMemberEvent,
   RoomStateEvent,
   SyncState,
   Visibility,
   createClient,
   type MatrixClient,
+  type RoomMember,
   type EventTimeline,
 } from 'matrix-js-sdk';
-import { DecryptionFailureCode, type CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
+import { DecryptionFailureCode, EventShieldReason, type CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
 import {
+  decodeDeviceId,
   decodeRoomSummary,
   unavailable,
   type AuthPrincipal,
@@ -38,10 +42,12 @@ import {
 } from '@khala/contracts/messaging/index';
 import { attachNameTargets } from './name-targets';
 import { checkName } from '@khala/contracts/m1/names';
-import type { ChannelNameResult, ChannelNamesPort } from '../../features/channel/ports';
+import { CHANNEL_COLORS_MEMBER_KEY, memberChannelColors, type ChannelColors } from '@khala/contracts/m1/colors';
+import { ARCHIVED_ACCOUNT_DATA_TYPE, ARCHIVED_MEMBER_KEY, ARCHIVE_NOTICE_TYPE, memberArchived, type ArchiveNotice } from '@khala/contracts/m1/archive';
+import type { ChannelNameResult, ChannelNamesPort, MediaPort, MemberPresence, TypingPort } from '../../features/channel/ports';
 import { encodeMessageContent, projectWireEvent } from './message-wire';
 import {
-  DEFAULT_LISTENING_MODE, LISTENING_MODE_COMMAND_TYPE, memberListeningMode, type ListeningMode, type ListeningModeCommandContent,
+  DEFAULT_IDLE_MUTE_MIN, DEFAULT_LISTENING_MODE, IDLE_MUTE_ACCOUNT_DATA_TYPE, IDLE_MUTE_CHOICES, LISTENING_MODE_COMMAND_TYPE, MODE_LOCKS_ACCOUNT_DATA_TYPE, type IdleMuteMinutes, memberListeningMode, type ListeningMode, type ListeningModeCommandContent,
 } from '@khala/contracts/m1/listening-mode';
 import {
   createBrowserDeviceService,
@@ -176,6 +182,38 @@ export async function ensureCrossSigning(
   }
 }
 
+/** The SDK's MSC4268 sender. Public on the rust backend `getCrypto()` returns, though not on `CryptoApi`. */
+export type HistorySharer = Readonly<{ shareRoomHistoryWithUser(roomId: string, userId: string): Promise<void> }>;
+/** An agent accepts a key bundle only within 24 h of its join (matrix-js-sdk MAX_INVITE_ACCEPTANCE_MS_FOR_KEY_BUNDLE). */
+const HISTORY_SHARE_WINDOW_MS = 24 * 60 * 60_000;
+
+/**
+ * Hands this device's channel history to each agent this user added (MSC4268), since the control server's
+ * invite carries no keys. Covers the live invite and, on a later load, a recent join stamped `com.khala.invited_by`.
+ * The SDK sends nothing unless this device is cross-signed; keys travel Olm-encrypted, the server sees ciphertext.
+ */
+export function shareHistoryWithAddedAgents(client: Pick<MatrixClient, 'getRooms' | 'getUserId' | 'on' | 'off'>,
+  crypto: HistorySharer, now: () => number = Date.now): () => void {
+  const me = client.getUserId();
+  const shared = new Set<string>();
+  const consider = (roomId: string, member: RoomMember) => {
+    const event = member.events.member;
+    if (!me || !event || !AGENT_USER_ID.test(member.userId) || now() - event.getTs() > HISTORY_SHARE_WINDOW_MS) return;
+    const addedByMe = member.membership === 'invite' ? event.getSender() === me
+      : member.membership === 'join' && event.getContent()['com.khala.invited_by'] === me;
+    const key = `${roomId}\0${member.userId}`;
+    if (!addedByMe || shared.has(key)) return;
+    shared.add(key);
+    void crypto.shareRoomHistoryWithUser(roomId, member.userId).catch(() => { shared.delete(key); });
+  };
+  for (const room of client.getRooms()) {
+    if (room.getMyMembership() === 'join') for (const member of room.getMembers()) consider(room.roomId, member);
+  }
+  const changed = (_event: MatrixEvent, member: RoomMember) => consider(member.roomId, member);
+  client.on(RoomMemberEvent.Membership, changed);
+  return () => { client.off(RoomMemberEvent.Membership, changed); };
+}
+
 export function isPreJoinUndecryptable(event: MatrixEvent, joinTs: number | null): boolean {
   return (event.isDecryptionFailure() || event.getType() === 'm.room.encrypted')
     && (event.decryptionFailureReason === DecryptionFailureCode.HISTORICAL_MESSAGE_USER_NOT_JOINED
@@ -229,6 +267,7 @@ export function projectJoinedEncryptedRooms(client: Pick<MatrixClient, 'getRooms
         preview: typeof body === 'string' ? body : null,
         timestamp: latest ? new Date(latest.getTs()).toISOString() : null,
         unreadCount: Number.isSafeInteger(unread) && unread > 0 ? unread : null,
+        ...(viewer && viewerArchived(candidate, viewer) ? { archived: true } : {}),
         members: candidate.getJoinedMembers()
           .filter(member => member.userId !== viewer)
           .map(member => conversationMember(member.userId, member.name)),
@@ -258,6 +297,23 @@ export async function markMatrixRoomRead(client: Pick<MatrixClient, 'getRoom' | 
 export function isLiveSync(state: SyncState | null): boolean {
   return state === SyncState.Prepared || state === SyncState.Syncing;
 }
+
+/**
+ * After a reconnect the SDK replays the backlog over several zero-timeout
+ * syncs (`catchingUp`) while room keys arrive; the timeline holds until the last.
+ */
+export function isCatchingUp(client: Pick<MatrixClient, 'getSyncState' | 'getSyncStateData'>): boolean {
+  const state = client.getSyncState();
+  return state === SyncState.Reconnecting || state === SyncState.Error || state === SyncState.Catchup
+    || client.getSyncStateData()?.catchingUp === true;
+}
+
+/**
+ * Incremental syncs otherwise use the homeserver's default timeline limit (10
+ * on Synapse), so a busy channel comes back as a gap. Larger backlogs still
+ * gap and load older on scroll-up.
+ */
+export const SYNC_TIMELINE_LIMIT = 300;
 
 /** Rebinds decrypt listeners as sync adds or removes events; all callbacks share the session fence. */
 export function subscribeConversationIndex(client: Pick<MatrixClient, 'getRooms' | 'on' | 'off'>,
@@ -351,7 +407,9 @@ function startAndWaitForInitialSync(client: MatrixClient, signal: AbortSignal): 
     if (signal.aborted) return abort();
     signal.addEventListener('abort', abort, { once: true });
     client.on(ClientEvent.Sync, synced);
-    void Promise.resolve(client.startClient({ initialSyncLimit: 50, lazyLoadMembers: true, disablePresence: false }))
+    const filter = new Filter(client.getUserId());
+    filter.setTimelineLimit(SYNC_TIMELINE_LIMIT);
+    void Promise.resolve(client.startClient({ initialSyncLimit: 50, filter, lazyLoadMembers: true, disablePresence: false }))
       .catch(error => finish(() => reject(error)));
   });
 }
@@ -457,7 +515,15 @@ class MatrixRuntime {
                 crossSigningStarted = true;
                 // Cross-signing is optional maintenance, after sync and activation.
                 void ensureCrossSigning(crypto, session.userId,
-                  AbortSignal.any([signal, crossSigningAbort.signal]));
+                  AbortSignal.any([signal, crossSigningAbort.signal])).then(async result => {
+                  if (crossSigningAbort.signal.aborted) return;
+                  const stop = shareHistoryWithAddedAgents(client, crypto as CryptoApi & HistorySharer);
+                  crossSigningAbort.signal.addEventListener('abort', stop, { once: true });
+                  const { startDeviceLink } = await import('./device-link');
+                  const stopLink = await startDeviceLink(client, crypto as CryptoApi & Parameters<typeof startDeviceLink>[1], result);
+                  if (crossSigningAbort.signal.aborted) stopLink();
+                  else crossSigningAbort.signal.addEventListener('abort', stopLink, { once: true });
+                }).catch(() => undefined);
               }
             } catch (error) {
               stopped = true;
@@ -508,6 +574,19 @@ export function projectMatrixTimelineEvent(event: MatrixEvent, participant: Part
     ...(event.getType() === 'm.room.member' ? { previousContent: event.getPrevContent() } : {}) }, limits);
 }
 
+/**
+ * The sending device of a decrypted message that is no longer in its sender's
+ * device list. Devices rotate: a removed agent's device is logged out when it
+ * rejoins, but its earlier messages stay. The SDK still authenticated the
+ * Megolm session; only a proven sender mismatch is refused.
+ */
+export async function rotatedDeviceId(crypto: Pick<CryptoApi, 'getEncryptionInfoForEvent'>, event: MatrixEvent): Promise<DeviceId | undefined> {
+  const info = await crypto.getEncryptionInfoForEvent(event).catch(() => null);
+  if (info === null || info.shieldReason === EventShieldReason.MISMATCHED_SENDER) return undefined;
+  const decoded = decodeDeviceId(event.getWireContent().device_id);
+  return decoded.ok ? decoded.value : undefined;
+}
+
 export async function sendRoomMessage(
   client: Pick<MatrixClient, 'getRoom' | 'sendEvent' | 'getDeviceId'>,
   input: { roomId: RoomId; clientTxnId: string; content: MessageContent },
@@ -516,7 +595,7 @@ export async function sendRoomMessage(
     if (!client.getRoom(input.roomId)?.hasEncryptionStateEvent()) return { kind: 'unavailable' };
     const payload = encodeMessageContent(input.content);
     const response = await client.sendEvent(input.roomId, EventType.RoomMessage,
-      payload as { msgtype: MsgType.Text | MsgType.Notice; body: string }, input.clientTxnId);
+      payload as unknown as { msgtype: MsgType.Text | MsgType.Notice; body: string }, input.clientTxnId);
     return {
       kind: 'done',
       value: { eventId: response.event_id as EventId, authorDeviceId: client.getDeviceId() as DeviceId },
@@ -626,27 +705,30 @@ export class MatrixSubstrate implements RoomSubstrate {
       historyDiagnostic('history_device_info');
       throw new Error('Matrix session changed during device attribution');
     }
-    const projectedEvents = visibleEvents.flatMap(event => {
+    const projectedEvents: SubstrateEvent[] = [];
+    for (const event of visibleEvents) {
       const sender = event.getSender();
       const mapping = sender ? mappings.get(sender) : undefined;
-      if (!sender || !mapping) return [];
+      if (!sender || !mapping) continue;
       const claimed = event.getClaimedEd25519Key();
       const device = claimed
         ? [...(devices.get(sender)?.values() ?? [])].find(candidate => candidate.getFingerprint() === claimed)
         : undefined;
-      const deviceId = device?.deviceId as DeviceId | undefined;
-      if (!event.isDecryptionFailure() && event.getType() === EventType.RoomMessage && deviceId === undefined) {
-        historyDiagnostic('history_device_info');
-        throw new Error('Matrix author device attribution unavailable');
-      }
+      const unattributed = !event.isDecryptionFailure() && event.getType() === EventType.RoomMessage && device === undefined;
+      const deviceId = unattributed ? await rotatedDeviceId(crypto, event) : device?.deviceId as DeviceId | undefined;
       const participant: ParticipantView = {
         ...mapping,
-        displayName: sender === active.client.getUserId() ? ownerFirstName(active.principal.verifiedEmail) : mapping.displayName,
+        displayName: sender === active.client.getUserId() ? ownerFirstName(active.principal.verifiedEmail)
+          : mapping.displayName === sender ? departedName(active.client, roomId, sender, mapping.kind) : mapping.displayName,
         deviceIds: deviceId ? [deviceId] : [],
       };
-      const projected = projectMatrixTimelineEvent(event, participant, deviceId ?? null, this.limits);
-      return projected ? [projected] : [];
-    });
+      // One message that cannot be tied to its sender is a placeholder, never a failed page.
+      const projected = unattributed && deviceId === undefined
+        ? { kind: 'undecryptable' as const, eventId: event.getId() as EventId, authorParticipantId: participant.participantId,
+          reason: 'decryption_failed' as const, receivedAt: new Date(event.getTs()).toISOString() }
+        : projectMatrixTimelineEvent(event, participant, deviceId ?? null, this.limits);
+      if (projected) projectedEvents.push(projected);
+    }
     return attachNameTargets(projectedEvents,
       targetId => this.participants.resolve([], undefined, roomId, [targetId], session),
       () => this.runtime.active === active).catch(error => {
@@ -694,8 +776,11 @@ export class MatrixSubstrate implements RoomSubstrate {
     if (!active) return () => undefined;
     const abort = new AbortController();
     let publishEpoch = 0;
+    let held = false;
     const publish = () => {
       if (disposed || this.runtime.active !== active) return;
+      held = isCatchingUp(active.client);
+      if (held) return;
       const room = active.client.getRoom(roomId);
       if (!room) return;
       const epoch = ++publishEpoch;
@@ -726,10 +811,14 @@ export class MatrixSubstrate implements RoomSubstrate {
       () => !disposed && this.runtime.active === active, publish);
     const membershipChanged = () => publish();
     active.client.on(RoomEvent.MyMembership, membershipChanged);
+    // The whole backlog renders in one update once catch-up ends.
+    const synced = () => { if (held) publish(); };
+    active.client.on(ClientEvent.Sync, synced);
     void waitForEncryptedRoom(active.client, roomId, abort.signal).then(publish).catch(() => undefined);
     return () => {
       disposed = true;
       abort.abort();
+      active.client.off(ClientEvent.Sync, synced);
       active.client.off(RoomEvent.MyMembership, membershipChanged);
       active.client.off(RoomEvent.Timeline, receive);
       disposeDecryption();
@@ -737,21 +826,50 @@ export class MatrixSubstrate implements RoomSubstrate {
   }
 }
 
-/** Use the browser SDK invite so its verified identity can share encrypted history. */
-export async function inviteWithHistory(client: Pick<MatrixClient, 'getRoom' | 'invite'>, roomId: string, userId: string): Promise<boolean> {
-  try {
-    const room = client.getRoom(roomId);
-    if (!room?.hasEncryptionStateEvent() || !/^@[^:\s]+:\S+$/.test(userId)) return false;
-    const membership = room.getMember(userId)?.membership;
-    if (membership === 'invite' || membership === 'join') return true;
-    await client.invite(roomId, userId);
-    return true;
-  } catch { return false; }
-}
-
 /** The listening mode `userId` reports in its `m.room.member` content. */
 export function readListeningMode(client: Pick<MatrixClient, 'getRoom'>, roomId: string, userId: string): ListeningMode {
   return memberListeningMode(client.getRoom(roomId)?.currentState.getStateEvents(EventType.RoomMember, userId)?.getContent());
+}
+
+/** Whether the viewer locked agent `userId`'s mode in `roomId`, from their private room account data. */
+export function readModeLocked(client: Pick<MatrixClient, 'getRoom'>, roomId: string, userId: string): boolean {
+  return client.getRoom(roomId)?.getAccountData(MODE_LOCKS_ACCOUNT_DATA_TYPE)?.getContent()[userId] === true;
+}
+
+/** The listener timeout the viewer set for agent `userId` in `roomId`, from their private room account data; Off by default. */
+export function readIdleMute(client: Pick<MatrixClient, 'getRoom'>, roomId: string, userId: string): IdleMuteMinutes {
+  const saved = client.getRoom(roomId)?.getAccountData(IDLE_MUTE_ACCOUNT_DATA_TYPE)?.getContent()[userId];
+  return IDLE_MUTE_CHOICES.find(choice => choice === saved) ?? DEFAULT_IDLE_MUTE_MIN;
+}
+
+type OwnMemberClient = Pick<MatrixClient, 'getRoom' | 'getUserId' | 'getStateEvent' | 'sendStateEvent'>;
+const ownMemberWrites = new Map<string, Promise<unknown>>();
+
+/**
+ * The one writer of the viewer's own `m.room.member` content (name, colours, archive).
+ * Writes run one at a time per room, and each reads the server's latest content
+ * first, so back-to-back edits merge instead of overwriting each other. `change`
+ * gets the current content and returns the keys to set, or null to send nothing.
+ */
+export function updateOwnMember(client: OwnMemberClient, roomId: string,
+  change: (content: Record<string, unknown>) => Record<string, unknown> | null): Promise<'sent' | 'failed'> {
+  const userId = client.getUserId();
+  if (!userId) return Promise.resolve('failed');
+  const key = `${userId}\n${roomId}`;
+  const write = async (): Promise<'sent' | 'failed'> => {
+    try {
+      const latest = await client.getStateEvent(roomId, EventType.RoomMember, userId);
+      if (latest.membership !== 'join') return 'failed';
+      const next = change(latest);
+      if (!next) return 'failed';
+      const send = client.sendStateEvent as unknown as (roomId: string, type: string, content: object, stateKey: string) => Promise<unknown>;
+      await send.call(client, roomId, EventType.RoomMember, { ...next, membership: 'join' }, userId);
+      return 'sent';
+    } catch { return 'failed'; }
+  };
+  const result = (ownMemberWrites.get(key) ?? Promise.resolve()).then(write);
+  ownMemberWrites.set(key, result);
+  return result;
 }
 
 /**
@@ -759,23 +877,87 @@ export function readListeningMode(client: Pick<MatrixClient, 'getRoom'>, roomId:
  * displayname, which every client already reads as the member's name there. The
  * homeserver accepts a member event only from that member, so no one else can set it.
  */
-export async function setOwnChannelName(client: Pick<MatrixClient, 'getRoom' | 'getUserId' | 'sendStateEvent'>, roomId: string,
-  name: string): Promise<ChannelNameResult> {
+export async function setOwnChannelName(client: OwnMemberClient, roomId: string, name: string): Promise<ChannelNameResult> {
+  const checked = checkName(name, 'username');
+  if (!checked.ok) return { kind: 'error', code: 'invalid_name', reason: checked.error };
+  const userId = client.getUserId();
+  const room = client.getRoom(roomId);
+  if (!userId || !room) return { kind: 'error', code: 'unavailable' };
+  const wanted = checked.name.toLowerCase();
+  if (room.getJoinedMembers().some(member => member.userId !== userId && member.rawDisplayName.toLowerCase() === wanted)) {
+    return { kind: 'error', code: 'name_taken' };
+  }
+  return await updateOwnMember(client, roomId, content => ({ ...content, displayname: checked.name })) === 'sent'
+    ? { kind: 'ok', name: checked.name } : { kind: 'error', code: 'unavailable' };
+}
+
+/** A member's colours in `roomId` (#1308), from their own member event. */
+export function readChannelColors(client: Pick<MatrixClient, 'getRoom'>, roomId: string, userId: string): ChannelColors | null {
+  return memberChannelColors(client.getRoom(roomId)?.currentState.getStateEvents(EventType.RoomMember, userId)?.getContent());
+}
+
+/**
+ * Sets the viewer's own colours in one channel, in their member event, keeping
+ * its other content. Only the member can send it; others' clients honour agent
+ * entries only for agents this member owns.
+ */
+export function setOwnChannelColors(client: OwnMemberClient, roomId: string, colors: ChannelColors): Promise<'sent' | 'failed'> {
+  const checked = memberChannelColors({ [CHANNEL_COLORS_MEMBER_KEY]: colors });
+  if (!checked) return Promise.resolve('failed');
+  return updateOwnMember(client, roomId, content => ({ ...content, [CHANNEL_COLORS_MEMBER_KEY]: checked }));
+}
+
+/** Whether the viewer archived the room: their private room account data, or a legacy member flag not yet migrated. */
+export function viewerArchived(room: Pick<Room, 'getAccountData' | 'getMember'>, viewer: string): boolean {
+  return room.getAccountData(ARCHIVED_ACCOUNT_DATA_TYPE)?.getContent().archived === true
+    || memberArchived(room.getMember(viewer)?.events.member?.getContent());
+}
+
+/**
+ * Archives or unarchives the channel for the viewer only, in their private room account data, and tells each of
+ * their own agents in the room (`agents`, resolved by the control server) by to-device notice. Strips the legacy public member flag (#1327) if present.
+ */
+export async function setOwnArchived(client: OwnMemberClient & Pick<MatrixClient, 'setRoomAccountData' | 'sendToDevice'>,
+  roomId: string, archived: boolean, agents: readonly string[]): Promise<'sent' | 'failed'> {
   try {
-    const checked = checkName(name, 'username');
-    if (!checked.ok) return { kind: 'error', code: 'invalid_name', reason: checked.error };
     const userId = client.getUserId();
     const room = client.getRoom(roomId);
     const own = userId ? room?.currentState.getStateEvents(EventType.RoomMember, userId) : null;
-    if (!userId || !room || !own || own.getContent().membership !== 'join') return { kind: 'error', code: 'unavailable' };
-    const wanted = checked.name.toLowerCase();
-    if (room.getJoinedMembers().some(member => member.userId !== userId && member.rawDisplayName.toLowerCase() === wanted)) {
-      return { kind: 'error', code: 'name_taken' };
-    }
-    const send = client.sendStateEvent as unknown as (roomId: string, type: string, content: object, stateKey: string) => Promise<unknown>;
-    await send.call(client, roomId, EventType.RoomMember, { ...own.getContent(), membership: 'join', displayname: checked.name }, userId);
-    return { kind: 'ok', name: checked.name };
-  } catch { return { kind: 'error', code: 'unavailable' }; }
+    if (!userId || !room || !own || own.getContent().membership !== 'join') return 'failed';
+    const setData = client.setRoomAccountData as unknown as (roomId: string, type: string, content: object) => Promise<unknown>;
+    await setData.call(client, roomId, ARCHIVED_ACCOUNT_DATA_TYPE, archived ? { archived: true } : {});
+    const notice: ArchiveNotice = { v: 1, room_id: roomId, archived };
+    if (agents.length) await client.sendToDevice(ARCHIVE_NOTICE_TYPE, new Map(agents.map(agent => [agent, new Map([['*', notice]])])));
+    if (!memberArchived(own.getContent())) return 'sent';
+    return await updateOwnMember(client, roomId, content => {
+      const rest = { ...content };
+      delete rest[ARCHIVED_MEMBER_KEY];
+      return rest;
+    });
+  } catch { return 'failed'; }
+}
+
+/** Moves each legacy public member-event archive flag into private account data, once per room per load. */
+export function migrateLegacyArchives(client: Parameters<typeof setOwnArchived>[0] & Pick<MatrixClient, 'getRooms'>, started: Set<string>,
+  agentsOf: (roomId: string) => Promise<readonly string[] | null>): void {
+  const userId = client.getUserId();
+  for (const room of client.getRooms()) {
+    if (!userId || started.has(room.roomId) || !memberArchived(room.getMember(userId)?.events.member?.getContent())) continue;
+    started.add(room.roomId);
+    void agentsOf(room.roomId).then(agents => agents && setOwnArchived(client, room.roomId, true, agents));
+  }
+}
+
+/**
+ * A departed sender's last name in `roomId`. The control server names only joined members and returns the raw
+ * user id for anyone removed or gone, so this reads their latest member event (a leave keeps the old name in its
+ * prev_content), else a fixed label: never the raw Matrix id.
+ */
+export function departedName(client: Pick<MatrixClient, 'getRoom'>, roomId: string, userId: string, kind: 'human' | 'agent'): string {
+  const event = client.getRoom(roomId)?.currentState.getStateEvents(EventType.RoomMember, userId);
+  const name: unknown = event?.getContent().displayname ?? event?.getPrevContent().displayname;
+  // The same bounds the control server applies to a joined member's name.
+  return typeof name === 'string' && name.trim() !== '' && name.length <= 256 && name !== userId && !/[\u0000-\u001f\u007f-\u009f]/u.test(name) ? name : kind === 'agent' ? 'Removed agent' : 'Former member';
 }
 
 /** When `userId` took its current name in `roomId`: the time of its latest membership event. */
@@ -783,13 +965,68 @@ export function memberSince(client: Pick<MatrixClient, 'getRoom'>, roomId: strin
   return client.getRoom(roomId)?.currentState.getStateEvents(EventType.RoomMember, userId)?.getTs() ?? null;
 }
 
-/** Sends the owner's encrypted listening-mode command to one agent. */
-export async function sendListeningMode(client: Pick<MatrixClient, 'getRoom' | 'sendEvent'>, roomId: string, userId: string,
-  mode: ListeningMode, txnId: string): Promise<'sent' | 'failed'> {
+/**
+ * Matrix presence as the roster shows it; `null` until the server has sent any. Idle (`unavailable`)
+ * still counts as connected, unless it carries a reason: an agent away on a usage limit. `offline`
+ * never carries one, because Synapse keeps a hard-killed agent's last reason after its sync times out.
+ */
+export function memberPresence(client: Pick<MatrixClient, 'getUser'>, userId: string): MemberPresence | null {
+  const user = client.getUser(userId);
+  const event = user?.events.presence;
+  if (!user || !event) return null;
+  const reason = event.getContent().status_msg;
+  const away = user.presence === 'unavailable' && typeof reason === 'string' && reason !== '';
+  if (user.presence !== 'offline' && !away) return { connection: 'connected' };
+  return { connection: 'offline', since: user.lastPresenceTs - (user.lastActiveAgo ?? 0), ...(away ? { reason: reason.slice(0, 80) } : {}) };
+}
+
+/** Whether `userId`'s read receipt (or a later message of theirs) covers a loaded event. */
+export function hasReadEvent(client: Pick<MatrixClient, 'getRoom'>, roomId: string, userId: string, eventId: string): boolean {
+  const room = client.getRoom(roomId);
+  return !!room?.findEventById(eventId) && room.hasUserReadEvent(userId, eventId);
+}
+
+/** Calls `onNames` with the other members typing in `roomId` (Matrix `m.typing`), now and on each change, renames included. */
+export function subscribeTyping(client: Pick<MatrixClient, 'getRoom' | 'getUserId' | 'on' | 'off'>, roomId: string,
+  onNames: (names: readonly string[]) => void): () => void {
+  const emit = () => onNames(client.getRoom(roomId)?.getMembers()
+    .filter(member => member.typing && member.userId !== client.getUserId()).map(member => member.name) ?? []);
+  const changed = (_event: unknown, member: { roomId: string }) => { if (member.roomId === roomId) emit(); };
+  client.on(RoomMemberEvent.Typing, changed);
+  client.on(RoomMemberEvent.Name, changed);
+  emit();
+  return () => { client.off(RoomMemberEvent.Typing, changed); client.off(RoomMemberEvent.Name, changed); };
+}
+
+const TYPING_TIMEOUT_MS = 30_000;
+const TYPING_REFRESH_MS = 20_000;
+/** Sends `m.typing` true at most every 20 s while typing, and false only after a true. `sent` holds when each room last said true. */
+export function sendTyping(client: Pick<MatrixClient, 'sendTyping'>, sent: Map<string, number>, roomId: string, typing: boolean, now = Date.now()): void {
+  const last = sent.get(roomId);
+  if (typing ? last !== undefined && now - last < TYPING_REFRESH_MS : last === undefined) return;
+  if (typing) sent.set(roomId, now); else sent.delete(roomId);
+  void client.sendTyping(roomId, typing, TYPING_TIMEOUT_MS).catch(() => undefined);
+}
+
+/** Sends the owner's encrypted listening-mode command to one agent. A `locked` or `idleMuteMin` change is first saved in the owner's account data. */
+export async function sendListeningMode(client: Pick<MatrixClient, 'getRoom' | 'sendEvent' | 'setRoomAccountData'>, roomId: string, userId: string,
+  mode: ListeningMode, txnId: string, locked?: boolean, idleMuteMin?: IdleMuteMinutes): Promise<'sent' | 'failed'> {
   try {
-    if (!client.getRoom(roomId)?.hasEncryptionStateEvent() || !/^@[^:\s]+:\S+$/.test(userId)) return 'failed';
+    const room = client.getRoom(roomId);
+    if (!room?.hasEncryptionStateEvent() || !/^@[^:\s]+:\S+$/.test(userId)) return 'failed';
+    const setData = client.setRoomAccountData as unknown as (roomId: string, type: string, content: object) => Promise<unknown>;
+    if (locked !== undefined) {
+      const locks: Record<string, unknown> = { ...room.getAccountData(MODE_LOCKS_ACCOUNT_DATA_TYPE)?.getContent() };
+      if (locked) locks[userId] = true; else delete locks[userId];
+      await setData.call(client, roomId, MODE_LOCKS_ACCOUNT_DATA_TYPE, locks);
+    }
+    if (idleMuteMin !== undefined) {
+      const timeouts: Record<string, unknown> = { ...room.getAccountData(IDLE_MUTE_ACCOUNT_DATA_TYPE)?.getContent() };
+      if (idleMuteMin === DEFAULT_IDLE_MUTE_MIN) delete timeouts[userId]; else timeouts[userId] = idleMuteMin;
+      await setData.call(client, roomId, IDLE_MUTE_ACCOUNT_DATA_TYPE, timeouts);
+    }
     const send = client.sendEvent as unknown as (roomId: string, type: string, content: object, txnId: string) => Promise<unknown>;
-    const content: ListeningModeCommandContent = { v: 1, agent: userId, mode };
+    const content: ListeningModeCommandContent = { v: 1, agent: userId, mode, ...(locked !== undefined ? { locked } : {}), ...(idleMuteMin !== undefined ? { idleMuteMin } : {}) };
     await send.call(client, roomId, LISTENING_MODE_COMMAND_TYPE, content, txnId);
     return 'sent';
   } catch { return 'failed'; }
@@ -800,16 +1037,24 @@ export type MatrixBrowserPorts = Readonly<{
   room: RoomPort & Pick<ChannelService, 'observeEntries'>;
   conversations: ConversationIndexPort;
   syncStatus: SyncStatusPort;
-  inviteAgent(roomId: RoomId, userId: string): Promise<boolean>;
   /** Current SDK membership, independent of timeline attribution readiness. */
   isJoined(roomId: RoomId): boolean;
   listeningMode(roomId: RoomId, userId: string): ListeningMode;
-  /** Calls `listener` whenever a member event lands in `roomId`. */
+  modeLocked(roomId: RoomId, userId: string): boolean;
+  idleMute(roomId: RoomId, userId: string): IdleMuteMinutes;
+  /** Calls `listener` whenever a member event or the viewer's mode locks or listener timeouts change in `roomId`. */
   subscribeListeningModes(roomId: RoomId, listener: () => void): () => void;
-  setListeningMode(roomId: RoomId, userId: string, mode: ListeningMode, txnId: string): Promise<'sent' | 'failed'>;
+  setListeningMode(roomId: RoomId, userId: string, mode: ListeningMode, txnId: string, locked?: boolean, idleMuteMin?: IdleMuteMinutes): Promise<'sent' | 'failed'>;
   participant(): ParticipantView | null;
   channelNames: ChannelNamesPort;
   memberSince(roomId: RoomId, userId: string): number | null;
+  channelColors(roomId: RoomId, userId: string): ChannelColors | null;
+  setChannelColors(roomId: RoomId, colors: ChannelColors): Promise<'sent' | 'failed'>;
+  setArchived(roomId: RoomId, archived: boolean): Promise<'sent' | 'failed'>;
+  presence(userId: string): MemberPresence | null;
+  hasRead(roomId: RoomId, userId: string, eventId: string): boolean;
+  typing: TypingPort;
+  media: MediaPort;
   roomParticipants(roomId: RoomId, signal?: AbortSignal): Promise<readonly ParticipantView[] | null>;
 }>;
 
@@ -821,6 +1066,18 @@ export function createMatrixBrowserPorts(input: Readonly<{
   participants: ParticipantResolver;
 }>): MatrixBrowserPorts {
   const runtime = new MatrixRuntime(() => device, input.participants);
+  const typingSent = new Map<string, number>();
+  const archiveMigrations = new Set<string>();
+  /** The viewer's own agents joined to `roomId`, by the control server's mapping; null when it is unavailable. */
+  const ownAgents = async (active: ActiveClient, roomId: string): Promise<readonly string[] | null> => {
+    const session = participantSession(active);
+    if (!session) return null;
+    try {
+      const userIds = Object.keys((await active.client.getJoinedRoomMembers(roomId)).joined);
+      const mapping = await input.participants.resolve(userIds, undefined, roomId as RoomId, undefined, session);
+      return mapping && userIds.filter(userId => mapping.get(userId)?.kind === 'agent' && mapping.get(userId)?.ownerId === active.principal.ownerId);
+    } catch { return null; }
+  };
   const credentialSource: CredentialSource = {
     async resolve(principal, signal) {
       runtime.principalByOwner.set(principal.ownerId, principal);
@@ -897,6 +1154,7 @@ export function createMatrixBrowserPorts(input: Readonly<{
       const active = runtime.active;
       const view = device.current();
       if (!active || active.principal.ownerId !== ownerId || view.state !== 'ready' || view.generation !== generation || active.generation !== generation) return null;
+      migrateLegacyArchives(active.client, archiveMigrations, roomId => ownAgents(active, roomId));
       try { return projectJoinedEncryptedRooms(active.client, input.limits); } catch { return null; }
     },
     subscribe(ownerId, generation, listener) {
@@ -912,7 +1170,7 @@ export function createMatrixBrowserPorts(input: Readonly<{
       const active = runtime.active;
       const view = device.current();
       if (!active || active.principal.ownerId !== ownerId || view.state !== 'ready' || view.generation !== generation || active.generation !== generation) return false;
-      return isLiveSync(active.client.getSyncState());
+      return isLiveSync(active.client.getSyncState()) && !isCatchingUp(active.client);
     },
     subscribe(ownerId, generation, listener) {
       const active = runtime.active;
@@ -924,8 +1182,6 @@ export function createMatrixBrowserPorts(input: Readonly<{
   };
 
   return {
-    inviteAgent: (roomId, userId) => runtime.active
-      ? inviteWithHistory(runtime.active.client, roomId, userId) : Promise.resolve(false),
     isJoined: roomId => runtime.active?.client.getRoom(roomId)?.getMyMembership() === 'join',
     listeningMode: (roomId, userId) => runtime.active
       ? readListeningMode(runtime.active.client, roomId, userId) : DEFAULT_LISTENING_MODE,
@@ -935,15 +1191,51 @@ export function createMatrixBrowserPorts(input: Readonly<{
       const publish = (event: MatrixEvent) => {
         if (runtime.active === active && event.getRoomId() === roomId && event.getType() === EventType.RoomMember) listener();
       };
+      const locks = (event: MatrixEvent, room: Room) => {
+        if (runtime.active === active && room.roomId === roomId && [MODE_LOCKS_ACCOUNT_DATA_TYPE, IDLE_MUTE_ACCOUNT_DATA_TYPE].some(type => type === event.getType())) listener();
+      };
       active.client.on(RoomStateEvent.Events, publish);
-      return () => { active.client.off(RoomStateEvent.Events, publish); };
+      active.client.on(RoomEvent.AccountData, locks);
+      return () => { active.client.off(RoomStateEvent.Events, publish); active.client.off(RoomEvent.AccountData, locks); };
     },
-    setListeningMode: (roomId, userId, mode, txnId) => runtime.active
-      ? sendListeningMode(runtime.active.client, roomId, userId, mode, txnId) : Promise.resolve('failed'),
+    modeLocked: (roomId, userId) => !!runtime.active && readModeLocked(runtime.active.client, roomId, userId),
+    idleMute: (roomId, userId) => runtime.active ? readIdleMute(runtime.active.client, roomId, userId) : DEFAULT_IDLE_MUTE_MIN,
+    setListeningMode: (roomId, userId, mode, txnId, locked, idleMuteMin) => runtime.active
+      ? sendListeningMode(runtime.active.client, roomId, userId, mode, txnId, locked, idleMuteMin) : Promise.resolve('failed'),
     device, room, conversations, syncStatus, participant: () => runtime.active?.actor ?? null,
     channelNames: { setOwnName: (roomId, name) => runtime.active
       ? setOwnChannelName(runtime.active.client, roomId, name) : Promise.resolve({ kind: 'error', code: 'unavailable' }) },
     memberSince: (roomId, userId) => runtime.active ? memberSince(runtime.active.client, roomId, userId) : null,
+    channelColors: (roomId, userId) => runtime.active ? readChannelColors(runtime.active.client, roomId, userId) : null,
+    setChannelColors: (roomId, colors) => runtime.active ? setOwnChannelColors(runtime.active.client, roomId, colors) : Promise.resolve('failed'),
+    async setArchived(roomId, archived) {
+      const active = runtime.active;
+      const agents = active ? await ownAgents(active, roomId) : null;
+      return active && agents ? setOwnArchived(active.client, roomId, archived, agents) : 'failed';
+    },
+    presence: userId => runtime.active ? memberPresence(runtime.active.client, userId) : null,
+    hasRead: (roomId, userId, eventId) => !!runtime.active && hasReadEvent(runtime.active.client, roomId, userId, eventId),
+    typing: {
+      subscribe: (roomId, onNames) => runtime.active ? subscribeTyping(runtime.active.client, roomId, onNames) : () => undefined,
+      set: (roomId, typing) => { if (runtime.active) sendTyping(runtime.active.client, typingSent, roomId, typing); },
+    },
+    media: {
+      async upload(ciphertext) {
+        const active = runtime.active;
+        if (!active) throw new Error('Matrix client unavailable');
+        const res = await active.client.uploadContent(new Blob([new Uint8Array(ciphertext)]), { type: 'application/octet-stream', includeFilename: false });
+        return res.content_uri;
+      },
+      async download(mxc) {
+        const active = runtime.active;
+        // Authenticated media (Matrix v1.11): the token goes in a header, so the URL never works on its own.
+        const url = active?.client.mxcUrlToHttp(mxc, undefined, undefined, undefined, false, true, true);
+        if (!active || !url) throw new Error('Matrix client unavailable');
+        const res = await fetch(url, { headers: { authorization: `Bearer ${active.client.getAccessToken() ?? ''}` } });
+        if (!res.ok) throw new Error(`media download failed: ${res.status}`);
+        return new Uint8Array(await res.arrayBuffer());
+      },
+    },
     async roomParticipants(roomId, signal) {
       const active = runtime.active;
       if (!active || !active.client.getRoom(roomId)?.hasEncryptionStateEvent()) return null;

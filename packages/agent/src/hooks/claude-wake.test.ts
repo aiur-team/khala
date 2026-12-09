@@ -169,14 +169,33 @@ it.each([0, 1, 2, 4, -1])('matches inbox unreadCount with cursor %s, corrupt rec
   await writeJsonAtomic(files.cursor, { lastDeliveredEventId: null, deliveredCount });
   expect(await unreadMessages(files.dir)).toBe((await unreadCount(files.dir)).messages);
 });
-it('silently contains storage and IO errors', async () => {
+it('keeps listening through storage errors, reports failing, and wakes after recovery', async () => {
   await seed('idle', [entry()]);
   await fs.mkdir(files.cursor);
-  expect(await start().result).toEqual({ code: 0, stdout: '', stderr: '' });
-  expect((await watcher()).state).toBe('exited');
+  const running = start();
+  await vi.waitFor(async () => expect((await watcher()).state).toBe('failing'), { timeout: 1500, interval: 10 });
+  expect(running.child.exitCode).toBeNull();
   await fs.rm(files.cursor, { recursive: true });
-  expect(await watch(input, [], { env: { XDG_STATE_HOME: root }, now: () => new Date(), stderr: { write: () => { throw Error('failed'); } } })).toBe(0);
-  expect((await watcher()).state).toBe('exited');
+  expect(await running.result).toEqual({ code: 2, stdout: '', stderr: 'khala: wake watcher error (EISDIR); retrying.\n' + notice });
+  expect((await watcher()).state).toBe('woke');
+  const env = { XDG_STATE_HOME: root, KHALA_WAKE_TEST_DEADLINE_MS: '300', KHALA_WAKE_TEST_POLL_MS: '10' };
+  expect(await watch(input, [], { env, now: () => new Date(), stderr: { write: () => { throw Error('failed'); } } })).toBe(0);
+  expect((await watcher()).state).toBe('expired');
+});
+it('never wakes mid-turn during a long tool call, but wakes after an Esc interrupt', async () => {
+  await seed('busy', [entry()]);
+  await writeActivity(files, 'busy', () => new Date(Date.now() - 600_000));
+  const transcript = path.join(root, 'transcript.jsonl');
+  await fs.writeFile(transcript, JSON.stringify({ type: 'assistant', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'tool_use' }] } }) + '\n');
+  const stop = JSON.stringify({ ...JSON.parse(input), transcript_path: transcript });
+  expect(await start(stop, 300).result).toEqual({ code: 0, stdout: '', stderr: '' });
+  await fs.appendFile(transcript, JSON.stringify({ type: 'user', timestamp: new Date().toISOString(), message: { role: 'user', content: '[Request interrupted by user]' } }) + '\n');
+  expect(await start(stop).result).toEqual({ code: 2, stdout: '', stderr: notice });
+});
+it('exits at once under claude -p, which would wait for the hook before exiting', async () => {
+  await seed('idle');
+  expect(await start(input, 60_000, 'sdk-cli').result).toEqual({ code: 0, stdout: '', stderr: '' });
+  await expect(fs.stat(path.join(files.dir, 'watcher.json'))).rejects.toMatchObject({ code: 'ENOENT' });
 });
 it.each(['busy', 'claimed', 'superseded'])('rechecks %s after observing unread messages', async race => {
   await seed('idle', [entry()]);
@@ -246,17 +265,17 @@ it('finds a channel joined after the watcher is armed', async () => {
   expect(await running.result).toEqual({ code: 2, stdout: '', stderr: notice });
 });
 
-it('retains backup wake after the former 50-minute deadline', async () => {
+it('retains backup wake after the former 50-minute and 24-hour deadlines', async () => {
   await seed('idle', [entry()]);
   let reads = 0;
-  const now = () => new Date(reads++ === 0 ? 0 : 51 * 60 * 1000);
+  const now = () => new Date(reads++ === 0 ? 0 : 25 * 60 * 60 * 1000);
   const stderr = { write: vi.fn() };
   expect(await watch(input, [], { env: { XDG_STATE_HOME: root }, now, stderr })).toBe(2);
   expect(stderr.write).toHaveBeenCalledExactlyOnceWith(notice);
 });
 
-it('defaults to a 24-hour deadline and records expiry at its boundary', async () => {
-  expect(DEADLINE_MS).toBe(24 * 60 * 60 * 1000);
+it('defaults to a 24-day deadline and records expiry at its boundary', async () => {
+  expect(DEADLINE_MS).toBe(24 * 24 * 60 * 60 * 1000);
   await seed('idle', [entry()]);
   let reads = 0;
   const stderr = { write: vi.fn() };
@@ -353,7 +372,7 @@ it.each(['sdk-cli', 'sdk-ts', 'sdk-py', 'claude-desktop', 'claude-vscode', 'unkn
   expect(Date.now() - started).toBeLessThan(1500);
   expect(await owner()).toBeUndefined();
 });
-it('uses the same 24-hour deadline for SessionStart', async () => {
+it('uses the same 24-day deadline for SessionStart', async () => {
   await seed();
   await joinedChannel('send_failed');
   let reads = 0;
@@ -498,4 +517,12 @@ it('exits when the last restorable channel is removed', async () => {
   await armed();
   await fs.rm(target.dir, { recursive: true });
   expect(await running.result).toEqual({ code: 0, stdout: '', stderr: '' });
+});
+it('counts only Sync messages from people or naming the agent, but every Steer message', async () => {
+  const agent = (id: number, body: string): InboxEntry => ({ ...entry(id), senderKind: 'agent', body });
+  await seed('idle', [agent(1, 'CI is green'), agent(2, 'over to you, scout'), entry(3)]);
+  await writeStatus(files, 'connected', undefined, undefined, 'Ops', 'Scout');
+  expect(await unreadMessages(files.dir)).toBe(2);
+  await channel('b', 'steer', [agent(4, 'CI is green')]);
+  expect(await unreadMessages(files.dir)).toBe(3);
 });

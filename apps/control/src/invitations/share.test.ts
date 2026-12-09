@@ -3,6 +3,53 @@ import type { ControlStore } from '@khala/contracts/messaging/index';
 import type { InviteRecord } from './policy';
 import { ORIGIN, ROOM_ID, T0, fakeStore, harness } from './support.test';
 
+const HOUR = 3600_000;
+const expiryOf = (result: Awaited<ReturnType<ReturnType<typeof harness>['service']['share']>>) =>
+  result.kind === 'ok' ? result.value.expiresAt : result;
+
+describe('invite lifetime', () => {
+  it('expires a new link after 24 hours by default', async () => {
+    const h = harness({ inviteLifetimeMs: undefined as never });
+    expect(expiryOf(await h.service.share({ operationId: 'share-1', roomId: ROOM_ID })))
+      .toBe(new Date(T0 + 24 * HOUR).toISOString());
+  });
+
+  it('accepts a creator-chosen lifetime up to 7 days', async () => {
+    const h = harness();
+    expect(expiryOf(await h.service.share({ operationId: 'share-7d', roomId: ROOM_ID, lifetimeMs: 7 * 24 * HOUR })))
+      .toBe(new Date(T0 + 7 * 24 * HOUR).toISOString());
+  });
+
+  it('refuses a lifetime over 7 days, zero or negative', async () => {
+    const h = harness();
+    for (const lifetimeMs of [8 * 24 * HOUR, 7 * 24 * HOUR + 1, 0, -HOUR, 1.5]) {
+      expect(await h.service.share({ operationId: `share-${lifetimeMs}`, roomId: ROOM_ID, lifetimeMs }))
+        .toEqual({ kind: 'rejected', code: 'forbidden' });
+    }
+    expect(h.store.records.size).toBe(0);
+  });
+
+  it('never configures links that do not expire', () => {
+    expect(() => harness({ inviteLifetimeMs: null as never })).toThrow(/inviteLifetimeMs/);
+    expect(() => harness({ inviteLifetimeMs: 8 * 24 * HOUR })).toThrow(/inviteLifetimeMs/);
+  });
+
+  it('reuses an unexpired personal link with its own expiry and mints a new one for a chosen lifetime', async () => {
+    const h = harness({ inviteLifetimeMs: undefined as never });
+    const first = await h.service.personalLink(ROOM_ID);
+    expect(expiryOf(first)).toBe(new Date(T0 + 24 * HOUR).toISOString());
+    h.advance(HOUR);
+    expect(await h.service.personalLink(ROOM_ID)).toEqual(first);
+    const week = await h.service.personalLink(ROOM_ID, undefined, 7 * 24 * HOUR);
+    expect(expiryOf(week)).toBe(new Date(T0 + HOUR + 7 * 24 * HOUR).toISOString());
+    if (first.kind !== 'ok' || week.kind !== 'ok') return;
+    expect(week.value.shareUrl).not.toBe(first.value.shareUrl);
+    // The earlier link still works until its own expiry.
+    expect(await h.service.inspect(first.value.inviteRef)).toBe('eligible');
+    expect(await h.service.personalLink(ROOM_ID)).toEqual(week);
+  });
+});
+
 describe('share', () => {
   it('defaults to a reusable link with no earlier history and reconciles repeated issuance', async () => {
     const h = harness();

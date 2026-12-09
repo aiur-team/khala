@@ -16,7 +16,7 @@ import {
 } from './handlers';
 
 const ORIGIN = 'https://khala.aiur.team';
-const FLOW_ROUTE_COUNT = 11;
+const FLOW_ROUTE_COUNT = 13;
 const flowRoutes = () => registerHumanHandlers().slice(0, FLOW_ROUTE_COUNT);
 const principal: AuthPrincipal = {
   v: 1,
@@ -98,7 +98,9 @@ describe('human handler registration', () => {
       [INSPECT_PATH, ['GET']],
       [ADMIT_PATH, ['POST']],
       ['/api/human/channels/creator', ['GET']],
+      ['/api/human/channels/approve-joins', ['GET', 'POST']],
       ['/api/human/channels/remove-human', ['POST']],
+      ['/api/human/channels/remove-agent', ['POST']],
       [MATRIX_SESSION_PATH, ['POST']],
       [MATRIX_PARTICIPANTS_PATH, ['POST']],
     ]);
@@ -146,6 +148,11 @@ describe('auth route handlers', () => {
   it.each([
     ['provider_denied', '/?sign_in=cancelled'],
     ['provider_error', '/?sign_in=error'],
+    // Never a raw JSON 400: a stale, replayed or crossed login offers a retry instead.
+    ['login_expired', '/?sign_in=expired'],
+    ['login_replayed', '/?sign_in=expired'],
+    ['state_mismatch', '/?sign_in=expired'],
+    ['invalid_response', '/?sign_in=error'],
   ] as const)('redirects %s with a cleared cookie and no provider detail', async (code, location) => {
     const auth = services({ auth: { completeSignIn: vi.fn(async () => ({ kind: 'rejected' as const, code, cookies: ['__Host-khala_login=; Max-Age=0'] })) } });
     const registrations = createHumanHandlers(async () => auth);
@@ -263,6 +270,21 @@ describe('admission route handlers', () => {
     }));
     expect(unavailableHistory.status).toBe(200);
     expect(state.admission.share).toHaveBeenLastCalledWith({ operationId: 'operation_history', roomId: 'room_1', policy: { v: 1, kind: 'link', history: 'full' } });
+
+    const week = await route(registrations, SHARE_PATH).handle(request(SHARE_PATH, {
+      method: 'POST', body: JSON.stringify({ operationId: 'operation_week', roomId: 'room_1', lifetimeMs: 604_800_000 }),
+    }));
+    expect(week.status).toBe(200);
+    expect(state.admission.share).toHaveBeenLastCalledWith({ operationId: 'operation_week', roomId: 'room_1', lifetimeMs: 604_800_000 });
+    const calls = vi.mocked(state.admission.share).mock.calls.length;
+    for (const lifetimeMs of [691_200_000, 0, -1, '86400000']) {
+      const refused = await route(registrations, SHARE_PATH).handle(request(SHARE_PATH, {
+        method: 'POST', body: JSON.stringify({ operationId: 'operation_long', roomId: 'room_1', lifetimeMs }),
+      }));
+      expect(refused.status).toBe(400);
+      expect(await body(refused)).toEqual({ code: 'invalid_lifetime', message: expect.stringContaining('at most 7 days') });
+    }
+    expect(state.admission.share).toHaveBeenCalledTimes(calls);
 
     const admit = await route(registrations, ADMIT_PATH).handle(request(ADMIT_PATH, {
       method: 'POST', body: JSON.stringify({ operationId: 'operation_2', inviteRef: 'invite_1', deviceId: 'device_1' }),
@@ -399,16 +421,16 @@ describe('admission route handlers', () => {
 });
 
 describe('registerHumanHandlers', () => {
-  it('registers exactly the eleven human flow routes', () => {
+  it('registers exactly the thirteen human flow routes', () => {
     const registrations = registerHumanHandlers();
-    expect(registrations).toHaveLength(11);
+    expect(registrations).toHaveLength(13);
     expect(Object.isFrozen(registrations)).toBe(true);
   });
 
   it('appends the supplied channel-link route', () => {
     const r = { path: '/api/human/channel-link/resolve', methods: ['POST'], handle: async () => new Response() };
     const registrations = registerHumanHandlers({ channelLink: () => [r] });
-    expect(registrations.slice(0, 11).map(({ path, methods }) => ({ path, methods })))
+    expect(registrations.slice(0, 13).map(({ path, methods }) => ({ path, methods })))
       .toEqual(registerHumanHandlers().map(({ path, methods }) => ({ path, methods })));
     expect(registrations.at(-1)).toBe(r);
   });
@@ -419,6 +441,9 @@ it('authenticates creator lookup and authorizes human removal, mapping provider 
   const administration: NonNullable<HumanHandlerServices['administration']> = {
     creator: vi.fn(async () => ({ kind: 'ok' as const, ownerId: principal.ownerId })),
     removeHuman: vi.fn(async () => ({ kind: 'ok' as const })),
+    removeAgent: vi.fn(async () => ({ kind: 'ok' as const })),
+    approveJoins: vi.fn(async () => ({ kind: 'ok' as const, on: false, owner: true })),
+    setApproveJoins: vi.fn(async () => ({ kind: 'ok' as const })),
   };
   const supplied = { ...services(), administration };
   const registrations = createHumanHandlers(() => supplied);
@@ -435,4 +460,52 @@ it('authenticates creator lookup and authorizes human removal, mapping provider 
   }
   vi.mocked(supplied.auth.requireHumanMutation).mockResolvedValueOnce({ kind: 'rejected', code: 'csrf_mismatch' });
   expect((await post.handle(mutation())).status).toBe(403);
+});
+
+it('removes one agent through the human-only route and maps refusals (#1396)', async () => {
+  const administration: NonNullable<HumanHandlerServices['administration']> = {
+    creator: vi.fn(async () => ({ kind: 'ok' as const, ownerId: principal.ownerId })),
+    removeHuman: vi.fn(async () => ({ kind: 'ok' as const })),
+    removeAgent: vi.fn(async () => ({ kind: 'ok' as const })),
+    approveJoins: vi.fn(async () => ({ kind: 'ok' as const, on: false, owner: true })),
+    setApproveJoins: vi.fn(async () => ({ kind: 'ok' as const })),
+  };
+  const supplied = { ...services(), administration };
+  const post = route(createHumanHandlers(() => supplied), '/api/human/channels/remove-agent');
+  const mutation = (value: unknown = { roomId: 'room_1', userId: '@agent:matrix.test' }) => request('/api/human/channels/remove-agent', { method: 'POST', body: JSON.stringify(value) });
+  expect(await body(await post.handle(mutation()))).toEqual({ kind: 'ok' });
+  expect(administration.removeAgent).toHaveBeenCalledWith(principal, 'room_1', '@agent:matrix.test');
+  for (const bad of [{ roomId: 'room_1', userId: 'agent' }, { roomId: 'room_1' }, { roomId: 'room_1', userId: '@a:b', extra: 1 }]) {
+    expect((await post.handle(mutation(bad))).status).toBe(400);
+  }
+  for (const [kind, status] of [['forbidden', 403], ['not_found', 404], ['unavailable', 503]] as const) {
+    vi.mocked(administration.removeAgent).mockResolvedValueOnce({ kind });
+    expect((await post.handle(mutation())).status).toBe(status);
+  }
+  // No human session (an agent's bearer included) never reaches the administration.
+  vi.mocked(supplied.auth.requireHumanMutation).mockResolvedValueOnce({ kind: 'rejected', code: 'signed_out' });
+  expect((await post.handle(mutation())).status).toBe(401);
+  expect(administration.removeAgent).toHaveBeenCalledTimes(4);
+});
+
+it('reads Approve joins for members and lets only the owner change it', async () => {
+  const administration: NonNullable<HumanHandlerServices['administration']> = {
+    creator: vi.fn(async () => ({ kind: 'ok' as const, ownerId: principal.ownerId })),
+    removeHuman: vi.fn(async () => ({ kind: 'ok' as const })),
+    removeAgent: vi.fn(async () => ({ kind: 'ok' as const })),
+    approveJoins: vi.fn(async () => ({ kind: 'ok' as const, on: true, owner: false })),
+    setApproveJoins: vi.fn(async () => ({ kind: 'forbidden' as const })),
+  };
+  const supplied = { ...services(), administration };
+  const handler = route(createHumanHandlers(() => supplied), '/api/human/channels/approve-joins');
+  expect(await body(await handler.handle(request('/api/human/channels/approve-joins?roomId=room_1')))).toEqual({ on: true, owner: false });
+  expect((await handler.handle(request('/api/human/channels/approve-joins?roomId=room_1&x=1'))).status).toBe(400);
+  const set = (value: unknown) => request('/api/human/channels/approve-joins', { method: 'POST', body: JSON.stringify(value) });
+  expect((await handler.handle(set({ roomId: 'room_1', on: false }))).status).toBe(403);
+  expect(administration.setApproveJoins).toHaveBeenCalledWith(principal, 'room_1', false);
+  expect((await handler.handle(set({ roomId: 'room_1', on: 'no' }))).status).toBe(400);
+  vi.mocked(administration.setApproveJoins).mockResolvedValueOnce({ kind: 'ok' });
+  expect(await body(await handler.handle(set({ roomId: 'room_1', on: false })))).toEqual({ on: false });
+  vi.mocked(supplied.auth.requireHumanMutation).mockResolvedValueOnce({ kind: 'rejected', code: 'csrf_mismatch' });
+  expect((await handler.handle(set({ roomId: 'room_1', on: true }))).status).toBe(403);
 });

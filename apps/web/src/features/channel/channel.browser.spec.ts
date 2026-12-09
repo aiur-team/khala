@@ -92,10 +92,10 @@ test('channel header, roster, popovers and detail pane', { timeout: 120_000 }, a
     assert.equal(await page.locator('#chips-closed').textContent(), '1', 'opening the roster closes the chips grid');
     assert.match(await page.locator('.kh-main').evaluate(element => element.style.getPropertyValue('--kh-head-h')), /^\d+px$/);
     const scout = page.locator('.kh-rai[data-kh-agent="agent_scout"]').locator('..');
-    assert.equal(await scout.locator('[role="radio"]:not([disabled]):not([title])').count(), 3);
+    assert.equal(await scout.locator('[role="radio"]:not([disabled]):not([title])').count(), 4, 'mute, async, steer, sync');
     assert.equal(await scout.locator('[role="radio"][aria-checked="true"]').getAttribute('data-v'), 'sync');
     const builderMode = page.locator('.kh-rai[data-kh-agent="agent_builder"]').locator('..').locator('.kh-mode-ro');
-    assert.equal(await builderMode.getAttribute('data-tip'), 'Async · on demand', 'another person’s agent shows its actual mode');
+    assert.equal(await builderMode.getAttribute('data-tip'), 'Async · pings only', 'another person’s agent shows its actual mode');
 
     // Listening modes are live: the request shows at once, then the agent confirms.
     await scout.locator('[role="radio"][data-v="steer"]').click();
@@ -122,7 +122,7 @@ test('channel header, roster, popovers and detail pane', { timeout: 120_000 }, a
     await page.getByRole('button', { name: 'Invite' }).click();
     const pop = page.locator('.kh-pop');
     await pop.locator('.kh-link code', { hasText: 'https://khala.example/c/release' }).waitFor();
-    assert.equal(await pop.locator('button[disabled][title="Coming soon"]').count(), 5);
+    assert.equal(await pop.locator('button[disabled][title="Coming soon"]').count(), 4);
     await pop.getByRole('button', { name: 'Copy link' }).click();
     await page.locator('.kh-toast.on', { hasText: 'Copied' }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.__copied), ['https://khala.example/c/release']);
@@ -164,10 +164,18 @@ test('channel header, roster, popovers and detail pane', { timeout: 120_000 }, a
     const detail = page.getByRole('complementary', { name: 'Scout details' });
     await detail.waitFor();
     assert.equal(await detail.locator('.kh-d-owner').textContent(), 'SCYour agent');
-    assert.equal(await detail.locator('.kh-d-kv dt').allTextContents().then(items => items.join(',')), 'Harness,Owner,Joined');
+    // Compact edit block: one-word labels, icon-only buttons with names and tooltips.
+    assert.equal(await detail.locator('.kh-d-edit .kh-d-lbl').allTextContents().then(items => items.join(',')), 'Name,Timeout');
+    assert.equal(await detail.locator('label.kh-d-lbl').getAttribute('for'), await detail.getByLabel('Name for Scout').getAttribute('id'));
+    for (const name of ['Rename', 'Mention', 'Remove from channel']) {
+      const button = detail.getByRole('button', { name, exact: true });
+      assert.equal(await button.textContent().then(text => text!.replace('@', '').trim()), '', name + ' is icon-only');
+      assert.equal(await button.getAttribute('title'), name);
+    }
+    assert.equal(await detail.locator('.kh-d-kv').count(), 0);
     assert.equal(await detail.locator('.kh-d-log > div').count(), 2);
     assert.equal(await detail.locator('.kh-d-log time').first().getAttribute('datetime'), '2026-10-01T16:52:00Z');
-    await detail.getByRole('button', { name: '@ Mention' }).click();
+    await detail.getByRole('button', { name: 'Mention' }).click();
     assert.equal(await page.getByLabel('Message').inputValue(), '@Scout ');
     await detail.getByLabel('Name for Scout').fill('Dolan');
     await detail.getByRole('button', { name: 'Rename' }).click();
@@ -232,14 +240,14 @@ test('channel header, roster, popovers and detail pane', { timeout: 120_000 }, a
     await modeButton.click();
     const menu = page.locator('.kh-pop.menu');
     await menu.waitFor();
-    assert.equal(await menu.locator('.kh-mi').count(), 3);
-    assert.deepEqual(await menu.locator('.kh-mi').allTextContents(), ['Steerinterrupts', 'Syncnext turn', 'Asyncon demand']);
+    assert.equal(await menu.locator('.kh-mi').count(), 4);
+    assert.deepEqual(await menu.locator('.kh-mi').allTextContents(), ['Steerinterrupts', 'Syncnext turn', 'Asyncpings only', 'Mutesilent']);
     assert.equal(await menu.locator('.kh-mi.on').getAttribute('data-v'), 'steer');
     await menu.locator('.kh-mi[data-v="async"]').click();
     assert.equal(await menu.isHidden(), true);
-    assert.equal(await modeButton.getAttribute('data-tip'), 'Async · on demand');
+    assert.equal(await modeButton.getAttribute('data-tip'), 'Async · pings only');
     await page.locator('.kh-rrow:has([data-kh-agent="agent_scout"]) + .kh-mode-status').waitFor({ state: 'hidden' });
-    assert.equal(await modeButton.getAttribute('aria-label'), 'Listening mode for Dolan: Async · on demand');
+    assert.equal(await modeButton.getAttribute('aria-label'), 'Listening mode for Dolan: Async · pings only');
     // Keyboard: Enter opens the menu on the active item, arrows move, Escape returns to the trigger.
     assert.equal(await modeButton.getAttribute('aria-haspopup'), 'menu');
     await modeButton.focus();
@@ -249,10 +257,14 @@ test('channel header, roster, popovers and detail pane', { timeout: 120_000 }, a
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('role')), 'menuitemradio');
     assert.equal(await menu.locator('[role="menuitemradio"][aria-checked="true"]').getAttribute('data-v'), 'async');
     await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-v')), 'steer', 'ArrowDown wraps to the first item');
+    // Up wraps to the last item (mute), then walks back to sync.
+    await page.keyboard.press('ArrowUp');
     await page.keyboard.press('ArrowUp');
     await page.keyboard.press('ArrowUp');
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-v')), 'sync');
+    await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
     await page.keyboard.press('ArrowDown');
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-v')), 'steer');
@@ -360,12 +372,12 @@ test('bottom-row roster overlays escape the scroll fade', { timeout: 120_000 }, 
         assert.equal(await tip.textContent(), 'Rename', 'rename tooltip uses the same overlay');
         // Exercise the compact mode menu at both widths, as in a narrow main pane.
         if (width === 1280) await row.locator('.kh-mode-btn').evaluate(element => { (element as HTMLElement).style.display = 'grid'; });
-        for (const value of ['steer', 'async', 'sync']) {
+        for (const value of ['steer', 'async', 'mute', 'sync']) {
           await row.locator('.kh-mode-btn').click();
           const items = page.getByRole('menuitemradio');
           await page.locator('.kh-pop.menu').waitFor();
           await page.waitForTimeout(200);
-          assert.equal(await items.count(), 3);
+          assert.equal(await items.count(), 4);
           for (const item of await items.all()) {
             assert.equal(await item.evaluate(element => {
               const rect = element.getBoundingClientRect();
@@ -408,6 +420,56 @@ test('bottom-row roster overlays escape the scroll fade', { timeout: 120_000 }, 
         await page.close();
       }
     }
+  } finally {
+    await browser?.close();
+    if (server) await new Promise<void>(resolve => server!.httpServer!.close(() => resolve()));
+    await rm(outDir, { recursive: true, force: true });
+    await rm(chromiumProfileRoot, { recursive: true, force: true });
+  }
+});
+
+test('the agent pane removes the viewer’s own agent, and anyone’s only for the channel owner (#1396)', { timeout: 90_000 }, async () => {
+  const outDir = await mkdtemp(join(tmpdir(), 'khala-channel-dist-'));
+  const chromiumProfileRoot = await mkdtemp('/tmp/khala-channel-profile-');
+  let server: PreviewServer | undefined;
+  let browser: Browser | undefined;
+  try {
+    await build({ root: harnessRoot, build: { outDir, emptyOutDir: true }, logLevel: 'error' });
+    server = await preview({ root: harnessRoot, build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true,
+      args: ['--no-sandbox'], env: { ...process.env, TMPDIR: chromiumProfileRoot } });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    const open = async (name: string) => {
+      await page.locator(`.kh-stack .kh-av[aria-label="${name}"]`).click();
+      const pane = page.getByRole('complementary', { name: `${name} details` });
+      await pane.waitFor();
+      return pane;
+    };
+    // Theo owns the channel: Mira may remove only her own agent.
+    await page.goto(`${server.resolvedUrls!.local[0]!}?nonowner`);
+    const builder = await open('Builder');
+    assert.equal(await builder.getByRole('button', { name: 'Remove from channel' }).count(), 0);
+    await builder.getByRole('button', { name: 'Close details' }).click();
+    const scout = await open('Scout');
+    // On a phone every edit control is on screen without scrolling the pane.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const pane = page.locator('.kh-d-in');
+    for (const control of [pane.getByLabel('Name for Scout'), pane.getByRole('radiogroup', { name: 'Listener timeout for Scout' }),
+      pane.getByRole('button', { name: 'Remove from channel' })]) {
+      const box = await control.boundingBox();
+      assert.ok(box && box.y >= 0 && box.y + box.height <= 844, 'edit control fits a phone screen');
+    }
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await scout.getByRole('button', { name: 'Remove from channel' }).click();
+    await scout.getByRole('button', { name: 'Cancel' }).click();
+    await scout.getByRole('button', { name: 'Remove from channel' }).click();
+    await scout.getByRole('group', { name: 'Remove Scout' }).getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(page.locator('.kh-card.has-detail')).toHaveCount(0);
+    await expect(page.locator('.kh-stack .kh-av[aria-label="Scout"]')).toHaveCount(0);
+    // Mira owns the channel: she may remove Theo's agent too.
+    await page.goto(server.resolvedUrls!.local[0]!);
+    const theirs = await open('Builder');
+    await expect(theirs.getByRole('button', { name: 'Remove from channel' })).toHaveCount(1);
   } finally {
     await browser?.close();
     if (server) await new Promise<void>(resolve => server!.httpServer!.close(() => resolve()));

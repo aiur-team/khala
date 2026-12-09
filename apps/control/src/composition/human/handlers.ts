@@ -10,9 +10,10 @@ import {
   CALLBACK_PATH,
   LOGIN_PATH,
   type AuthService,
+  type CallbackRejection,
   type MutationAuthorization,
 } from '../../auth/index';
-import type { AdmissionService } from '../../invitations/index';
+import { type AdmissionService, inviteLifetimeError } from '../../invitations/index';
 import type { RouteRegistration } from '../../runtime/handler';
 import type { MatrixSessionIssuer, MatrixChannelAdministration } from './matrix';
 import type { BrowserSenderVerifier } from './browser-sender';
@@ -198,7 +199,7 @@ function defineRoutes(registrations: readonly RouteRegistration[]): readonly Rou
  */
 export function createHumanHandlers(
   loadServices: LoadHumanServices,
-  onCallbackFailure?: (stage: 'service_init' | 'handler_exception') => void,
+  onCallbackFailure?: (stage: 'service_init' | 'handler_exception' | CallbackRejection) => void,
 ): readonly RouteRegistration[] {
   async function withServices(
     request: Request,
@@ -247,10 +248,11 @@ export function createHumanHandlers(
           const response = unavailable();
           return withCookies(response, result.cookies);
         }
-        if (result.code === 'provider_denied' || result.code === 'provider_error') {
-          return redirect(303, result.code === 'provider_denied' ? '/?sign_in=cancelled' : '/?sign_in=error', result.cookies);
-        }
-        return withCookies(json(400, { code: result.code }), result.cookies);
+        if (result.code === 'provider_denied') return redirect(303, '/?sign_in=cancelled', result.cookies);
+        // Never a raw JSON dead end: the landing page offers a retry back to the page that began sign-in.
+        try { onCallbackFailure?.(result.code); } catch { /* Diagnostics cannot change the response. */ }
+        const stale = result.code === 'login_expired' || result.code === 'login_replayed' || result.code === 'state_mismatch';
+        return redirect(303, stale ? '/?sign_in=expired' : '/?sign_in=error', result.cookies);
       }, onCallbackFailure),
     },
     {
@@ -287,13 +289,16 @@ export function createHumanHandlers(
         const authority = await authorized(auth, request);
         if (isResponse(authority)) return authority;
         const value = await readJsonObject(request);
-        if (value === null || !(hasExactKeys(value, ['operationId', 'roomId'])
-          || hasExactKeys(value, ['operationId', 'roomId', 'policy']))) return json(400, { code: 'invalid_request' });
+        if (value === null || !hasExactKeys(value, ['operationId', 'roomId',
+          ...('policy' in value ? ['policy'] : []), ...('lifetimeMs' in value ? ['lifetimeMs'] : [])])) return json(400, { code: 'invalid_request' });
         const operationId = identifier(value.operationId);
         const roomId = decodeRoomId(value.roomId);
         const policy = value.policy === undefined ? undefined : admissionPolicy(value.policy);
         if (operationId === null || !roomId.ok || policy === null) return json(400, { code: 'invalid_request' });
-        const result = await admission.share({ operationId, roomId: roomId.value, ...(policy ? { policy } : {}) });
+        const lifetimeError = value.lifetimeMs === undefined ? null : inviteLifetimeError(value.lifetimeMs);
+        if (lifetimeError) return json(400, { code: 'invalid_lifetime', message: lifetimeError });
+        const result = await admission.share({ operationId, roomId: roomId.value, ...(policy ? { policy } : {}),
+          ...(value.lifetimeMs === undefined ? {} : { lifetimeMs: value.lifetimeMs as number }) });
         return result.kind === 'ok' ? json(200, result) : responseForOperationFailure(result);
       }),
     },
@@ -345,6 +350,31 @@ export function createHumanHandlers(
       }),
     },
     {
+      path: '/api/human/channels/approve-joins', methods: Object.freeze(['GET', 'POST']),
+      handle: request => withServices(request, async ({ auth, administration }) => {
+        if (request.method === 'GET') {
+          const principal = await authenticated(auth, request);
+          if (isResponse(principal)) return principal;
+          if (!administration) return unavailable('feature_unavailable');
+          const search = new URL(request.url).searchParams;
+          const roomId = decodeRoomId(search.get('roomId'));
+          if (!roomId.ok || search.getAll('roomId').length !== 1 || [...search.keys()].some(key => key !== 'roomId')) return json(400, { code: 'invalid_request' });
+          const result = await administration.approveJoins(principal, roomId.value);
+          return result.kind === 'ok' ? json(200, { on: result.on, owner: result.owner })
+            : result.kind === 'forbidden' ? json(403, { code: 'forbidden' }) : unavailable();
+        }
+        const principal = await authorized(auth, request);
+        if (isResponse(principal)) return principal;
+        if (!administration) return unavailable('feature_unavailable');
+        const value = await readJsonObject(request);
+        if (!value || !hasExactKeys(value, ['roomId', 'on']) || typeof value.on !== 'boolean') return json(400, { code: 'invalid_request' });
+        const roomId = decodeRoomId(value.roomId);
+        if (!roomId.ok) return json(400, { code: 'invalid_request' });
+        const result = await administration.setApproveJoins(principal, roomId.value, value.on);
+        return result.kind === 'ok' ? json(200, { on: value.on }) : result.kind === 'forbidden' ? json(403, { code: 'forbidden' }) : unavailable();
+      }),
+    },
+    {
       path: '/api/human/channels/remove-human', methods: post,
       handle: request => withServices(request, async ({ auth, administration }) => {
         const principal = await authorized(auth, request);
@@ -355,6 +385,23 @@ export function createHumanHandlers(
         const roomId = decodeRoomId(value.roomId); const ownerId = decodeOwnerId(value.ownerId);
         if (!roomId.ok || !ownerId.ok) return json(400, { code: 'invalid_request' });
         const result = await administration.removeHuman(principal, roomId.value, ownerId.value);
+        return result.kind === 'ok' ? json(200, { kind: 'ok' }) : result.kind === 'forbidden' ? json(403, { code: 'forbidden' })
+          : result.kind === 'not_found' ? json(404, { code: 'not_found' }) : unavailable();
+      }),
+    },
+    {
+      // The agent's owner or the channel creator; agents hold no human session, so they never reach this (#1396).
+      path: '/api/human/channels/remove-agent', methods: post,
+      handle: request => withServices(request, async ({ auth, administration }) => {
+        const principal = await authorized(auth, request);
+        if (isResponse(principal)) return principal;
+        if (!administration) return unavailable('feature_unavailable');
+        const value = await readJsonObject(request);
+        if (!value || !hasExactKeys(value, ['roomId', 'userId']) || typeof value.userId !== 'string'
+          || !/^@[^\s:]{1,255}:[^\s]{1,255}$/u.test(value.userId)) return json(400, { code: 'invalid_request' });
+        const roomId = decodeRoomId(value.roomId);
+        if (!roomId.ok) return json(400, { code: 'invalid_request' });
+        const result = await administration.removeAgent(principal, roomId.value, value.userId);
         return result.kind === 'ok' ? json(200, { kind: 'ok' }) : result.kind === 'forbidden' ? json(403, { code: 'forbidden' })
           : result.kind === 'not_found' ? json(404, { code: 'not_found' }) : unavailable();
       }),

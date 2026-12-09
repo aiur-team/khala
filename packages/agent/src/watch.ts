@@ -3,9 +3,9 @@ import { watch as watchDirectory, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { monitorStorage, monitorStorageCandidates } from './monitor-storage';
-import type { InboxEntry } from '@khala/contracts/m1/inbox';
-import { readCursor, readEntries, type Cursor } from './inbox';
+import { readCursor, readEntries, wakeStart, type Cursor } from './inbox';
 import { readListeningMode } from './mode';
+import { isWakeEntry, mentions, wakesAgent } from './events/receive';
 import { listChannels } from './channels';
 import { readJson, readWatcherStatus, sessionFiles, stateRoot, writeJsonAtomic, SESSION_ID_PATTERN, type SessionFiles } from './state';
 import { readActivity } from './activity';
@@ -16,6 +16,7 @@ import { readWakeSettings } from './wake/shared';
 
 const MARKER = 'monitor.json';
 const OBSERVATION = 'monitor-cursor.json';
+const TICK_MS = 2_000;
 const NONCE_PATTERN = /^[a-f0-9-]{36}$/;
 const leaseFile = (dir: string, nonce: string) => path.join(dir, `monitor-${nonce}.json`);
 type Observation = { userId: string; roomId: string; count: number; lastEventId: string | null };
@@ -40,12 +41,6 @@ export async function monitorOwner(files: SessionFiles): Promise<Owner | undefin
 export async function monitorArmed(files: SessionFiles): Promise<boolean> {
   return !!await monitorOwner(files);
 }
-
-export function mentions(entry: InboxEntry, name: string | undefined): boolean {
-  if (!name) return false;
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  return new RegExp(`(?<![\\p{L}\\p{N}_])@?${escaped}(?![\\p{L}\\p{N}_])`, 'iu').test(entry.body);
-}
 function channelLabel(name: string): string {
   return Array.from(name.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, ' ').trim()).slice(0, 80).join('');
 }
@@ -54,6 +49,7 @@ function channelLabel(name: string): string {
 export async function watchSession(files: SessionFiles, io: {
   write: (line: string) => void;
   signal: AbortSignal;
+  untilMessage?: boolean;
   harness?: string;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
@@ -68,7 +64,7 @@ export async function watchSession(files: SessionFiles, io: {
     const wake = await readWakeSettings(stateRoot(env));
     return await qwenInboundAllowed(env) && !wake.off['qwen/socket'] && !wake.off['qwen/background-shell'];
   };
-  let watcher: FSWatcher | undefined;
+  const watchers: FSWatcher[] = [];
   let timer: ReturnType<typeof setInterval> | undefined;
   let running: Promise<void> | undefined;
   let dirty = false;
@@ -79,8 +75,8 @@ export async function watchSession(files: SessionFiles, io: {
   const finished = new Promise<void>(resolve => { finish = resolve; });
   const stop = (exit = 0, reason = 'stopped') => {
     if (done) return;
-    done = true; code = exit; watcher?.close(); clearInterval(timer);
-    if (!qwen || exit !== 0) io.stderr?.(`khala watch: stopped (${reason}). Do not re-arm.`);
+    done = true; code = exit; for (const w of watchers) w.close(); clearInterval(timer);
+    if ((!qwen || exit !== 0) && !(io.untilMessage && exit === 0)) io.stderr?.(`khala watch: stopped (${reason}). Do not re-arm.`);
     finish();
   };
   let lastHeartbeat = 0;
@@ -97,6 +93,7 @@ export async function watchSession(files: SessionFiles, io: {
     const initialSession = await readJson<{ userId: string; roomId: string }>(files.session);
     if (!['connected', 'send_failed'].includes(status?.state ?? '')
       || (!initialSession && !(await listChannels(files)).length)) {
+      if (io.untilMessage) io.stderr?.('khala watch: not joined; run khala join before waiting for a message.');
       stop(2, status?.detail ?? status?.state ?? 'session_missing'); return 2;
     }
     storage = await monitorStorage(files);
@@ -160,12 +157,13 @@ export async function watchSession(files: SessionFiles, io: {
         if (!await wakeAllowed()) return;
         if (latestSession?.userId !== session.userId || latestSession?.roomId !== session.roomId
           || !['connected', 'send_failed'].includes(latestStatus?.state ?? '')) continue;
-        const messages = fresh.filter(entry => entry.kind === 'message' && entry.sender !== session.userId
+        const messages = fresh.filter(entry => isWakeEntry(entry) && entry.sender !== session.userId
           && entry.roomId === session.roomId);
-        if (io.harness !== 'muse' && !done && mode !== 'async' && latestMode !== 'async' && messages.length) {
+        if (io.harness !== 'muse' && !done && mode !== 'mute' && latestMode !== 'mute'
+          && messages.some(entry => wakesAgent(entry, latestMode, latestStatus?.displayName))) {
           const count = messages.filter(entry => mentions(entry, latestStatus?.displayName)).length;
           io.write(`khala: ${messages.length} new message${messages.length === 1 ? '' : 's'} in #${channelLabel(latestStatus?.channelName ?? channel.channelName ?? 'channel')} (${count} mentions you)\n`);
-          if (qwen) { stop(); return; }
+          if (qwen || io.untilMessage) { stop(); return; }
         }
         // Observation is independent of delivery and may live in private temporary storage.
         // Recheck identity before persisting so leaving A never writes into another join.
@@ -192,13 +190,14 @@ export async function watchSession(files: SessionFiles, io: {
           const channels = await listChannels(files);
           let eligible = false;
           for (const channel of channels) {
-            if (await readListeningMode(channel.files) === 'async') continue;
+            const channelMode = await readListeningMode(channel.files);
+            if (channelMode === 'mute') continue;
             const session = await readJson<{ userId: string }>(channel.files.session);
             const status = await readWatcherStatus(channel.files);
             if (!['connected', 'send_failed'].includes(status?.state ?? '')) continue;
             const cursor = await readCursor(channel.files);
-            eligible ||= (await readEntries(channel.files)).slice(cursor.deliveredCount)
-              .some(entry => entry.kind === 'message' && entry.sender !== session?.userId);
+            eligible ||= (await readEntries(channel.files)).slice(wakeStart(cursor))
+              .some(entry => entry.sender !== session?.userId && wakesAgent(entry, channelMode, status?.displayName));
           }
           const activity = await readActivity(files);
           if (eligible && await ownsSession() && activity.state === 'idle') {
@@ -223,17 +222,20 @@ export async function watchSession(files: SessionFiles, io: {
     };
     let published = false;
     // Watch the directory rather than an inode: status/mode/session use atomic rename.
-    watcher = watchDirectory(files.dir, (_event, filename) => {
-      if (published && (filename === null || [MARKER, MUSE_WAKE_REQUEST, 'inbox.jsonl', 'cursor.json', 'mode.json', 'session.json', 'status.json'].includes(String(filename)))) notify();
-    });
-    watcher.on('error', error => stop(3, errorReason(error)));
+    // Recursive, so channel subdirectories wake the scan too. Node's recursive Linux watcher
+    // loses repeat atomic renames of top-level files, so the top level also gets a plain watch.
+    const onChange = (_event: string, filename: string | Buffer | null) => {
+      if (published && (filename === null || [MARKER, MUSE_WAKE_REQUEST, 'inbox.jsonl', 'cursor.json', 'mode.json', 'session.json', 'status.json', 'activity.json'].includes(path.basename(String(filename))))) notify();
+    };
+    watchers.push(watchDirectory(files.dir, onChange), watchDirectory(files.dir, { recursive: true }, onChange));
+    for (const w of watchers) w.on('error', error => stop(3, errorReason(error)));
     lastHeartbeat = Date.now();
     await writeJsonAtomic(leaseFile(storage, nonce), { nonce, pid: process.pid, heartbeatAt: new Date(lastHeartbeat).toISOString() });
     await writeJsonAtomic(path.join(storage, MARKER), { nonce, pid: process.pid, startedAt: Date.now() });
     published = true;
-    // Re-list on every tick: subdirectory writes and channels joined after startup
-    // need observation even on platforms without recursive fs.watch.
-    timer = setInterval(notify, 100);
+    // Fallback tick for missed fs events, the lease heartbeat and Muse request deadlines.
+    // Each scan re-reads every inbox, so a fast tick is a busy loop on a large inbox.
+    timer = setInterval(notify, TICK_MS);
     io.signal.addEventListener('abort', abort, { once: true });
     if (io.signal.aborted) stop(); else notify();
     await finished;
@@ -244,7 +246,7 @@ export async function watchSession(files: SessionFiles, io: {
     return 3;
   } finally {
     clearInterval(timer);
-    watcher?.close();
+    for (const w of watchers) w.close();
     io.signal.removeEventListener('abort', abort);
     // Remove only this generation's lease; comparing then unlinking the shared marker
     // could erase a replacement that races cleanup. The marker alone is not liveness.
@@ -254,27 +256,41 @@ export async function watchSession(files: SessionFiles, io: {
   }
 }
 
-export const WATCH_USAGE = 'usage: khala watch [--harness <id>] [--session <id>]';
+/** The loaded plugin's own launcher pins its version; a bare `khala` on PATH may be another install (#1383). */
+export function claudeWatchCommand(sessionId: string, env: NodeJS.ProcessEnv): string {
+  const root = env.CLAUDE_PLUGIN_ROOT;
+  return `${root ? `'${path.join(root, 'bin', 'khala').replaceAll("'", "'\\''")}'` : 'khala'} watch --harness claude --session ${sessionId}`;
+}
+
+export const WATCH_USAGE = 'usage: khala watch [--until-message] [--harness <id>] [--session <id>]';
 
 export default async function run(argv: readonly string[]): Promise<number> {
   if (argv.length === 1 && ['--help', '-h'].includes(argv[0]!)) { console.log(WATCH_USAGE); return 0; }
   const invalid = (reason: string) => { console.error(`khala: ${reason}\n${WATCH_USAGE}`); return 1; };
+  const untilMessage = argv.includes('--until-message');
+  if (argv.filter(arg => arg === '--until-message').length > 1) return invalid('invalid_arguments');
+  const args = argv.filter(arg => arg !== '--until-message');
   // Explicit session id also works when Claude does not export its id to Monitor.
-  if (argv.length !== 0 && !(argv.length === 2 && ['--session', '--harness'].includes(argv[0]!))
-    && !(argv.length === 4 && argv[0] === '--harness' && argv[2] === '--session')) return invalid('invalid_arguments');
+  if (args.length !== 0 && !(args.length === 2 && ['--session', '--harness'].includes(args[0]!))
+    && !(args.length === 4 && args[0] === '--harness' && args[2] === '--session')) return invalid('invalid_arguments');
   const { resolveHarness, resolveSessionId } = await import('./mcp/session-id');
   const { adapterFor } = await import('./harness');
-  const harness = resolveHarness(argv, process.env);
+  const harness = resolveHarness(args, process.env);
   if (harness === 'invalid' || !adapterFor(harness)?.codec) return invalid('invalid_harness');
-  const index = argv.indexOf('--session');
-  const id = index === -1 ? await resolveSessionId(harness, undefined, process.env) : argv[index + 1];
+  const index = args.indexOf('--session');
+  const id = index === -1 ? await resolveSessionId(harness, undefined, process.env) : args[index + 1];
   if (!id) return invalid('session_unknown');
   if (!SESSION_ID_PATTERN.test(id)) return invalid('invalid_session_id');
   const files = sessionFiles(harness, id, process.env);
+  // A newer Claude session in this folder owns the agent; a stale Monitor must not take its watch.
+  if (harness === 'claude' && await (await import('./folder-agent')).supersededHarness(files.dir).catch(() => false)) {
+    console.error('khala watch: stopped (superseded). Do not re-arm.');
+    return 2;
+  }
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once('SIGTERM', stop);
   process.once('SIGINT', stop);
-  try { return await watchSession(files, { write: line => { process.stdout.write(line); }, signal: controller.signal, harness, env: process.env, stderr: line => { process.stderr.write(line + '\n'); } }); }
+  try { return await watchSession(files, { write: line => { process.stdout.write(line); }, signal: controller.signal, harness, env: process.env, untilMessage, stderr: line => { process.stderr.write(line + '\n'); } }); }
   finally { process.removeListener('SIGTERM', stop); process.removeListener('SIGINT', stop); }
 }

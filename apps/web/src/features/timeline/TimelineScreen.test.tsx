@@ -5,8 +5,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { DeviceId, EventId, OwnerId, ParticipantId, RoomId } from '@khala/contracts/messaging/ids';
 import type { ChannelPort, TimelineItem } from '@khala/contracts/messaging/index';
 import type { TimelineController, TimelineData } from './controller';
-import { TimelineScreen } from './TimelineScreen';
-import { HumanColorsProvider, resolveHumanColors } from '../../ui/khala/human-colors';
+import { draftContents, TimelineScreen, typingLabel } from './TimelineScreen';
+import { HumanColorsProvider, resolveChannelColors } from '../../ui/khala/human-colors';
 import type { PendingSend } from './send';
 
 const roomId = 'room_demo' as RoomId;
@@ -64,6 +64,23 @@ describe('TimelineScreen', () => {
     expect(html).toContain('>KE</span>');
     expect(html).not.toContain('Your machine');
     expect(html).not.toContain('Agent name unavailable');
+  });
+
+  it('greys a not-running agent\'s avatar and chip and shows its mode on the chip (#1341)', () => {
+    const bot = participant('bot', 'agent', 'Claude');
+    const draw = (state: { mode: 'steer' | 'sync' | 'async' | 'mute'; offline?: string }) => renderToStaticMarkup(<TimelineScreen controller={fakeController({ phase: 'ready',
+      items: [item('E1', bot, 'hello')], nextCursor: null, newMessageCount: 0 })} roomPort={noopSendPort} roomId={roomId} viewer={viewer}
+      members={[viewer, bot]} agentState={id => id === bot.participantId ? state : undefined}
+      describeParticipant={id => id === bot.participantId ? { matrixUserId: '@bot:hs', participantId: 'bot', ownerId: bot.ownerId,
+        displayName: 'Claude', kind: 'agent', ownerLabel: 'Kevin', harness: 'claude' } : undefined} />);
+    const stopped = draw({ mode: 'mute', offline: 'Not running — last seen 3m ago' });
+    expect(stopped).toContain('class="kh-av kh-aav kh-off"');
+    expect(stopped).toContain('aria-label="Claude details (Not running — last seen 3m ago)" title="Not running — last seen 3m ago"');
+    expect(stopped).toMatch(/class="kh-chip kh-chip-a kh-off"[^>]*title="Not running — last seen 3m ago"/u);
+    expect(stopped).toContain('aria-label="Listening mode: Mute · silent"');
+    const running = draw({ mode: 'steer' });
+    expect(running).not.toContain('kh-off');
+    expect(running).toContain('aria-label="Listening mode: Steer · interrupts"');
   });
 
   it('renders an unknown member without throwing', () => {
@@ -174,7 +191,7 @@ describe('TimelineScreen', () => {
     const maya = participant('maya', 'human', 'Maya');
     const ownAgent = { ...participant('own-agent', 'agent', 'Assistant'), ownerId: viewer.ownerId };
     const mayaAgent = { ...participant('maya-agent', 'agent', 'Assistant · Maya'), ownerId: maya.ownerId };
-    const colors = resolveHumanColors({ viewer: { ownerId: viewer.ownerId, color: 'blue' }, others: [{ ownerId: maya.ownerId, color: 'blue' }] });
+    const colors = resolveChannelColors(viewer.ownerId, [viewer, maya].map(human => ({ id: human.ownerId, ownerId: human.ownerId, pick: 'blue' as const })));
     const data = { phase: 'ready' as const, nextCursor: null, newMessageCount: 0, items: [
       item('E1', viewer, 'mine'), item('E2', maya, 'hers'), item('E3', ownAgent, 'my agent'), item('E4', mayaAgent, 'her agent'),
     ] };
@@ -182,22 +199,22 @@ describe('TimelineScreen', () => {
       <TimelineScreen controller={fakeController(data)} roomPort={noopSendPort} roomId={roomId} viewer={viewer} />
     </HumanColorsProvider>);
     const mayaColor = colors.get(maya.ownerId)!;
-    expect(mayaColor.id).not.toBe('blue');
+    expect(mayaColor.key).not.toBe('blue');
     expect(html).toMatch(/<li data-event-id="E1" class="kh-row me[^"]*"[^>]*style="--hs:#276ecb"/);
     expect(html).toMatch(new RegExp(`<li data-event-id="E2" class="kh-row human[^"]*"[^>]*style="--hb:${mayaColor.bubbleDark};--hb-l:${mayaColor.bubbleLight};--hk:${mayaColor.ink}"`));
     expect(html).toMatch(/<li data-event-id="E3" class="kh-row agent yours[^"]*"[^>]*style="--oh:214;--ob:#276ecb"/);
     expect(html).toMatch(new RegExp(`<li data-event-id="E4" class="kh-row agent theirs[^"]*"[^>]*style="--oh:${mayaColor.hue};--ob:${mayaColor.tint}"`));
   });
 
-  it('marks a colour variant avatar with its tier and swatch', () => {
+  it('draws a shade avatar with its own swatch once the palette expands', () => {
     const others = Array.from({ length: 10 }, (_, index) => participant(`h${index}`, 'human', `Human ${index}`));
-    const colors = resolveHumanColors({ viewer: { ownerId: viewer.ownerId, color: 'red' }, others: others.map(human => ({ ownerId: human.ownerId, color: 'red' as const })) });
-    const variant = others.find(human => colors.get(human.ownerId)?.tier === 1)!;
+    const colors = resolveChannelColors(viewer.ownerId, [viewer, ...others].map(human => ({ id: human.ownerId, ownerId: human.ownerId, pick: 'red' as const })));
+    const variant = others.find(human => colors.get(human.ownerId)?.key.includes('.'))!;
     const data = { phase: 'ready' as const, nextCursor: null, newMessageCount: 0, items: [item('E1', variant, 'hi')] };
     const html = renderToStaticMarkup(<HumanColorsProvider value={colors}>
       <TimelineScreen controller={fakeController(data)} roomPort={noopSendPort} roomId={roomId} viewer={viewer} />
     </HumanColorsProvider>);
-    expect(html).toMatch(new RegExp(`class="kh-av kh-hav" style="--oh:0;--hc:${colors.get(variant.ownerId)!.tint}"[^>]*data-kh-tier="1"`));
+    expect(html).toMatch(new RegExp(`class="kh-av kh-hav" style="--oh:${colors.get(variant.ownerId)!.hue};--hc:${colors.get(variant.ownerId)!.tint}"`));
   });
 
   it('shows chosen initials on a human\'s avatar and on their agent\'s owner badge, and the viewer\'s own in place of `YO`', () => {
@@ -514,7 +531,7 @@ describe('thread design (KM-182)', () => {
       roomPort={noopSendPort} roomId={roomId} viewer={viewer} />);
     expect(html).toMatch(/<li data-event-id="E1" class="kh-row agent yours first timeline__row"/);
     expect(html).not.toContain('Your machine');
-    expect(html).toMatch(/<li data-event-id="E2" class="kh-row me first timeline__row"[^>]*><div class="kh-col"><div class="kh-b">/);
+    expect(html).toMatch(/<li data-event-id="E2" class="kh-row me first timeline__row"[^>]*><div class="kh-col"><button type="button" class="kh-name"[^>]*><b dir="auto">Me<\/b><time [^>]*>[^<]+<\/time><\/button><div class="kh-b"[^>]*>/);
   });
 
   it('renders exactly one Delivered receipt, right after the viewer\'s last message, and never Read', () => {
@@ -524,6 +541,21 @@ describe('thread design (KM-182)', () => {
     expect(html.match(/class="kh-rcpt/g)).toHaveLength(1);
     expect(html).toMatch(/data-event-id="E2"[\s\S]*<\/li><li class="kh-rcpt" role="status">Delivered<\/li><li data-event-id="E3"/);
     expect(html).not.toMatch(/>Read</);
+  });
+
+  it('labels the viewer\'s own run `Me` with its time once, like others\' name lines', () => {
+    const alice = participant('alice', 'human', 'Alice');
+    const html = renderToStaticMarkup(<TimelineScreen controller={ready([{ ...item('E1', viewer, 'one'), receivedAt: '2026-09-17T12:47:00Z' },
+      item('E2', viewer, 'two'), item('E3', alice, 'reply')])} roomPort={noopSendPort} roomId={roomId} viewer={viewer} timeOptions={{ timeZone: 'UTC' }} />);
+    expect(html.match(/<b dir="auto">Me<\/b>/g)).toHaveLength(1);
+    expect(html).toMatch(/data-event-id="E1"[^>]*><div class="kh-col"><button type="button" class="kh-name"[^>]*aria-label="Me, 12:47[^"]*"[^>]*><b dir="auto">Me<\/b><time dateTime="2026-09-17T12:47:00Z"/);
+    expect(html).toMatch(/data-event-id="E2"[^>]*><div class="kh-col"><div class="kh-b"/);
+  });
+
+  it('shows `Me` above a pending send that starts a run', () => {
+    const html = renderToStaticMarkup(<TimelineScreen controller={ready([])} roomPort={noopSendPort} roomId={roomId} viewer={viewer}
+      pendingStore={store('pending')} />);
+    expect(html).toMatch(/timeline__row--pending"[^>]*><div class="kh-col"><button type="button" class="kh-name"[^>]*aria-label="Me"[^>]*><b dir="auto">Me<\/b><\/button>/);
   });
 
   it('marks a failed send with a Retry button and Not sent', () => {
@@ -584,5 +616,77 @@ describe('thread design (KM-182)', () => {
     expect(html).toMatch(/<span class="kh-mention" style="--mh:\d+" role="button" tabindex="0">@Opus<\/span>/);
     expect(html).toContain('@nobody');
     expect(html).toContain('class="kh-to');
+  });
+
+  it('shows Seen by on a message for the mentioned agents whose receipt covers it', () => {
+    const opus = participant('opus', 'agent', 'Opus · Maya');
+    const codex = participant('codex', 'agent', 'Codex · Maya');
+    const html = renderToStaticMarkup(<TimelineScreen controller={ready([item('E1', opus, 'hi'), item('E2', codex, 'hey'),
+      item('E3', viewer, '@Opus and @Codex please stop relabeling'), item('E4', viewer, 'no mention here')])}
+      roomPort={noopSendPort} roomId={roomId} viewer={viewer}
+      seenBy={eventId => eventId === 'E3' || eventId === 'E4' ? ['opus'] : ['opus', 'codex']} />);
+    expect(html.match(/class="kh-seen"/g)).toHaveLength(1);
+    expect(html).toContain('<p class="kh-seen">Seen by Opus</p>');
+  });
+});
+
+it('labels one, two and several typers', () => {
+  expect([typingLabel(['Alice']), typingLabel(['Alice', 'claude-1']), typingLabel(['Alice', 'Bob', 'Cy'])])
+    .toEqual(['Alice is typing…', 'Alice and claude-1 are typing…', 'Alice, Bob and Cy are typing…']);
+});
+
+describe('inline reply threads (#1321)', () => {
+  const maya = participant('maya', 'human', 'Maya');
+  const reply = (eventId: string, author: ReturnType<typeof participant>, body: string, parent: string) => {
+    const base = item(eventId, author, body);
+    return { ...base, content: { ...base.content, inReplyTo: parent as EventId } };
+  };
+
+  it('keeps a reply chain in the main flow with quotes, connectors and reply counts', () => {
+    const html = renderToStaticMarkup(<TimelineScreen controller={fakeController({ phase: 'ready', items: [
+      item('E1', maya, 'Ship it today?'), item('E2', maya, 'unrelated'), reply('E3', viewer, 'Yes, after CI', 'E1'),
+      reply('E4', maya, 'Great', 'E3'), reply('E5', maya, 'About that', '$gone'),
+    ], nextCursor: null, newMessageCount: 0 })} roomPort={noopSendPort} roomId={roomId} viewer={viewer} />);
+    const rows = html.split('<li data-event-id=').slice(1);
+    expect(rows.map(row => row.slice(1, 3))).toEqual(['E1', 'E2', 'E3', 'E4', 'E5']);
+    expect(rows[0]).toContain('class="kh-replies">1 Reply</button>');
+    expect(rows[1]).not.toContain('kh-replies');
+    expect(rows[2]).toContain('aria-label="Reply to Maya: Ship it today?. Open thread"');
+    expect(rows[2]).toMatch(/class="kh-quote"[^>]*><b dir="auto">Maya<\/b><span class="kh-quote__text" dir="auto">Ship it today\?<\/span><\/button><div class="kh-b"/);
+    expect(rows[2]).toContain('class="kh-replies">1 Reply</button>');
+    expect(rows[3]).toContain('<span class="kh-quote__text" dir="auto">Yes, after CI</span>');
+    expect(rows[4]).toContain('aria-label="Reply to an earlier message: Earlier message. Open thread"');
+    // Every bubble opens the action menu by hold, right-click or keyboard; the focus layer stays closed until then.
+    expect(html.match(/<div class="kh-b" tabindex="0" aria-haspopup="menu" aria-keyshortcuts="Shift\+F10">/g)).toHaveLength(5);
+    expect(html).not.toContain('kh-focus');
+  });
+
+  const image = (name: string) => ({ name, mimetype: 'image/png' as const, size: 9, w: 4, h: 3, url: `mxc://hs/${name.replace('.', '_')}`,
+    key: 'k'.repeat(43), iv: 'i'.repeat(22), sha256: 's'.repeat(43) });
+  const photo = (eventId: string, author: ReturnType<typeof participant>, name: string, caption = name) => {
+    const base = item(eventId, author, caption);
+    return { ...base, content: { ...base.content, image: image(name) } };
+  };
+
+  it('groups consecutive captionless images from one sender into one grid row; each tile keeps its own menu', () => {
+    const html = renderToStaticMarkup(<TimelineScreen controller={fakeController({ phase: 'ready', items: [
+      photo('E1', maya, 'a.png'), photo('E2', maya, 'b.png'), photo('E3', maya, 'c.png'),
+      photo('E4', maya, 'd.png', 'with a caption'), photo('E5', viewer, 'e.png'), photo('E6', maya, 'f.png'),
+    ], nextCursor: null, newMessageCount: 0 })} roomPort={noopSendPort} roomId={roomId} viewer={viewer} />);
+    const rows = html.split('<li data-event-id=').slice(1);
+    expect(rows.map(row => row.slice(1, 3))).toEqual(['E1', 'E4', 'E5', 'E6']);
+    expect(rows[0]).toContain('class="kh-grid"');
+    for (const id of ['E1', 'E2', 'E3']) expect(rows[0]).toContain(`<div class="kh-b" data-event-id="${id}" tabindex="0" aria-haspopup="menu"`);
+    // A captioned image, or one alone, is an ordinary row.
+    expect(rows.slice(1).join('')).not.toContain('kh-grid');
+  });
+
+  it('sends one image with its caption, and several images as one message each with the caption after them', () => {
+    const [a, b] = [image('a.png'), image('b.png')];
+    expect(draftContents('look', [a])).toEqual([{ v: 1, kind: 'text', body: 'look', image: a }]);
+    expect(draftContents('', [a, b], 'E1' as EventId)).toEqual([
+      { v: 1, kind: 'text', body: 'a.png', image: a, inReplyTo: 'E1' }, { v: 1, kind: 'text', body: 'b.png', image: b, inReplyTo: 'E1' }]);
+    expect(draftContents('look', [a, b]).map(content => content.kind === 'text' && content.body)).toEqual(['a.png', 'b.png', 'look']);
+    expect(draftContents('hi', [])).toEqual([{ v: 1, kind: 'text', body: 'hi' }]);
   });
 });

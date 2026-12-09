@@ -5,7 +5,7 @@ import { encodeChannelEvent } from '@khala/contracts/m1/channel-event';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { StartSession } from './transport';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import type { requestJoin, pollJoin, reportReady } from './join';
@@ -15,7 +15,8 @@ import { KhalaClientError } from './client';
 import { createKhalaAgentClient } from './client-impl';
 import { migrateLegacy } from './channels';
 import type { AgentMatrixSession, SessionModeCommand, SessionMessage } from './matrix/session';
-import { appendInbox } from './inbox';
+import { appendInbox, unread } from './inbox';
+import { readListeningMode } from './mode';
 import { channelFiles, filesForDir, readJoinFile, writeJoinFile, joinFilePath, stateKey, ensureStateDir, readStateFile, resolveStateDir, writeStateFile } from './state';
 import { toInboxEntry } from './sender';
 import { deliver } from '../hooks/deliver';
@@ -89,6 +90,17 @@ it('returns promptly, persists private join state and coalesces simultaneous req
   expect((await fs.stat(joinFilePath(filesForDir(dir), stateKey(link)))).mode & 0o777).toBe(0o600);
   expect(await statusFile()).toEqual({ state: 'joining', updatedAt: now().toISOString() });
 });
+it('reports confirmed_syncing after the human confirms, until connected (Aiur #5)', async () => {
+  const invite = deferred<void>();
+  session.waitForInvite = vi.fn(() => invite.promise);
+  await client.join(link, 'Codex');
+  expect(await client.status()).not.toHaveProperty('detail');
+  poll.resolve(credentials);
+  await vi.waitFor(async () => expect(await client.status()).toMatchObject({ state: 'joining', detail: 'confirmed_syncing' }));
+  invite.resolve();
+  await vi.waitFor(async () => expect((await client.status()).state).toBe('connected'));
+  expect(await client.status()).not.toHaveProperty('detail');
+});
 it('runs the handshake in order and exposes a connected client', async () => {
   await connected();
   expect(await client.status()).toMatchObject({ state: 'connected', channelName: 'Release room', agentUserId: credentials.userId, unread: 0, listeningMode: 'sync' });
@@ -118,7 +130,7 @@ it('preserves the connected channel and backlog while another link is pending', 
     expect.objectContaining({ channel: nextLink, link: nextLink, state: 'joining' }),
   ]));
   await expect(client.send('for pending B')).rejects.toMatchObject({ code: 'channel_required' });
-  await expect(client.read(20)).rejects.toMatchObject({ code: 'channel_required' });
+  expect((await client.read(20)).channels).toEqual([expect.objectContaining({ channel: 'Release room', roomId: credentials.roomId })]);
   await expect(client.sendChannelEvent({ v: 1, kind: 'test', summary: 'B', body: 'B' })).rejects.toMatchObject({ code: 'channel_required' });
   expect(session.send).not.toHaveBeenCalled();
   expect(session.sendChannelEvent).not.toHaveBeenCalled();
@@ -157,6 +169,88 @@ it('reads earlier and own history without appending or waking; preserves paginat
   expect(await entries()).toEqual([]); expect(waker).not.toHaveBeenCalled();
   vi.mocked(session.history).mockResolvedValue({ messages: [] });
   expect(await client.read(2)).toEqual({ messages: [] });
+});
+it('reports member presence, own-message readers and marks the newest read message', async () => {
+  await connected();
+  const members = [{ name: 'Peer', presence: 'away' as const, since: '2026-10-22T11:00:00.000Z', reason: 'session ended' }];
+  Object.assign(session, { members: vi.fn(() => members), seenBy: vi.fn((_room: string, id: string) => id === '$own' ? ['Peer'] : []),
+    markRead: vi.fn(async () => {}) });
+  vi.mocked(session.history).mockResolvedValue({ messages: [message('$own', credentials.userId), message('$unseen', credentials.userId), message('$theirs')] });
+  const page = await client.read(3);
+  expect(page.members).toEqual(members);
+  expect(page.messages.map(m => (m as { seenBy?: string[] }).seenBy)).toEqual([['Peer'], undefined, undefined]);
+  expect(session.seenBy).not.toHaveBeenCalledWith(credentials.roomId, '$theirs');
+  expect(session.markRead).toHaveBeenCalledWith(credentials.roomId, '$theirs');
+  expect((await client.status()).channels?.[0]?.members).toEqual(members);
+  vi.mocked(session.markRead!).mockClear();
+  await client.read(3, '$before');
+  expect(session.markRead).not.toHaveBeenCalled();
+});
+it('sends a read receipt for what delivery hooks showed, once per cursor move, never for a nudge', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    await connected();
+    Object.assign(session, { markRead: vi.fn(async () => {}) });
+    // A nudge-only delivery (Cursor Stop) moves the cursor without showing content.
+    await fs.writeFile(path.join(channelDir(), 'cursor.json'), JSON.stringify({ lastDeliveredEventId: '$nudged', deliveredCount: 1 }));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await client.status();
+    expect(session.markRead).not.toHaveBeenCalled();
+    await fs.writeFile(path.join(channelDir(), 'cursor.json'), JSON.stringify({ lastDeliveredEventId: '$delivered', deliveredCount: 2, shownEventId: '$delivered' }));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.waitFor(() => expect(session.markRead).toHaveBeenCalledWith(credentials.roomId, '$delivered'));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await client.status();
+    expect(session.markRead).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+it('shows the agent typing from delivery while its turn is busy, and stops on send or turn end', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    await connected();
+    Object.assign(session, { markRead: vi.fn(async () => {}), setTyping: vi.fn(async () => {}) });
+    const busy = (state: 'busy' | 'idle', at = now()) => fs.writeFile(path.join(dir, 'activity.json'), JSON.stringify({ state, updatedAt: at.toISOString() }));
+    await busy('busy');
+    await vi.advanceTimersByTimeAsync(15_000);
+    await client.status();
+    expect(session.setTyping).not.toHaveBeenCalled();
+    await fs.writeFile(path.join(channelDir(), 'cursor.json'), JSON.stringify({ lastDeliveredEventId: '$d', deliveredCount: 1, shownEventId: '$d' }));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.waitFor(() => expect(session.setTyping).toHaveBeenLastCalledWith(credentials.roomId, true));
+    await client.send('done');
+    expect(session.setTyping).toHaveBeenLastCalledWith(credentials.roomId, false);
+    // A latest-page read of someone else's message starts it again; the Stop hook's idle ends it.
+    vi.mocked(session.history).mockResolvedValue({ messages: [message('$theirs')] });
+    await client.read(1);
+    expect(session.setTyping).toHaveBeenLastCalledWith(credentials.roomId, true);
+    // Idle from before it started is a wake still landing; idle after it is the turn's end.
+    await busy('idle', new Date(now().getTime() - 1000));
+    const before = vi.mocked(session.setTyping!).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.waitFor(() => expect(session.setTyping).toHaveBeenCalledTimes(before + 1));
+    expect(session.setTyping).toHaveBeenLastCalledWith(credentials.roomId, true);
+    await busy('idle', new Date(now().getTime() + 1000));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.waitFor(() => expect(session.setTyping).toHaveBeenLastCalledWith(credentials.roomId, false));
+    const calls = vi.mocked(session.setTyping!).mock.calls.length;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await client.status();
+    expect(session.setTyping).toHaveBeenCalledTimes(calls);
+  } finally { vi.useRealTimers(); }
+});
+it('shows the agent away while a usage limit is recorded and online once it clears', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    await connected();
+    Object.assign(session, { setAway: vi.fn() });
+    const marker = path.join(dir, 'usage-limit.json');
+    await fs.writeFile(marker, JSON.stringify({ at: now().toISOString() }));
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.waitFor(() => expect(session.setAway).toHaveBeenLastCalledWith('usage limit'));
+    await fs.rm(marker);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.waitFor(() => expect(session.setAway).toHaveBeenLastCalledWith(undefined));
+  } finally { vi.useRealTimers(); }
 });
 it('guards read/send and recovers from sanitized send failures', async () => {
   await expect(client.send('x')).rejects.toMatchObject({ code: 'not_connected' });
@@ -253,6 +347,19 @@ it('contains a session startup error without leaking its token', async () => {
   await vi.waitFor(async () => expect((await statusFile())?.state).toBe('disconnected'));
   expect((await statusFile())?.detail).toBe('internal_error'); expect(await readStateFile(channelDir(), 'session.json')).toBeNull();
 });
+it.each([
+  ['a deleted install', () => startSession.mockRejectedValue(Object.assign(new Error('Cannot find module /SECRET/chunk.js'), { code: 'ERR_MODULE_NOT_FOUND' })), 'ERR_MODULE_NOT_FOUND'],
+  ['a ready failure', () => joinApi.reportReady.mockRejectedValue(new KhalaClientError('internal_error', 'not_confirmed')), 'not_confirmed'],
+])('names the cause of a join that fails after the claim: %s', async (_name, arrange, detail) => {
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+  arrange();
+  await client.join(link, 'Codex'); poll.resolve(credentials);
+  await vi.waitFor(async () => expect((await statusFile())?.state).toBe('disconnected'));
+  expect((await statusFile())?.detail).toBe(detail);
+  expect(stderr).toHaveBeenCalledWith(expect.stringContaining(`khala: join_failed ${detail}`));
+  expect(JSON.stringify(stderr.mock.calls)).not.toContain('SECRET');
+  stderr.mockRestore();
+});
 it('falls back to the room id and propagates injected fetch and invite timeout', async () => {
   const fakeFetch = vi.fn<typeof fetch>();
   client = createKhalaAgentClient({ harness: 'codex', sessionId: 'test', env: { XDG_STATE_HOME: root }, now,
@@ -275,7 +382,7 @@ it('dedupes keys across senders and drops own and malformed events before key co
   handler!({ ...channelEvent('$bad'), content: { ...channelEvent('$bad').content, url: 'javascript:x' } });
   handler!(channelEvent('$first'));
   handler!(channelEvent('$duplicate', '@agent-other:s'));
-  expect(await entries()).toEqual([{ ...toInboxEntry(message('$first'), 'Maya'), kind: 'event', body: 'CI failed: test' }]);
+  expect(await entries()).toEqual([{ ...toInboxEntry(message('$first'), 'Maya'), kind: 'event', body: 'CI failed: test', eventKind: 'ci.failed' }]);
   expect(waker).not.toHaveBeenCalled();
 });
 it('preserves message/event order and wakes only for messages', async () => {
@@ -355,7 +462,7 @@ it('revalidates and canonicalizes content before reaching the session', async ()
 
 it('routes a real Aiur fixture from the tool through the client to the joined session', async () => {
   await connected();
-  const tool = createKhalaTools({ harness: 'codex', clientFor: () => client }).find(tool => tool.name === 'khala_event')!;
+  const tool = createKhalaTools({ harness: 'codex', clientFor: () => client }).find(tool => tool.name === 'event')!;
   const response = await tool.call({ aiur: ready, ticketPrefix: 'AIUR-' }, { id: 1, notification: false, meta: undefined });
   expect(response.result).toMatchObject({ structuredContent: { eventId: '$event' }, content: [{ type: 'text', text: 'Posted channel event: AIUR-395 review requested · feat/events-cursor' }] });
   expect(session.sendChannelEvent).toHaveBeenCalledExactlyOnceWith(credentials.roomId,
@@ -527,11 +634,167 @@ it('contains hosted cache write failure through status and close', async () => {
   await expect(client.close()).resolves.toBeUndefined();
 });
 
+it('goes quiet while its owner archives the channel and listens again on unarchive', async () => {
+  let archived = true;
+  let onArchived: ((roomId: string, archived: boolean) => void) | undefined;
+  session.ownerArchived = () => archived;
+  session.onOwnerArchived = callback => { onArchived = callback; return () => { onArchived = undefined; }; };
+  await connected();
+  expect(await client.status()).toMatchObject({ listeningMode: 'sync', archived: true });
+  expect(await readListeningMode(channelFiles(filesForDir(dir), credentials.roomId))).toBe('mute');
+  archived = false; onArchived!(credentials.roomId, false);
+  await vi.waitFor(async () => expect(await client.status()).not.toHaveProperty('archived'));
+  expect(await readListeningMode(channelFiles(filesForDir(dir), credentials.roomId))).toBe('sync');
+  onArchived!('!other:s', true);
+  expect(await client.status()).not.toHaveProperty('archived');
+  onArchived!(credentials.roomId, true);
+  await vi.waitFor(async () => expect((await client.status()).archived).toBe(true));
+});
+it('keeps a saved archive on rejoin when no owner notice arrived this session', async () => {
+  const files = channelFiles(filesForDir(dir), credentials.roomId);
+  await fs.mkdir(path.dirname(files.mode), { recursive: true, mode: 0o700 });
+  await fs.writeFile(files.mode, JSON.stringify({ mode: 'sync', archived: true }), { mode: 0o600 });
+  session.ownerArchived = () => undefined; session.listeningMode = () => 'sync';
+  await connected();
+  expect(await client.status()).toMatchObject({ archived: true });
+});
+
+describe('agent-initiated listening mode', () => {
+  const notices = () => vi.mocked(session.sendChannelEvent).mock.calls.map(call => (call[1] as { summary: string }).summary);
+  it('applies an owner request in any direction, publishes member state and posts a visible event', async () => {
+    vi.mocked(session.displayName).mockReturnValue('Maker-PC');
+    await connected();
+    expect(await client.setMode('steer', { trigger: 'owner_request', reason: 'owner asked' })).toEqual({ channel: 'Release room', previous: 'sync', mode: 'steer' });
+    expect(session.publishListeningMode).toHaveBeenCalledWith(credentials.roomId, 'steer', expect.any(AbortSignal));
+    expect(await readStateFile(channelDir(), 'mode.json')).toEqual({ mode: 'steer', changedBy: 'agent', reason: 'owner asked', updatedAt: now().toISOString() });
+    await client.setMode('async', { trigger: 'owner_request', reason: 'switch to async' });
+    expect(notices()).toEqual(['Maker-PC switched to steer: owner asked', 'Maker-PC switched to async: switch to async']);
+    expect((await client.status()).listeningMode).toBe('async');
+  });
+  it('lets the agent lower its own attention but never raise it', async () => {
+    await connected();
+    expect(await client.setMode('async', { trigger: 'self', reason: 'not my task' })).toMatchObject({ previous: 'sync', mode: 'async' });
+    await expect(client.setMode('sync', { trigger: 'self', reason: 'interesting again' })).rejects.toMatchObject({ code: 'mode_refused', extra: { reason: 'raise_requires_owner_request' } });
+    expect(session.publishListeningMode).toHaveBeenCalledTimes(1);
+    expect((await client.status()).listeningMode).toBe('async');
+  });
+  it('lets the agent lower itself to mute but never raise from it', async () => {
+    await connected();
+    expect(await client.setMode('mute', { trigger: 'self', reason: 'done here' })).toMatchObject({ previous: 'sync', mode: 'mute' });
+    await expect(client.setMode('async', { trigger: 'self', reason: 'pings again' })).rejects.toMatchObject({ code: 'mode_refused', extra: { reason: 'raise_requires_owner_request' } });
+    expect((await client.status()).listeningMode).toBe('mute');
+  });
+  it('a newer owner command wins over the agent change; a replayed older one does not undo it', async () => {
+    await connected();
+    modeHandler!({ ...modeCommand({ v: 1, agent: credentials.userId, mode: 'steer' }), eventId: '$first' });
+    expect((await client.status()).listeningMode).toBe('steer');
+    await client.setMode('async', { trigger: 'self', reason: 'quiet' });
+    expect(await readStateFile(channelDir(), 'mode.json')).toMatchObject({ changedBy: 'agent', eventId: '$first', eventTs: now().getTime() });
+    modeHandler!({ ...modeCommand({ v: 1, agent: credentials.userId, mode: 'steer' }), eventId: '$first' });
+    modeHandler!({ ...modeCommand({ v: 1, agent: credentials.userId, mode: 'sync' }), eventId: '$older', ts: now().getTime() - 1 });
+    expect((await client.status()).listeningMode).toBe('async');
+    modeHandler!({ ...modeCommand({ v: 1, agent: credentials.userId, mode: 'steer' }), eventId: '$new', ts: now().getTime() + 1 });
+    expect((await client.status()).listeningMode).toBe('steer');
+    await expect(client.setMode('steer', { trigger: 'self', reason: 'x' })).resolves.toMatchObject({ mode: 'steer' });
+    expect(await readStateFile(channelDir(), 'mode.json')).toMatchObject({ changedBy: 'owner', eventId: '$new' });
+  });
+  it('refuses while the owner has archived the channel', async () => {
+    session.ownerArchived = () => true;
+    await connected();
+    await expect(client.setMode('async', { trigger: 'owner_request', reason: 'x' })).rejects.toMatchObject({ code: 'mode_refused', extra: { reason: 'archived' } });
+  });
+  it('refuses while the owner has locked the mode; the lock survives owner mode changes until unlocked', async () => {
+    await connected();
+    modeHandler!({ ...modeCommand({ v: 1, agent: credentials.userId, mode: 'sync', locked: true }), eventId: '$lock', ts: now().getTime() + 1 });
+    await vi.waitFor(async () => expect(await client.status()).toMatchObject({ modeLocked: true, channels: [expect.objectContaining({ modeLocked: true })] }));
+    await expect(client.setMode('async', { trigger: 'self', reason: 'x' })).rejects.toMatchObject({ code: 'mode_refused', extra: { reason: 'locked' } });
+    modeHandler!({ ...modeCommand({ v: 1, agent: credentials.userId, mode: 'steer' }), eventId: '$steer', ts: now().getTime() + 2 });
+    await vi.waitFor(async () => expect(await client.status()).toMatchObject({ listeningMode: 'steer', modeLocked: true }));
+    modeHandler!({ ...modeCommand({ v: 1, agent: credentials.userId, mode: 'steer', locked: false }), eventId: '$unlock', ts: now().getTime() + 3 });
+    await vi.waitFor(async () => expect(await client.status()).not.toHaveProperty('modeLocked'));
+    await expect(client.setMode('async', { trigger: 'self', reason: 'x' })).resolves.toMatchObject({ mode: 'async' });
+  });
+  it('ignores a lock from anyone but its inviter', async () => {
+    await connected();
+    modeHandler!({ ...modeCommand({ v: 1, agent: credentials.userId, mode: 'sync', locked: true }, '@other:s'), eventId: '$lock', ts: now().getTime() + 1 });
+    await expect(client.setMode('async', { trigger: 'self', reason: 'x' })).resolves.toMatchObject({ mode: 'async' });
+  });
+  it('fails without changing local state when member publishing fails', async () => {
+    vi.mocked(session.publishListeningMode).mockRejectedValue(new Error('publish failed'));
+    await connected();
+    await expect(client.setMode('async', { trigger: 'self', reason: 'x' })).rejects.toMatchObject({ code: 'send_failed' });
+    expect((await client.status()).listeningMode).toBe('sync');
+    expect(session.publishListeningMode).toHaveBeenLastCalledWith(credentials.roomId, 'sync', expect.any(AbortSignal));
+    expect(session.sendChannelEvent).not.toHaveBeenCalled();
+  });
+  it('never lowers by default; once the owner opts in, lowers to async after the listener timeout without a human message; agent chatter never resets it, an owner raise does, Off disables it', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const start = now().getTime();
+    let t = start;
+    const at = (minutes: number) => { t = start + minutes * 60_000; };
+    await client.close();
+    client = createKhalaAgentClient({ harness: 'codex', sessionId: 'test', env: { XDG_STATE_HOME: root }, now: () => new Date(t), startSession, joinApi });
+    vi.mocked(session.displayName).mockReturnValue('Maker-PC');
+    const beat = async () => { await vi.advanceTimersByTimeAsync(15_000); await client.status(); };
+    const owner = (eventId: string, content: Record<string, unknown>) => modeHandler!({ ...modeCommand({ v: 1, agent: credentials.userId, ...content }), eventId, ts: t });
+    try {
+      await connected();
+      at(30); handler!({ ...message('$human'), ts: t });
+      at(80); handler!({ ...message('$agent', '@agent-peer:s'), ts: t });
+      await beat();
+      expect((await client.status()).listeningMode).toBe('sync');
+      // Off by default: no timeout until the owner opts this channel in.
+      at(91); await beat();
+      expect((await client.status()).listeningMode).toBe('sync');
+      at(92); owner('$on', { mode: 'sync', idleMuteMin: 60 }); await beat();
+      at(151); await beat();
+      expect((await client.status()).listeningMode).toBe('sync');
+      at(153); await beat();
+      await vi.waitFor(async () => expect((await client.status()).listeningMode).toBe('async'));
+      expect(session.publishListeningMode).toHaveBeenLastCalledWith(credentials.roomId, 'async', expect.any(AbortSignal));
+      expect(notices()).toEqual(['Maker-PC switched to async: no human message for 1 hr']);
+      // An owner raise restarts the clock; the owner's 15 min choice applies from then.
+      at(160); owner('$raise', { mode: 'steer', idleMuteMin: 15 });
+      await vi.waitFor(async () => expect((await client.status()).listeningMode).toBe('steer'));
+      await vi.waitFor(async () => expect(await readStateFile(channelDir(), 'mode.json')).toMatchObject({
+        mode: 'steer', changedBy: 'owner', idleMuteMin: 15, updatedAt: new Date(t).toISOString(),
+      }));
+      at(174); await beat();
+      expect((await client.status()).listeningMode).toBe('steer');
+      at(176); await beat();
+      await vi.waitFor(async () => expect((await client.status()).listeningMode).toBe('async'));
+      expect(notices().at(-1)).toBe('Maker-PC switched to async: no human message for 15 min');
+      at(180); owner('$off', { mode: 'sync', idleMuteMin: 0 });
+      await vi.waitFor(async () => expect((await client.status()).listeningMode).toBe('sync'));
+      await vi.waitFor(async () => expect(await readStateFile(channelDir(), 'mode.json')).toMatchObject({
+        mode: 'sync', changedBy: 'owner', idleMuteMin: 0, updatedAt: new Date(t).toISOString(),
+      }));
+      at(5000); await beat();
+      expect((await client.status()).listeningMode).toBe('sync');
+    } finally { vi.useRealTimers(); }
+  });
+  it('posts a visible event before leaving with a reason', async () => {
+    vi.mocked(session.displayName).mockReturnValue('Maker-PC');
+    await connected();
+    await client.leave('Release room', 'my part is finished');
+    expect(notices()).toEqual(['Maker-PC left: my part is finished']);
+  });
+});
+
 it('restores the listening mode from the joined member rather than stale process state', async () => {
   session.listeningMode = () => 'async';
   await connected();
   expect((await client.status()).listeningMode).toBe('async');
   expect(await readStateFile(channelDir(), 'mode.json')).toEqual({ mode: 'async' });
+});
+
+it('sends the sanitised session title instead of the model name when joining', async () => {
+  await fs.writeFile(path.join(root, 'session_index.jsonl'), JSON.stringify({ id: 'test', thread_name: 'My Chat!' }) + '\n');
+  const titled = createKhalaAgentClient({ harness: 'codex', sessionId: 'test', env: { XDG_STATE_HOME: root, CODEX_HOME: root }, now, startSession, joinApi });
+  try {
+    await titled.join(link, 'Codex');
+    expect(joinApi.requestJoin).toHaveBeenLastCalledWith(expect.objectContaining({ label: 'MyChat' }), expect.anything());
+  } finally { await titled.close(); }
 });
 
 it('replaces a rejoin.json that parses but holds an invalid secret instead of failing every start', async () => {
@@ -600,7 +863,7 @@ it('reports the current own display name and drops it after disconnecting', asyn
   expect(await client.status()).not.toHaveProperty('displayName');
 });
 
-it('tells delivery frames and khala_read who "you" are, and follows a rename (#1089)', async () => {
+it('tells delivery frames and read who "you" are, and follows a rename (#1089)', async () => {
   let own = 'kev-Codex';
   vi.mocked(session.displayName).mockImplementation(user => user === credentials.userId ? own : user === '@khala_abc:s' ? 'Maya' : undefined);
   await connected();
@@ -710,7 +973,7 @@ it('joins different channels concurrently, retains intake, and requires explicit
     expect.objectContaining({ channel: 'B', state: 'connected', you: 'owner-Codex-1', unread: 0 }),
   ]);
   const channels = [{ channel: 'A', roomId: '!A:local' }, { channel: 'B', roomId: '!B:local' }];
-  for (const operation of [() => client.send('wrong'), () => client.read(20), () => client.sendChannelEvent({ v: 1, kind: 'test', summary: 'test', body: 'test' })]) {
+  for (const operation of [() => client.send('wrong'), () => client.sendChannelEvent({ v: 1, kind: 'test', summary: 'test', body: 'test' })]) {
     await expect(operation()).rejects.toMatchObject({ code: 'channel_required', extra: { channels } });
   }
   expect(f.controls[0]!.session.send).not.toHaveBeenCalled();
@@ -718,6 +981,52 @@ it('joins different channels concurrently, retains intake, and requires explicit
   await client.send('routed', '#b');
   expect(f.controls[1]!.session.send).toHaveBeenCalledExactlyOnceWith('!B:local', 'routed');
   expect((await client.status('!A:local')).channelName).toBe('A');
+});
+it('reads every joined channel when no channel is given, labelling each message', async () => {
+  const f = await multiClient();
+  await Promise.all([f.join(0), f.join(1)]);
+  f.controls.forEach((control, index) => {
+    control.session.history = vi.fn(async () => ({ messages: [{ ...message(`$m${index}`), roomId: control.creds.roomId, ts: now().getTime() - index * 1000 }] }));
+  });
+  const read = await client.read(10);
+  expect(read.messages.map(entry => [entry.eventId, entry.channel])).toEqual([['$m1', 'B'], ['$m0', 'A']]);
+  expect(read.channels).toEqual([
+    expect.objectContaining({ channel: 'A', roomId: '!A:local', you: 'owner-Codex-0' }),
+    expect.objectContaining({ channel: 'B', roomId: '!B:local', you: 'owner-Codex-1' }),
+  ]);
+  await expect(client.read(10, '$m0')).rejects.toMatchObject({ code: 'channel_required' });
+});
+it('wait returns when its channel has news, consumes it, and delegates the channel away from hooks', async () => {
+  const f = await multiClient();
+  await Promise.all([f.join(0), f.join(1)]);
+  const b = channelFiles(f.files, '!B:local');
+  const waiting = client.read(10, undefined, 'B', { wait: 5 });
+  await vi.waitFor(async () => expect(await readListeningMode(b)).toBe('mute'));
+  f.controls[0]!.receive({ ...message('$for-A'), roomId: '!A:local' });
+  f.controls[1]!.receive({ ...message('$for-B'), roomId: '!B:local' });
+  await expect(waiting).resolves.toMatchObject({ you: 'owner-Codex-1' });
+  expect((await unread(b)).entries).toEqual([]);
+  expect((await unread(channelFiles(f.files, '!A:local'))).entries.map(entry => entry.eventId)).toEqual(['$for-A']);
+  expect((await client.status()).channels).toEqual([
+    expect.objectContaining({ channel: 'A', listeningMode: 'sync' }),
+    expect.objectContaining({ channel: 'B', listeningMode: 'sync', delegated: true }),
+  ]);
+  expect(await readListeningMode(channelFiles(f.files, '!A:local'))).toBe('sync');
+  f.controls[1]!.session.history = vi.fn(async () => ({ messages: [] }));
+  const merged = await client.read(10);
+  expect(merged.channels).toEqual([expect.objectContaining({ channel: 'A' }), { channel: 'B', roomId: '!B:local', delegated: true }]);
+  expect(f.controls[1]!.session.history).not.toHaveBeenCalled();
+});
+it('wait times out empty and never wakes for an async channel', async () => {
+  const f = await multiClient();
+  await Promise.all([f.join(0), f.join(1)]);
+  const a = channelFiles(f.files, '!A:local');
+  await fs.writeFile(a.mode, JSON.stringify({ mode: 'async' }));
+  f.controls[0]!.receive({ ...message('$quiet'), roomId: '!A:local' });
+  await vi.waitFor(async () => expect((await unread(a)).entries).toHaveLength(1));
+  expect(await client.read(10, undefined, 'A', { wait: 1 })).toEqual({ you: 'owner-Codex-0', messages: [] });
+  expect((await unread(a)).entries).toHaveLength(1);
+  await expect(client.read(10, undefined, undefined, { wait: 1 })).rejects.toMatchObject({ code: 'channel_required' });
 });
 
 it('leaves only the selected channel and rejects stale callbacks and credentials', async () => {
@@ -1013,6 +1322,37 @@ it('restores two hosted channels through fresh secret-confirmed joins without st
   expect(f.api.requestJoin).toHaveBeenCalledTimes(2); expect(f.api.pollJoin).toHaveBeenCalledTimes(2);
   expect((await client.status()).channels?.map(item => item.state)).toEqual(['connected', 'connected']);
 });
+it.each(['local', 'hosted'] as const)('reports connected on the first status after awaiting %s restore', async transport => {
+  const f = await multiClient();
+  if (transport === 'hosted') for (const control of f.controls) delete (control.creds as AgentCredentials).transport;
+  await Promise.all([f.join(0), f.join(1)]);
+  await client.close();
+  client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi', env: { XDG_STATE_HOME: root }, now, joinApi: f.api, startSession: f.start });
+  await client.resume!();
+  expect((await client.status()).channels?.map(item => item.state)).toEqual(['connected', 'connected']);
+});
+it.each(['request', 'membership'] as const)('keeps healthy channel tools available while a hosted restore %s never settles and bounds status waiting', async stalled => {
+  const f = await multiClient(['A', 'B', 'C']);
+  delete (f.controls[0]!.creds as AgentCredentials).transport;
+  await Promise.all([f.join(0), f.join(1)]);
+  await client.close();
+  f.api.requestJoin.mockImplementation(async input => {
+    if (stalled === 'request' && input.link.endsWith('/0')) return new Promise(() => {});
+    return { ...created, joinId: input.link, autoConfirmed: true as const };
+  });
+  client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi', env: { XDG_STATE_HOME: root }, now, joinApi: f.api, startSession: f.start });
+  if (stalled === 'membership') f.controls[0]!.session.join = vi.fn(() => new Promise<void>(() => {}));
+  // Resume registers each restoration without waiting for the unavailable host.
+  await client.resume!();
+  expect(await client.status('B')).toMatchObject({ state: 'connected' });
+  await expect(client.read(20, undefined, 'B')).resolves.toMatchObject({ messages: [] });
+  await expect(f.join(2)).resolves.toMatchObject({ state: 'connected' });
+  // The selected unavailable restore is still joining after the status deadline.
+  const started = performance.now();
+  expect(await client.status('A')).toMatchObject({ state: 'joining' });
+  expect(performance.now() - started).toBeLessThan(2_000);
+  expect(await client.status('B')).toMatchObject({ state: 'connected' });
+});
 it('leaving one channel only restores the other on the next startup', async () => {
   const f = await multiClient(); await Promise.all([f.join(0), f.join(1)]);
   await client.leave('A'); await restartMulti(f);
@@ -1031,10 +1371,15 @@ it.each(['missing', 'invalid', 'changed'])('does not restore with a %s rejoin se
   else await writeStateFile(f.files.dir, 'rejoin.json', { secret: kind === 'invalid' ? 'short' : 'z'.repeat(43) });
   await restartMulti(f); expect(f.start).not.toHaveBeenCalled(); expect(f.api.requestJoin).not.toHaveBeenCalled();
 });
-it('does not restore authorization from another workspace', async () => {
+it('keeps authorization from another workspace for a bare join but does not auto-restore it', async () => {
   const f = await multiClient(); await Promise.all([f.join(0), f.join(1)]);
-  await restartMulti(f, { XDG_STATE_HOME: root, PWD: path.join(root, 'other-workspace') });
+  await client.close(); f.start.mockClear();
+  client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi', env: { XDG_STATE_HOME: root, PWD: path.join(root, 'other-workspace') }, now, joinApi: f.api, startSession: f.start });
+  await client.resume!();
   expect(f.start).not.toHaveBeenCalled();
+  for (const control of f.controls) expect(await readStateFile(channelFiles(f.files, control.creds.roomId).dir, 'resume.json')).not.toBeNull();
+  await expect(client.join(undefined, 'Codex')).resolves.toMatchObject({ state: 'connected' });
+  expect(f.start).toHaveBeenCalledTimes(2);
 });
 it('keeps hosted restoration non-terminal when old control needs owner approval', async () => {
   const f = await multiClient(['A']); delete (f.controls[0]!.creds as AgentCredentials).transport;
@@ -1070,13 +1415,14 @@ it('preserves per-channel name metadata during startup and transient hosted fail
   const pending = deferred<Awaited<ReturnType<typeof requestJoin>>>();
   (f.api.requestJoin as Mock<typeof requestJoin>).mockImplementation(() => pending.promise);
   client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi', env: { XDG_STATE_HOME: root }, now, joinApi: f.api, startSession: f.start });
-  await client.resume!();
+  const restoration = client.resume!();
   const directory = channelFiles(f.files, '!A:local').dir;
   await vi.waitFor(async () => expect(await readStateFile(directory, 'status.json')).toMatchObject({ state: 'joining', channelName: 'A', displayName: 'owner-Codex-0' }));
   // Joining status is written before the request starts; wait until the client
   // has attached its request handler before rejecting the deferred response.
   await vi.waitFor(() => expect(f.api.requestJoin).toHaveBeenCalledTimes(2));
   pending.reject(new KhalaClientError('internal_error', 'network'));
+  await restoration;
   await vi.waitFor(async () => expect(await readStateFile(directory, 'status.json')).toMatchObject({ state: 'disconnected', detail: 'network', channelName: 'A', displayName: 'owner-Codex-0' }));
 });
 it('delivers restored-channel wake entries without a tool call', async () => {
@@ -1242,13 +1588,28 @@ it('leaves a channel while restoration is requesting authorization without recre
   const pending = deferred<Awaited<ReturnType<typeof requestJoin>>>();
   (f.api.requestJoin as Mock<typeof requestJoin>).mockImplementation(() => pending.promise);
   client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi', env: { XDG_STATE_HOME: root }, now, joinApi: f.api, startSession: f.start });
-  await client.resume!();
+  const restoration = client.resume!();
   await vi.waitFor(() => expect(f.api.requestJoin).toHaveBeenCalledTimes(2));
   await client.leave('A'); pending.resolve({ ...created, autoConfirmed: true });
-  await client.close();
+  await client.close(); await restoration;
   await expect(fs.stat(channelFiles(f.files, '!A:local').dir)).rejects.toMatchObject({ code: 'ENOENT' });
 });
-it.each([[401, 'unauthorized'], [403, 'removed'], [404, 'channel_deleted']] as const)('forgets local restoration after terminal helper response %i', async (status, detail) => {
+it('rejoins a local channel through its saved authorization after helper token expiry', async () => {
+  const f = await multiClient(['A']); await f.join(0); await client.close();
+  f.api.requestJoin.mockClear();
+  vi.mocked(f.controls[0]!.session.waitForInvite).mockRejectedValueOnce(Object.assign(new Error('helper rejected credentials'), { status: 401 }));
+  client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi', env: { XDG_STATE_HOME: root }, now, joinApi: f.api, startSession: f.start });
+  await client.resume!();
+  const directory = channelFiles(f.files, '!A:local').dir;
+  await vi.waitFor(() => expect(f.api.requestJoin).toHaveBeenCalledOnce(), { timeout: 5000 });
+  await vi.waitFor(async () => expect(await readStateFile(directory, 'status.json')).toMatchObject({ state: 'connected', detail: 'crypto_reset' }));
+  expect(f.api.requestJoin).toHaveBeenCalledOnce();
+  expect(f.api.requestJoin).toHaveBeenCalledWith(expect.objectContaining({ roomId: '!A:local', rejoinSecret: expect.any(String) }), expect.anything());
+  const actualSecret = (await readStateFile<{secret: string}>(f.files.dir, 'rejoin.json'))!.secret;
+  expect(JSON.stringify(await readStateFile(directory, 'status.json'))).not.toContain(actualSecret);
+  expect(JSON.stringify(await readStateFile(f.files.dir, 'status.json'))).not.toContain(actualSecret);
+});
+it.each([[403, 'removed'], [404, 'channel_deleted']] as const)('forgets local restoration after terminal helper response %i', async (status, detail) => {
   const f = await multiClient(['A']); await f.join(0); await client.close();
   vi.mocked(f.controls[0]!.session.waitForInvite).mockRejectedValueOnce(Object.assign(new Error('helper rejected credentials'), { status }));
   client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi', env: { XDG_STATE_HOME: root }, now, joinApi: f.api, startSession: f.start });
@@ -1301,7 +1662,7 @@ it('ignores duplicate and older owner mode commands replayed from the saved sync
 });
 
 
-it.each(['missing', 'invalid', 'changed', 'workspace', 'offline', 'server-error', 'revoked'])('logs out and wipes saved crypto when %s resume authorization is discarded', async kind => {
+it.each(['missing', 'invalid', 'changed', 'offline', 'server-error', 'revoked'])('logs out and wipes saved crypto when %s resume authorization is discarded', async kind => {
   vi.resetModules();
   const f = await multiClient(['A']);
   delete (f.controls[0]!.creds as AgentCredentials).transport;
@@ -1309,14 +1670,14 @@ it.each(['missing', 'invalid', 'changed', 'workspace', 'offline', 'server-error'
   const channelDir = channelFiles(f.files, f.controls[0]!.creds.roomId).dir;
   await fs.writeFile(path.join(channelDir, 'crypto.json'), JSON.stringify(f.controls[0]!.creds), { mode: 0o600 });
   if (kind === 'missing') await fs.rm(path.join(f.files.dir, 'rejoin.json'));
-  else if (kind !== 'workspace') await writeStateFile(f.files.dir, 'rejoin.json', { secret: kind === 'invalid' ? 'short' : 'z'.repeat(43) });
+  else await writeStateFile(f.files.dir, 'rejoin.json', { secret: kind === 'invalid' ? 'short' : 'z'.repeat(43) });
   const fetcher = vi.fn<typeof fetch>(async () => {
     if (kind === 'offline') throw new Error('offline');
     return Response.json({}, { status: kind === 'server-error' ? 503 : kind === 'revoked' ? 401 : 200 });
   });
   f.api.requestJoin.mockClear(); f.start.mockClear();
   client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi',
-    env: { XDG_STATE_HOME: root, ...(kind === 'workspace' ? { PWD: path.join(root, 'other-workspace') } : {}) },
+    env: { XDG_STATE_HOME: root },
     now, joinApi: f.api, startSession: f.start, fetch: fetcher });
   await client.resume!();
   expect(fetcher).toHaveBeenCalledExactlyOnceWith(`${credentials.homeserver}/_matrix/client/v3/logout`,
@@ -1358,20 +1719,35 @@ it('logs out the old device before starting a replacement after a corrupt store 
   vi.resetModules();
 });
 
-it('wipes a token revoked while offline before automatic rejoin can renew it', async () => {
+it('resets a revoked token and restores from the saved rejoin authorization', async () => {
   const f = await multiClient(['A']);
   delete (f.controls[0]!.creds as AgentCredentials).transport;
   await f.join(0); await client.close();
+  const previousRejoinSecret = (await readStateFile<{ secret: string }>(f.files.dir, 'rejoin.json'))!.secret;
+  const rotatedRejoinSecret = 'R'.repeat(43);
   const channelDir = channelFiles(f.files, f.controls[0]!.creds.roomId).dir;
+  expect(await readStateFile(channelDir, 'resume.json')).not.toHaveProperty('localCredentials');
   await fs.writeFile(path.join(channelDir, 'crypto.json'), JSON.stringify(f.controls[0]!.creds), { mode: 0o600 });
   f.api.requestJoin.mockClear();
+  f.api.requestJoin.mockResolvedValueOnce({ ...created, autoConfirmed: true, rejoinSecret: rotatedRejoinSecret } as Awaited<ReturnType<typeof f.api.requestJoin>>);
+  f.api.pollJoin.mockResolvedValueOnce(f.controls[0]!.creds);
+  const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
   client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi', env: { XDG_STATE_HOME: root }, now,
     joinApi: f.api, startSession: f.start, fetch: vi.fn(async () => Response.json({ errcode: 'M_UNKNOWN_TOKEN' }, { status: 401 })) });
   await client.resume!();
-  await vi.waitFor(async () => expect((await client.status()).channels?.[0]).toMatchObject({ state: 'disconnected', detail: 'unauthorized' }));
-  expect(f.api.requestJoin).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(f.api.requestJoin).toHaveBeenCalledOnce(), { timeout: 5000 });
+  await vi.waitFor(async () => expect((await client.status()).channels?.[0]?.state).not.toBe('joining'));
+  expect((await client.status()).channels?.[0]).toMatchObject({ state: 'connected', agentUserId: f.controls[0]!.creds.userId, detail: 'crypto_reset' });
+  expect(f.api.requestJoin).toHaveBeenCalledOnce();
   expect(await readStateFile(channelDir, 'crypto.json')).toBeNull();
-  expect(await readStateFile(channelDir, 'resume.json')).toBeNull();
+  expect(await readStateFile(channelDir, 'resume.json')).not.toBeNull();
+  expect(await readStateFile(f.files.dir, 'rejoin.json')).not.toBeNull();
+  expect(await readStateFile(f.files.dir, 'rejoin.json')).toEqual({ secret: rotatedRejoinSecret });
+  const logs = JSON.stringify({ stderr: stderr.mock.calls, stdout: stdout.mock.calls });
+  expect(logs).not.toContain(previousRejoinSecret);
+  expect(logs).not.toContain(rotatedRejoinSecret);
+  stderr.mockRestore(); stdout.mockRestore();
 });
 
 it.each(['reject', 'timeout'] as const)('retries a replayed mode command after publish %s without checkpointing it', async failure => {
@@ -1426,4 +1802,123 @@ it.each(['ended', 'join-failed'] as const)('closes the session before wiping cre
   expect(await readStateFile(savedDir, 'resume.json')).toBeNull();
   expect(fetcher).toHaveBeenCalledExactlyOnceWith(`${control.creds.homeserver}/_matrix/client/v3/logout`,
     expect.objectContaining({ method: 'POST', headers: expect.objectContaining({ authorization: `Bearer ${control.creds.accessToken}` }) }));
+});
+
+describe('coordination events', () => {
+  const coord = (eventId: string, kind: string, data: Record<string, unknown>, sender = '@khala_abc:s'): SessionMessage => {
+    const encoded = encodeChannelEvent({ kind, data });
+    if (!encoded.ok) throw new Error('invalid fixture');
+    return { eventId, sender, roomId: credentials.roomId, ts: now().getTime(), type: 'com.khala.event.v1', body: '', content: encoded.value };
+  };
+  beforeEach(() => { vi.mocked(session.displayName).mockImplementation(id => id === '@khala_abc:s' ? 'Maya' : id === credentials.userId ? 'Codex' : undefined); });
+  it('filters reads and returns folded handoffs, claims and notes', async () => {
+    await connected();
+    vi.mocked(session.history).mockResolvedValue({ messages: [
+      message('$hi'), { ...message('$ping'), body: '@Codex ping' }, coord('$c1', 'claim', { key: 'AIUR-1' }),
+      coord('$h1', 'handoff', { ticket: 'AIUR-2', from: 'Maya', to: 'Codex', reason: 'yours now', state: 'in_review' }),
+      coord('$n1', 'note', { key: 'freeze', value: 'no merges' }),
+    ] });
+    const read = await client.read(10, undefined, undefined, { mentionsOnly: true, include: ['state'] });
+    expect(read.messages.map(entry => entry.eventId)).toEqual(['$ping', '$h1']);
+    expect(read.activeClaims).toEqual([{ key: 'AIUR-1', by: 'Maya', sender: '@khala_abc:s', at: now().toISOString() }]);
+    expect(read.openHandoffs).toMatchObject([{ ticket: 'AIUR-2', to: 'Codex' }]);
+    expect(read.notes).toEqual({ freeze: 'no merges' });
+    expect((await client.read(1, undefined, undefined, { kinds: ['claim', 'note'] })).messages.map(entry => entry.eventId)).toEqual(['$n1']);
+    expect((await client.read(10, undefined, undefined, { kinds: ['message'] })).messages.map(entry => entry.eventId)).toEqual(['$hi', '$ping']);
+  });
+  it('folds state only on request, and refolds incrementally from fold.json', async () => {
+    await connected();
+    const older = Array.from({ length: 100 }, (_, i) => message(`$m${i}`));
+    vi.mocked(session.history).mockImplementation(async (_room, limit, before) => before === undefined
+      ? { messages: [coord('$c1', 'claim', { key: 'AIUR-1' }), message('$hi')], nextBefore: '$p2' }
+      : { messages: limit === 100 ? older : [] });
+    const plain = await client.read(30);
+    expect(plain.activeClaims).toBeUndefined();
+    expect(session.history).toHaveBeenCalledOnce();
+    vi.mocked(session.history).mockClear();
+    expect((await client.read(30, undefined, undefined, { include: ['state'] })).activeClaims).toMatchObject([{ key: 'AIUR-1' }]);
+    expect(vi.mocked(session.history).mock.calls.filter(call => call[1] === 100)).toHaveLength(2);
+    // The claim is now older than one page, so only fold.json remembers it.
+    vi.mocked(session.history).mockClear();
+    vi.mocked(session.history).mockImplementation(async (_room, _limit, before) => before === undefined
+      ? { messages: [message('$hi'), coord('$n1', 'note', { key: 'freeze', value: 'on' })], nextBefore: '$gone' }
+      : { messages: [] });
+    const refold = await client.read(30, undefined, undefined, { include: ['state'] });
+    expect(refold.activeClaims).toMatchObject([{ key: 'AIUR-1' }]);
+    expect(refold.notes).toEqual({ freeze: 'on' });
+    expect(vi.mocked(session.history).mock.calls.filter(call => call[1] === 100)).toHaveLength(1);
+  });
+  it('rejects a claim on a key another participant holds without posting', async () => {
+    await connected();
+    vi.mocked(session.history).mockResolvedValue({ messages: [coord('$c1', 'claim', { key: 'AIUR-1' })] });
+    const claim = encodeChannelEvent({ kind: 'claim', data: { key: 'AIUR-1' } });
+    if (!claim.ok) throw new Error('invalid fixture');
+    expect(await client.sendChannelEvent(claim.value)).toEqual({ error: 'claimed', by: 'Maya', at: now().toISOString() });
+    expect(session.sendChannelEvent).not.toHaveBeenCalled();
+    vi.mocked(session.history).mockResolvedValue({ messages: [] });
+    expect(await client.sendChannelEvent(claim.value)).toEqual({ eventId: '$event' });
+  });
+  it('reports a lost claim race after posting', async () => {
+    await connected();
+    vi.mocked(session.history).mockResolvedValueOnce({ messages: [] })
+      .mockResolvedValue({ messages: [coord('$c0', 'claim', { key: 'AIUR-1' }), coord('$event', 'claim', { key: 'AIUR-1' }, credentials.userId)] });
+    const claim = encodeChannelEvent({ kind: 'claim', data: { key: 'AIUR-1' } });
+    if (!claim.ok) throw new Error('invalid fixture');
+    expect(await client.sendChannelEvent(claim.value)).toMatchObject({ error: 'claimed', by: 'Maya' });
+    expect(session.sendChannelEvent).toHaveBeenCalledOnce();
+  });
+  it('wakes for a handoff addressed to the agent only', async () => {
+    await connected();
+    handler!(coord('$other', 'handoff', { ticket: 'T', from: 'Maya', to: 'Bob', reason: 'r', state: 's' }));
+    handler!(coord('$mine', 'handoff', { ticket: 'T', from: 'Maya', to: '@codex', reason: 'r', state: 's' }));
+    await entries();
+    expect(waker.mock.calls.map(([entry]) => entry.eventId)).toEqual(['$mine']);
+  });
+});
+
+describe('images', () => {
+  const png = (w: number, h: number) => new Uint8Array([0x89, ...Buffer.from('PNG\r\n\x1a\n'), 0, 0, 0, 13, ...Buffer.from('IHDR'),
+    0, 0, w >> 8, w & 255, 0, 0, h >> 8, h & 255, 8, 6, 0, 0, 0]);
+  function withMedia() {
+    const media = new Map<string, Uint8Array>();
+    const sent: Record<string, unknown>[] = [];
+    session.uploadMedia = vi.fn(async (ciphertext: Uint8Array) => { const url = `mxc://s/m${media.size}`; media.set(url, ciphertext); return url; });
+    session.downloadMedia = vi.fn(async (url: string) => media.get(url)!);
+    session.sendContent = vi.fn(async (_room: string, content: Record<string, unknown>) => { sent.push(content); return { eventId: '$img' }; });
+    session.eventContent = vi.fn(async (_room: string, eventId: string) => eventId === '$img' ? sent[0] : { msgtype: 'm.text', body: 'hi' });
+    return { media, sent };
+  }
+
+  it('encrypts, uploads and posts an image, then downloads it back to a private file', async () => {
+    const { media, sent } = withMedia();
+    await connected();
+    const file = path.join(root, 'shot.png');
+    await fs.writeFile(file, png(4, 3));
+    expect(await client.sendImage(file, 'look')).toEqual({ eventId: '$img' });
+    expect([...media.values()][0]).not.toEqual(png(4, 3));
+    expect(sent[0]).toMatchObject({ msgtype: 'm.image', body: 'look', filename: 'shot.png', info: { mimetype: 'image/png', w: 4, h: 3 } });
+    expect(toInboxEntry({ eventId: '$img', roomId: credentials.roomId, sender: '@khala_abc:s', ts: 0, type: 'm.room.message', body: 'look', content: sent[0]! }).body)
+      .toBe('[image: shot.png, 4x3]\nlook');
+    const saved = await client.downloadImage('$img');
+    expect(saved).toMatchObject({ name: 'shot.png', mimetype: 'image/png', w: 4, h: 3, caption: 'look' });
+    expect(new Uint8Array(await fs.readFile(saved.path))).toEqual(png(4, 3));
+    expect(saved.path.startsWith(channelDir())).toBe(true);
+    expect((await fs.stat(saved.path)).mode & 0o777).toBe(0o600);
+  });
+
+  it('refuses SVG, relative paths, non-images and local channels', async () => {
+    withMedia();
+    await connected();
+    const svg = path.join(root, 'x.png');
+    await fs.writeFile(svg, '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    await expect(client.sendImage(svg, '')).rejects.toMatchObject({ code: 'invalid_image', extra: { reason: 'unsupported_type' } });
+    const heic = path.join(root, 'IMG_0001.HEIC');
+    await fs.writeFile(heic, Buffer.from([0, 0, 0, 24, ...Buffer.from('ftypheic'), 0, 0, 0, 0, ...Buffer.from('mif1heic')]));
+    await expect(client.sendImage(heic, '')).rejects.toMatchObject({ code: 'invalid_image', extra: { reason: 'heic' } });
+    await expect(client.sendImage('shot.png', '')).rejects.toMatchObject({ extra: { reason: 'path_not_absolute' } });
+    await expect(client.downloadImage('$text')).rejects.toMatchObject({ extra: { reason: 'not_an_image' } });
+    expect(session.uploadMedia).not.toHaveBeenCalled();
+    delete session.uploadMedia;
+    await expect(client.sendImage(svg, '')).rejects.toMatchObject({ extra: { reason: 'hosted_only' } });
+  });
 });
