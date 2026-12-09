@@ -14,10 +14,12 @@ const harness = createFakeChannelPort(params.has('empty'));
 const baseController = createTimelineController(harness.port, harness.roomId, { generation: 1, pageSize: params.has('sparse') ? 1 : params.has('busy') ? 50 : 20 });
 const controller = params.has('cached') ? baseController : { ...baseController, scanNameHistory: async () => {} };
 const hydrationStartedAt = performance.now();
+let firstPageAt: number | null = null;
 let hydrationSettledAt: number | null = null;
 let hydrationNotifications = 0;
 baseController.subscribe(() => {
   hydrationNotifications += 1;
+  if (firstPageAt === null && baseController.getSnapshot().phase === 'ready' && baseController.getSnapshot().items.length > 1) firstPageAt = performance.now();
   if (!baseController.isHydratingBacklog() && hydrationSettledAt === null) hydrationSettledAt = performance.now();
 });
 
@@ -29,7 +31,7 @@ declare global {
       hydratingBacklog: () => boolean;
       rows: () => number;
       items: () => number;
-      hydrationMetrics: () => Readonly<{ elapsedMs: number | null; notifications: number }>;
+      hydrationMetrics: () => Readonly<{ firstPageMs: number | null; elapsedMs: number | null; notifications: number }>;
       delayHistory: () => void;
       releaseHistory: () => void;
       showUnavailable: () => void;
@@ -50,7 +52,7 @@ window.__timelineHarness = {
   hydratingBacklog: baseController.isHydratingBacklog,
   rows: () => baseController.getSnapshot().rows?.length ?? 0,
   items: () => baseController.getSnapshot().items.length,
-  hydrationMetrics: () => ({ elapsedMs: hydrationSettledAt === null ? null : hydrationSettledAt - hydrationStartedAt, notifications: hydrationNotifications }),
+  hydrationMetrics: () => ({ firstPageMs: firstPageAt === null ? null : firstPageAt - hydrationStartedAt, elapsedMs: hydrationSettledAt === null ? null : hydrationSettledAt - hydrationStartedAt, notifications: hydrationNotifications }),
   delayHistory: harness.delayHistory,
   releaseHistory: harness.releaseHistory,
   showUnavailable: harness.showUnavailable,

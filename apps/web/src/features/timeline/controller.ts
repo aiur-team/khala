@@ -12,7 +12,7 @@ import { isCurrentGeneration, type OperationResult } from '@khala/contracts/mess
 import type { TimelinePhase } from './model';
 
 const DEFAULT_PAGE_SIZE = 50;
-/** Hydrate a bounded busy-channel backlog before presenting it; older history stays paginated. */
+/** Backfill a bounded busy-channel backlog after the first page renders; older history stays paginated. */
 export const INITIAL_BACKLOG_LIMIT = 500;
 
 /** Presentation-only projection; unavailable events have no authenticated participant or content. */
@@ -49,8 +49,9 @@ export interface TimelineController {
   subscribe(listener: () => void): () => void;
   /** Prepends one older page. A no-op once `dispose()` has run. */
   loadOlder(): Promise<OperationResult<TimelinePage, ChannelRejection> | null>;
-  /** Loads at most the newest 500 history rows before exposing the initial transcript. */
+  /** Loads the first history page, then backfills up to the newest 500 rows. Runs once per controller. */
   loadInitialBacklog(): Promise<void>;
+  /** True until the initial backlog has finished backfilling. */
   isHydratingBacklog(): boolean;
   /** Reads the permitted history for stable agent-name attribution without expanding visible pages. */
   scanNameHistory?(): Promise<void>;
@@ -75,8 +76,7 @@ export function createTimelineController(
   let nextCursor: string | null = null;
   let phase: TimelinePhase = 'loading';
   let hydratingBacklog = true;
-  let initialBacklogStarted = false;
-  let initialBacklogInFlight: Promise<void> | null = null;
+  let initialBacklog: Promise<void> | null = null;
   let newMessageCount = 0;
   let readerAtLatest = true;
   const countedUnavailable = new Set<EventId>();
@@ -105,7 +105,6 @@ export function createTimelineController(
   let itemsDirty = true;
   let cachedData: TimelineData | null = null;
   let dataDirty = true;
-  let suppressNotifications = false;
 
   const listeners = new Set<() => void>();
 
@@ -136,7 +135,7 @@ export function createTimelineController(
       })];
     const nameScan = nameScanFailure ? 'retryable' : nameScanReachedBoundary
       ? unavailableNameEvents.size > 0 ? 'unavailable' : 'ready' : 'checking';
-    cachedData = { phase: initialBacklogStarted && hydratingBacklog ? 'loading' : phase, items, rows, nameHistory, namesReady, nameScan,
+    cachedData = { phase, items, rows, nameHistory, namesReady, nameScan,
       nextCursor: hiddenOlder.length > 0 ? 'cached' : nextCursor, newMessageCount, membership };
 
     dataDirty = false;
@@ -146,7 +145,6 @@ export function createTimelineController(
   function notify(): void {
     dataDirty = true;
     if (disposed) return;
-    if (suppressNotifications) return;
     for (const listener of listeners) listener();
   }
 
@@ -225,10 +223,6 @@ export function createTimelineController(
 
   function loadOlder(): Promise<OperationResult<TimelinePage, ChannelRejection> | null> {
     if (disposed) return Promise.resolve(null);
-    // Deep-link reveal and viewport-fill effects can ask for history while the
-    // mount effect is hydrating. Let that single batch own the cursor; the
-    // final notification will retry any reveal against the complete backlog.
-    if (initialBacklogStarted && hydratingBacklog) return initialBacklogInFlight?.then(() => null) ?? Promise.resolve(null);
     if (inFlightLoadOlder) return inFlightLoadOlder;
     readingHistory = true;
     const request = (scanInFlight ? scanInFlight.then(() => performLoadOlder()) : performLoadOlder()).finally(() => {
@@ -240,30 +234,25 @@ export function createTimelineController(
   }
 
   function loadInitialBacklog(): Promise<void> {
-    if (disposed || !hydratingBacklog) return Promise.resolve();
-    if (initialBacklogInFlight) return initialBacklogInFlight;
-    initialBacklogStarted = true;
-    const run = (async () => {
-      suppressNotifications = true;
+    if (disposed) return Promise.resolve();
+    // Each page goes through loadOlder, so it waits for a name scan and its
+    // publication is marked as history rather than counted as new arrivals.
+    initialBacklog ??= (async () => {
       try {
         const backlogLimit = pageSize < DEFAULT_PAGE_SIZE ? pageSize : INITIAL_BACKLOG_LIMIT;
-        let loaded = 0;
-        do {
+        while (!disposed) {
           const requestedCursor = nextCursor;
-          const result = await performLoadOlder();
-          if (disposed || result === null || result.kind !== 'ok') break;
-          loaded = getSnapshot().items.length;
-          if (result.value.nextCursor === null || result.value.nextCursor === requestedCursor) break;
-        } while (nextCursor !== null && loaded < backlogLimit);
+          const result = await loadOlder();
+          // null means a cached page was revealed (or the controller was disposed).
+          if (result !== null && (result.kind !== 'ok' || result.value.nextCursor === requestedCursor)) break;
+          if ((hiddenOlder.length === 0 && nextCursor === null) || mergedItems().length >= backlogLimit) break;
+        }
       } finally {
         hydratingBacklog = false;
-        if (!historyDegraded && phase === 'loading') phase = 'ready';
-        suppressNotifications = false;
         notify();
       }
     })();
-    initialBacklogInFlight = run.finally(() => { initialBacklogInFlight = null; });
-    return initialBacklogInFlight;
+    return initialBacklog;
   }
 
   function isHydratingBacklog(): boolean {

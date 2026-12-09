@@ -38,7 +38,7 @@ test('Timeline renders attributed history, stays inert, reconciles sends and pre
     await page.getByText('No messages yet', { exact: true }).waitFor();
     assert.equal(await page.getByRole('status', { name: 'Loading earlier messages' }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Load earlier messages' }).count(), 0);
-    // A busy channel waits for bounded initial hydration, then remains pinned
+    // A busy channel shows its first page, backfills a bounded backlog, then remains pinned
     // after the reader jumps once; only a genuinely live arrival can restore
     // the arrow and unread pill.
     await page.goto(`${url}?busy`);
@@ -49,10 +49,13 @@ test('Timeline renders attributed history, stays inert, reconciles sends and pre
     assert.equal(busyCount, 501, `expected 500 backlog rows and one live row, got ${busyCount}; controller has ${await page.evaluate(() => JSON.stringify({ rows: window.__timelineHarness.rows(), items: window.__timelineHarness.items(), calls: window.__timelineHarness.historyCalls() }))}`);
     assert.equal(await page.evaluate(() => window.__timelineHarness.historyCalls()), 10);
     const hydrationMetrics = await page.evaluate(() => window.__timelineHarness.hydrationMetrics());
-    console.log(`500-row hydration: ${hydrationMetrics.elapsedMs} ms; ${hydrationMetrics.notifications} controller update`);
+    console.log(`500-row hydration: first page ${hydrationMetrics.firstPageMs} ms, settled ${hydrationMetrics.elapsedMs} ms; ${hydrationMetrics.notifications} controller updates`);
     assert.ok(hydrationMetrics.elapsedMs !== null && hydrationMetrics.elapsedMs < 5_000,
       `500-row hydration should settle under 5 s, observed ${hydrationMetrics.elapsedMs} ms`);
-    assert.equal(hydrationMetrics.notifications, 1, 'initial backlog publishes in one controller update');
+    assert.ok(hydrationMetrics.firstPageMs !== null && hydrationMetrics.firstPageMs < hydrationMetrics.elapsedMs,
+      'the first page renders before the backlog finishes backfilling');
+    // One update per page plus the end of backfill: bounded, never a trickle of single rows.
+    assert.ok(hydrationMetrics.notifications <= 11, `backlog updates: ${hydrationMetrics.notifications}`);
     await page.locator('.timeline__list').evaluate(list => { list.scrollTop = 0; list.dispatchEvent(new Event('scroll')); });
     const jump = page.getByRole('button', { name: 'Jump to latest' });
     await jump.waitFor();
