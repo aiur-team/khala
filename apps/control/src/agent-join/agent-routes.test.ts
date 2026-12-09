@@ -10,6 +10,7 @@ import { rejoinApprovalKey, rejoinIdentity, validRejoinApproval } from './rejoin
 const origin = 'https://khala.test';
 const secret = 'invitation-secret-with-more-than-32-bytes';
 const credentials = { homeserver: 'https://matrix.test', userId: '@agent:matrix.test', accessToken: 'token', deviceId: 'DEVICE', roomId: '!room:matrix.test' };
+const rotating = { 'content-type': 'application/json', 'x-khala-rejoin-rotation': '1' };
 function durableStores() {
   const namespaces = new Map<string, Map<string, { data: unknown; etag: string }>>();
   let revision = 0;
@@ -226,7 +227,7 @@ it('keeps rejoin retryable after a lost response, then invalidates the prior sec
     return (await f.store.read(rejoinApprovalKey(old.record.value.successorIdentity))).kind === 'record';
   } });
   const response = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST',
-    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) }));
+    headers: rotating, body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) }));
   expect(response.status).toBe(201);
   expect(autoConfirm).toHaveBeenCalledOnce();
   const result = await response.json() as AgentJoinCreated;
@@ -245,16 +246,16 @@ it('keeps rejoin retryable after a lost response, then invalidates the prior sec
   if (record.kind === 'found') expect(record.record).not.toHaveProperty('sealedInvite');
   // The first 201 was lost before the client saved it. Replaying the old secret returns
   // the same replacement, while preserving the old approval until that replacement is used.
-  const replay = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const replay = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: rotating,
     body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) }));
   expect(replay.status).toBe(201);
   expect((await replay.json() as AgentJoinCreated).rejoinSecret).toBe(result.rejoinSecret);
-  const useReplacement = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const useReplacement = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: rotating,
     body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret: result.rejoinSecret, label: 'Agent' }) }));
   expect(useReplacement.status).toBe(201);
   expect(await f.store.read(rejoinApprovalKey(identity))).toMatchObject({ kind: 'record', record: { value: { revoked: true } } });
   f.advance(24 * 60 * 60 * 1000 + 1);
-  const expiredRetry = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: { 'content-type': 'application/json' },
+  const expiredRetry = await handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: rotating,
     body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) }));
   expect(expiredRetry.status).toBe(404);
 });
@@ -282,7 +283,7 @@ it('lets concurrent retries of the same old secret converge on one replacement',
       { ...current.record, rejoinApproval: { ownerLabel: 'Agent', generation: 0 } }, 'race-approval')).kind === 'applied';
   } });
   const request = (ip: string) => new Request(`${origin}/api/agent/rejoin`, { method: 'POST', headers: {
-    'content-type': 'application/json', 'x-forwarded-for': ip,
+    ...rotating, 'x-forwarded-for': ip,
   }, body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) });
   const [left, right] = await Promise.all([handlers.rejoin(request('192.0.2.1')), handlers.rejoin(request('192.0.2.2'))]);
   expect(left.status).toBe(201);
@@ -295,6 +296,52 @@ it('lets concurrent retries of the same old secret converge on one replacement',
   expect(successor).toBeDefined();
   expect(await f.store.read(rejoinApprovalKey(successor!))).toMatchObject({ kind: 'record', record: { value: { generation: 1, previousIdentity: identity } } });
   expect(f.deps.announceRejoin).toHaveBeenCalledTimes(2);
+});
+async function legacyRejoinFixture(sessionId: string, rejoinSecret: string) {
+  const f = await fixture();
+  const identity = rejoinIdentity({ ...f.record, roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecretHash: hashPollSecret(rejoinSecret) });
+  if (!identity) throw Error('missing rejoin identity');
+  await f.store.compareAndSet({ key: rejoinApprovalKey(identity), expectedRevision: null, operationId: 'grant-legacy',
+    next: { value: { v: 1, ownerId: 'owner', ownerLabel: 'Agent', generation: 0 }, expiresAt: null } });
+  const handlers = createAgentJoinAgentHandlers({ ...f.deps, autoConfirm: async id => {
+    const read = await f.joins.read(id);
+    if (read.kind !== 'found') return false;
+    return (await f.joins.replace(id, read.revision, { ...read.record, ownerId: 'owner', agentUserId: credentials.userId, state: 'confirmed',
+      sealedCredentials: sealCredentials(secret, id, credentials), rejoinApproval: { ownerLabel: 'Agent', generation: 0 } }, 'confirm')).kind === 'applied';
+  } });
+  // Clients released before rotation send no rotation header and never save a returned secret.
+  const rejoin = (headers: Record<string, string> = { 'content-type': 'application/json' }) => handlers.rejoin(new Request(`${origin}/api/agent/rejoin`, {
+    method: 'POST', headers, body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId, rejoinSecret, label: 'Agent' }) }));
+  return { ...f, identity, rejoin };
+}
+it('keeps the secret of a client that does not ask for rotation, across rejoins more than a day apart', async () => {
+  const f = await legacyRejoinFixture('thread-legacy', 'L'.repeat(43));
+  const first = await f.rejoin();
+  expect(first.status).toBe(201);
+  expect(await first.json()).not.toHaveProperty('rejoinSecret');
+  const approval = await f.store.read(rejoinApprovalKey(f.identity));
+  expect(approval).toMatchObject({ kind: 'record', record: { value: { v: 1, ownerId: 'owner', generation: 0 } } });
+  if (approval.kind === 'record') expect(approval.record.value).not.toHaveProperty('successorIdentity');
+  f.advance(25 * 60 * 60 * 1000);
+  const second = await f.rejoin();
+  expect(second.status).toBe(201);
+  expect((await second.json() as AgentJoinCreated).autoConfirmed).toBe(true);
+  expect(f.deps.announceRejoin).toHaveBeenCalledTimes(2);
+});
+it('cancels a rotation still in grace when the client turns out not to save rotated secrets', async () => {
+  const f = await legacyRejoinFixture('thread-upgrade', 'U'.repeat(43));
+  // A rotation already started for this secret (as every rejoin did before the header), and the client ignored the new secret.
+  const rotated = await f.rejoin(rotating);
+  expect((await rotated.json() as AgentJoinCreated).rejoinSecret).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+  expect(await f.store.read(rejoinApprovalKey(f.identity))).toMatchObject({ kind: 'record', record: { value: { graceUntil: expect.any(String) } } });
+  f.advance(60 * 60 * 1000);
+  expect((await f.rejoin()).status).toBe(201);
+  const kept = await f.store.read(rejoinApprovalKey(f.identity));
+  if (kept.kind !== 'record') throw Error('missing approval');
+  expect(kept.record.value).not.toHaveProperty('graceUntil');
+  expect(kept.record.value).not.toHaveProperty('successorIdentity');
+  f.advance(25 * 60 * 60 * 1000);
+  expect((await f.rejoin()).status).toBe(201);
 });
 it('uses the channel-name fallback and handles ready write failures', async () => {
   const f = await fixture('claimed');

@@ -1,5 +1,5 @@
 import { isHarnessId } from '@khala/contracts/m1/harness';
-import { agentConfirmPagePath, decodeAgentRejoinRequest, validAgentSessionId, validAgentRejoinSecret, type Harness, type AgentJoinCreated } from '@khala/contracts/m1/agent-join';
+import { AGENT_REJOIN_ROTATION_HEADER, agentConfirmPagePath, decodeAgentRejoinRequest, validAgentSessionId, validAgentRejoinSecret, type Harness, type AgentJoinCreated } from '@khala/contracts/m1/agent-join';
 import { validateAgentName } from '@khala/contracts/messaging/agent-names';
 import { nextRejoinSecret, REJOIN_SECRET_GRACE_MS, rejoinApprovalKey, rejoinIdentity, validRejoinApproval, type RejoinApproval } from './rejoin';
 import { safeRead } from '../invitations/internal';
@@ -80,6 +80,7 @@ export function createAgentJoinAgentHandlers(deps: AgentJoinAgentDeps) {
     const decoded = decodeAgentRejoinRequest(body);
     if (!decoded.ok) return error('invalid_link', 400);
     const r = decoded.value;
+    const rotates = request.headers.get(AGENT_REJOIN_ROTATION_HEADER) === '1';
     const now = deps.clock();
     const identityRecord: JoinRecord = { joinId: 'AAAAAAAAAAAAAAAAAAAAAA', pollSecretHash: '0'.repeat(64), roomId: r.roomId,
       channelName: '', label: r.label, harness: r.harness, sessionId: r.sessionId, rejoinSecretHash: hashPollSecret(r.rejoinSecret),
@@ -105,6 +106,23 @@ export function createAgentJoinAgentHandlers(deps: AgentJoinAgentDeps) {
     if (latestApproval.kind !== 'record' || !validRejoinApproval(latestApproval.record.value) || latestApproval.record.value.revoked
       || latestApproval.record.value.ownerId !== approval.record.value.ownerId
       || latestApproval.record.value.graceUntil && Date.parse(latestApproval.record.value.graceUntil) <= deps.clock()) return await refuse();
+    const result: AgentJoinCreated = { autoConfirmed: true, joinId, pollSecret, confirmUrl: deps.origin + agentConfirmPagePath(joinId), expiresAt: record.expiresAt };
+    if (!rotates) {
+      // Clients released before rotation never save a rotated secret, so theirs must stay valid.
+      // A rotation still in grace (started before this client was recognised) is cancelled.
+      if (latestApproval.record.value.successorIdentity) {
+        const kept = { ...latestApproval.record.value }; delete kept.successorIdentity; delete kept.graceUntil;
+        const restored = await deps.store.compareAndSet({ key: oldKey, expectedRevision: latestApproval.record.revision,
+          operationId: `rejoin.keep.${joinId}`, next: { value: kept, expiresAt: null } });
+        if (restored.kind !== 'applied') {
+          const raced = await safeRead(deps.store, oldKey);
+          if (raced.kind !== 'record' || !validRejoinApproval(raced.record.value) || raced.record.value.revoked
+            || raced.record.value.ownerId !== approval.record.value.ownerId || raced.record.value.graceUntil) return await refuse();
+        }
+      }
+      if (!await deps.announceRejoin(approval.record.value.ownerId, r.roomId as RoomId, joinId, current.record.label)) return await refuse();
+      return json(result, 201);
+    }
     const nextSecret = nextRejoinSecret(deps.secret, identity, latestApproval.record.value.generation);
     const nextIdentity = rejoinIdentity({ ...identityRecord, rejoinSecretHash: hashPollSecret(nextSecret) });
     if (!nextIdentity) return await refuse();
@@ -153,7 +171,6 @@ export function createAgentJoinAgentHandlers(deps: AgentJoinAgentDeps) {
     }
     if (!await deps.announceRejoin(activeApproval.value.ownerId, r.roomId as RoomId, joinId, current.record.label)) return await refuse();
     // Deterministic within this approval generation, so a lost 201 can be retried.
-    const result: AgentJoinCreated = { autoConfirmed: true, joinId, pollSecret, confirmUrl: deps.origin + agentConfirmPagePath(joinId), expiresAt: record.expiresAt };
     return json({ ...result, rejoinSecret: nextSecret }, 201);
   });
   const poll = guarded('GET', async request => {
