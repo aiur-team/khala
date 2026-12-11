@@ -42,6 +42,43 @@ function runMinimalPath(args: string[], env: Record<string, string> = {}) {
   });
 }
 
+it('finds the pinned install from the plugin cache path when Claude omits its data directory', async () => {
+  const cachedLauncher = path.join(root, 'config with spaces/plugins/cache/khala-m1/khala', manifest.version, 'bin/khala');
+  await fs.mkdir(path.dirname(cachedLauncher), { recursive: true });
+  await fs.copyFile(launcher, cachedLauncher);
+  const pluginData = path.join(root, 'config with spaces/plugins/data/khala-khala-m1');
+  await script(path.join(pluginData, `npm-${manifest.version}`, 'bin/khala'), echo('pinned'));
+  await script(path.join(fakeBin, 'npx'), echo('npx'));
+  const result = spawnSync(cachedLauncher, ['watch', '--channel', 'abc'], {
+    encoding: 'utf8', env: { HOME: root, PATH: `${fakeBin}:/usr/bin:/bin` },
+  });
+  expect(result).toMatchObject({ status: 0, stdout: 'pinned:watch --channel abc' });
+  await script(path.join(data, `npm-${manifest.version}`, 'bin/khala'), echo('override'));
+  const explicit = spawnSync(cachedLauncher, ['watch'], {
+    encoding: 'utf8', env: { HOME: root, CLAUDE_PLUGIN_DATA: data, PATH: `${fakeBin}:/usr/bin:/bin` },
+  });
+  expect(explicit).toMatchObject({ status: 0, stdout: 'override:watch' });
+  const fallbackData = path.join(root, 'xdg/khala/claude-plugin');
+  await script(path.join(fallbackData, `npm-${manifest.version}`, 'bin/khala'), echo('fallback'));
+  const fallback = spawnSync(launcher, ['watch'], {
+    encoding: 'utf8', env: { HOME: root, XDG_DATA_HOME: path.join(root, 'xdg'), PATH: `${fakeBin}:/usr/bin:/bin` },
+  });
+  expect(fallback).toMatchObject({ status: 0, stdout: 'fallback:watch' });
+});
+
+it('fails the release check when the pinned package is absent or the registry is unavailable', async () => {
+  const sync = fileURLToPath(new URL('../../scripts/sync-release.mjs', import.meta.url));
+  const check = () => spawnSync(process.execPath, [sync, '--check-published'], {
+    encoding: 'utf8', env: { ...process.env, PATH: `${fakeBin}:/usr/bin:/bin` },
+  });
+  await script(path.join(fakeBin, 'npm'), `test "$*" = 'view ${manifest.name}@${manifest.version} version --registry=https://registry.npmjs.org/' || exit 2; echo '${manifest.version}'`);
+  expect(check().status).toBe(0);
+  await script(path.join(fakeBin, 'npm'), "echo 'not found' >&2; exit 1");
+  expect(check().status).not.toBe(0);
+  await script(path.join(fakeBin, 'npm'), "echo '0.0.0'");
+  expect(check().status).not.toBe(0);
+});
+
 it('prefers KHALA_BIN, then the pinned copy, then the pinned version through npx, never another khala on PATH', async () => {
   await script(path.join(fakeBin, 'npx'), echo('npx'));
   await script(path.join(fakeBin, 'npm'), 'echo "$*" >> "$NPM_LOG"');

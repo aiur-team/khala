@@ -13,9 +13,23 @@
 # KHALA_PACKAGE and KHALA_VERSION are written by packages/agent/scripts/sync-release.mjs
 # from packages/agent/npm/package.json; do not edit them by hand.
 KHALA_PACKAGE=khala-cli
-KHALA_VERSION=0.4.28
+KHALA_VERSION=0.4.29
 
 data="${CLAUDE_PLUGIN_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/khala/claude-plugin}"
+if [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
+  case "$0" in
+    */plugins/cache/*/*/*/bin/khala)
+      version_dir=${0%/bin/khala}
+      plugin_dir=${version_dir%/*}
+      marketplace_dir=${plugin_dir%/*}
+      cache_dir=${marketplace_dir%/*}
+      plugins_dir=${cache_dir%/*}
+      if [ "${cache_dir##*/}" = cache ] && [ "${plugins_dir##*/}" = plugins ]; then
+        data="$plugins_dir/data/${plugin_dir##*/}-${marketplace_dir##*/}"
+      fi
+      ;;
+  esac
+fi
 dir="$data/npm-$KHALA_VERSION"
 
 # Hooks can run with a stripped PATH even when Node came from a version manager.
