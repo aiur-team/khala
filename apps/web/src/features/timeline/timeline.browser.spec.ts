@@ -56,6 +56,17 @@ test('Timeline renders attributed history, stays inert, reconciles sends and pre
       'the first page renders before the backlog finishes backfilling');
     // One update per page plus the end of backfill: bounded, never a trickle of single rows.
     assert.ok(hydrationMetrics.notifications <= 11, `backlog updates: ${hydrationMetrics.notifications}`);
+    const busyComposer = page.locator('textarea');
+    await busyComposer.focus();
+    // Let the backlog's final layout and scroll updates settle before typing.
+    const reviewRenders = await page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      return window.__timelineHarness.reviewRenderCalls();
+    });
+    await busyComposer.pressSequentially('A draft in a busy channel');
+    assert.equal(await busyComposer.inputValue(), 'A draft in a busy channel');
+    assert.equal(await page.evaluate(() => window.__timelineHarness.reviewRenderCalls()), reviewRenders,
+      'editing the draft must not render historical rows again');
     await page.locator('.timeline__list').evaluate(list => { list.scrollTop = 0; list.dispatchEvent(new Event('scroll')); });
     const jump = page.getByRole('button', { name: 'Jump to latest' });
     await jump.waitFor();

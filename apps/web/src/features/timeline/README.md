@@ -16,12 +16,11 @@ and the ports defined by KHA-105 (`@khala/contracts/messaging/*`).
   through `useSyncExternalStore` — it merges `ChannelPort.timeline` pages with
   `ChannelPort.observe` snapshots by opaque event ID, fences stale-generation
   callbacks, and unsubscribes exactly once on `dispose()`.
-- **Draft text, every pending local echo, the reader's scroll anchor, and
-  pagination-request timing stay local to `TimelineScreen.tsx`** — they are
-  not part of the controller's cached snapshot (KTD2). The composer keeps the
-  draft until a send is durably accepted, and each unreconciled send keeps
-  its own row keyed by `clientTxnId`, so a later send never silently replaces
-  an earlier failed or ambiguous one.
+- **Draft text stays in `TimelineComposer.tsx`** so editing it does not
+  render the transcript. `TimelineScreen.tsx` owns pending local echoes,
+  the reader's scroll anchor, and pagination-request timing. Each
+  unreconciled send keeps its own row keyed by `clientTxnId` so a later
+  send cannot replace an earlier failed or ambiguous one.
 - **`attribution.ts`** derives display attribution only from the authenticated
   `ParticipantView` (kind, ownerId, displayName) and the viewer's own
   `ownerId` — never from message body text. Agent rows are labeled relative
@@ -118,6 +117,7 @@ storage, or credentials) and drives it with headless Chromium via Playwright:
   and retrying a definite `failed` send each produce exactly one row — no
   duplicate local echo, and no message is silently dropped by a later send.
 - A revoked membership shows an explicit banner and disables the composer.
+- Typing into a channel with 500 historical rows does not render those rows again.
 - Pagination preserves the reader's anchored row's position *within the
   scrollable list* after 20+ older rows are prepended.
 - Scrolled away from latest, a centred down arrow returns to the end; a live
