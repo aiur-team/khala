@@ -605,6 +605,51 @@ it('retries saved undecryptable events older than the inbox cursor and retains f
   expect(rememberUndecryptable).toHaveBeenLastCalledWith([{ id: '$still-missing', firstSeen: expect.any(Number) }]);
 });
 
+it('keeps admitted retries when explicit history pages contain pre-admission ciphertext', async () => {
+  const firstSeen = Date.now();
+  const rememberUndecryptable = vi.fn();
+  sdk.store = { prefix: 'channel-store', restored: true, joinedAt: 80,
+    undecryptableEventIds: [{ id: '$retry', firstSeen }], rememberUndecryptable,
+    sync: { startup: vi.fn() }, rememberJoin: vi.fn(), close: vi.fn(), wipe: vi.fn() };
+  membership = 'join';
+  const encrypted = (id: string, ts: number) => event(id, '@owner:hs', ts, 'm.room.encrypted', {}, true);
+  Object.assign(client, { fetchRoomEvent: vi.fn().mockResolvedValue(encrypted('$retry', 90)) });
+  client.createMessagesRequest.mockResolvedValueOnce({ chunk: [], end: undefined });
+  session = await createAgentMatrixSession(creds, { cryptoStore: { dir: '/private/channel', root: '/private' } });
+  await session.join('!r:hs');
+  const onMessage = vi.fn();
+  session.onMessage(onMessage);
+  const preAdmission = Array.from({ length: 100 }, (_, index) => encrypted(`$before-${index}`, 78 - Math.floor(index / 2)));
+  client.createMessagesRequest
+    .mockResolvedValueOnce({ chunk: [encrypted('$admitted', 80), event('$readable', '@owner:hs', 79), ...preAdmission.slice(0, 98)], end: 'older' })
+    .mockResolvedValueOnce({ chunk: preAdmission.slice(98), end: undefined });
+
+  const first = await session.history('!r:hs', 100);
+  const second = await session.history('!r:hs', 100, first.nextBefore);
+  expect(first.nextBefore).toBe('$before-97');
+  expect(first.messages).toHaveLength(100);
+  expect(first.messages.find(({ eventId }) => eventId === '$readable')).toMatchObject({ body: 'hello' });
+  expect(second.messages.map(({ eventId, content }) => [eventId, content['com.khala.unavailable']]))
+    .toEqual([['$before-99', true], ['$before-98', true]]);
+  expect(onMessage).not.toHaveBeenCalled();
+  await session.stop();
+  expect(rememberUndecryptable).toHaveBeenLastCalledWith([{ id: '$retry', firstSeen }, { id: '$admitted', firstSeen: expect.any(Number) }]);
+});
+
+it('rechecks buffered ciphertext for retry after the room admission is known', async () => {
+  const rememberUndecryptable = vi.fn();
+  sdk.store = { prefix: 'channel-store', restored: false, rememberUndecryptable,
+    sync: { startup: vi.fn() }, rememberJoin: vi.fn(), close: vi.fn(), wipe: vi.fn() };
+  session = await createAgentMatrixSession(creds, { cryptoStore: { dir: '/private/channel', root: '/private' } });
+  timeline(event('$old', '@owner:hs', 99, 'm.room.encrypted', {}, true));
+  timeline(event('$joined', '@owner:hs', 100, 'm.room.encrypted', {}, true));
+  await flush();
+  expect(rememberUndecryptable).not.toHaveBeenCalled();
+  await session.join('!r:hs');
+  await session.stop();
+  expect(rememberUndecryptable).toHaveBeenCalledExactlyOnceWith([{ id: '$joined', firstSeen: expect.any(Number) }]);
+});
+
 it.each(['expired', 'not-found', 'forbidden', '404', 'before-join', 'transient'] as const)('persists retry pruning on restore: %s', async kind => {
   const firstSeen = Date.now() - (kind === 'expired' ? 8 * 24 * 60 * 60 * 1000 : 1000);
   const rememberUndecryptable = vi.fn();
