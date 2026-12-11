@@ -274,6 +274,29 @@ it('delivers Sync on an idle Claude Monitor mention and at the next idle user pr
   }
   expect((await readCursor(active)).deliveredCount).toBe(2);
 });
+it('keeps Sync queued across Qwen tool-result prompt hooks until Stop', async () => {
+  const active = await openSessionDir('qwen', 'session', io.env);
+  await fs.writeFile(active.mode, JSON.stringify({ mode: 'sync' }));
+  const hook = (event: string, extra = {}) => deliverCore(JSON.stringify({
+    session_id: 'session', hook_event_name: event, ...extra,
+  }), adapterFor('qwen')!, io);
+
+  await hook('UserPromptSubmit', { prompt: 'run two commands and report their results' });
+  await appendEntries(active, [{ eventId: '$mid-turn', roomId: '!room', ts: instant.toISOString(),
+    sender: '@maya', senderLabel: 'Maya', senderKind: 'human', kind: 'message', body: 'sync-msg-1 mid-turn note' }]);
+  stdout = '';
+  await hook('UserPromptSubmit', { prompt: 'tool result: first command finished' });
+  expect(stdout).toBe('');
+  expect((await readCursor(active)).deliveredCount).toBe(0);
+
+  await hook('PostToolUse');
+  expect(stdout).toBe('');
+  expect((await readCursor(active)).deliveredCount).toBe(0);
+
+  await hook('Stop');
+  expect(JSON.parse(stdout)).toEqual({ decision: 'block', reason: STOP_NUDGE });
+  expect((await readCursor(active)).deliveredCount).toBe(1);
+});
 it('records a usage limit without delivering, and clears it on the next working turn', async () => {
   const hook = (name: string, extra = {}) => deliverCore(JSON.stringify({ session_id: 'session', hook_event_name: name, ...extra }), adapterFor('claude')!, io);
   files = await openSessionDir('claude', 'session', { XDG_STATE_HOME: root });

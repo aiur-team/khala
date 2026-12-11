@@ -13,6 +13,12 @@ it('busy Claude prompts expire at 120 seconds and require a recorded busy turn w
     expect(decideDelivery({ ...base, ...override })).toEqual({ deliverModes: ['steer', 'sync'], markIdleOnly: false });
   }
 });
+it('busy Qwen prompts deliver steer only until the turn ends', () => {
+  expect(decideDelivery({ ...base, harness: 'qwen' })).toEqual({ deliverModes: ['steer'], markIdleOnly: false });
+  for (const override of [{ busyAgeMs: 120_000 }, { busyAgeMs: null }, { busy: false }]) {
+    expect(decideDelivery({ ...base, harness: 'qwen', ...override })).toEqual({ deliverModes: ['steer', 'sync'], markIdleOnly: false });
+  }
+});
 it('Codex prompts deliver steer and sync even while busy', () => {
   expect(decideDelivery({ ...base, harness: 'codex' })).toEqual({ deliverModes: ['steer', 'sync'], markIdleOnly: false });
 });

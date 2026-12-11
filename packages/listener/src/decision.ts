@@ -14,7 +14,7 @@ export type Decision = Readonly<{ deliverModes: readonly DeliveryMode[]; markIdl
 export function decideDelivery(input: DecisionInput): Decision {
   if (input.event === 'start') return { deliverModes: [], markIdleOnly: false };
   if (input.event === 'stop' && input.continuation) return { deliverModes: [], markIdleOnly: true };
-  const steerOnly = input.event === 'tool' || (input.event === 'prompt' && input.harness === 'claude'
+  const steerOnly = input.event === 'tool' || (input.event === 'prompt' && ['claude', 'qwen'].includes(input.harness)
     && input.busy && input.busyAgeMs !== null && input.busyAgeMs < 120_000 && !input.interruptedSinceBusy);
   return { deliverModes: steerOnly ? ['steer'] : ['steer', 'sync'], markIdleOnly: false };
 }

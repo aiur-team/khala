@@ -55,10 +55,10 @@ it('spec: scheduler.v1.json matches decideDelivery for every grid row', () => {
   const rows = read('scheduler.v1.json') as Row[];
   const keys = new Set(rows.map(row => JSON.stringify([row.harness, row.event, row.mode, row.busy,
     row.busy_age_ms, row.continuation, row.interrupted_since_busy])));
-  expect(rows).toHaveLength(2 * 4 * 4 * 2 * 4 * 2 * 2);
+  expect(rows).toHaveLength(3 * 4 * 4 * 2 * 4 * 2 * 2);
   expect(keys.size).toBe(rows.length);
   // Enumerate expected inputs independently: missing or substituted rows cannot pass by self-replay.
-  for (const harness of ['claude', 'codex'])
+  for (const harness of ['claude', 'codex', 'qwen'])
     for (const event of ['start', 'prompt', 'tool', 'stop'])
       for (const mode of ['steer', 'sync', 'async', 'mute'])
         for (const busy of [false, true])

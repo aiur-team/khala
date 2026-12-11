@@ -60,7 +60,7 @@ export function generateSpec() {
   files.set('goldens/invalid-carrier.json', serialize({ ...support,
     steer: { ...support.steer, steer_carrier: 'cancel' } }));
   const rows = [];
-  for (const harness of ['claude', 'codex'])
+  for (const harness of ['claude', 'codex', 'qwen'])
     for (const event of Object.keys(eventNames))
       for (const mode of LISTENING_MODES)
         for (const busy of [false, true])
