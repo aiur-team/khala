@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { access, appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
@@ -19,6 +19,16 @@ function installed(records: EgressRecord[], pids: number[]): void {
     expect(processRecords[0]).toMatchObject({ v: 1, kind: 'guard', event: 'installed', pid });
   }
 }
+it('reads only newline-terminated egress records while the final record is being appended', async () => {
+  const log = join(dir, 'partial.jsonl');
+  const first = { v: 1, pid: 1, kind: 'guard', event: 'no_module_hooks' };
+  const second = { v: 1, pid: 2, kind: 'worker', allowed: false };
+  await writeFile(log, `${JSON.stringify(first)}\n${JSON.stringify(second).slice(0, 20)}`);
+  expect(await readEgressLog(log)).toEqual([first]);
+
+  await appendFile(log, `${JSON.stringify(second).slice(20)}\n`);
+  expect(await readEgressLog(log)).toEqual([first, second]);
+});
 it('positively proves TCP, TLS, UDP, DNS blocking and loopback access', async () => {
   const log = join(dir, 'probe.jsonl');
   const result = await runNode([probePath], guardedEnv(log));
