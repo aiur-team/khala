@@ -21,7 +21,10 @@ export function guardedEnv(log: string, extra: NodeJS.ProcessEnv = {}): NodeJS.P
   return { ...process.env, ...extra, NODE_OPTIONS: `--import=${guardUrl.href}`, KHALA_EGRESS_LOG: log };
 }
 export async function readEgressLog(log: string): Promise<EgressRecord[]> {
-  return (await readFile(log, 'utf8')).trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as EgressRecord);
+  const contents = await readFile(log, 'utf8');
+  const lastNewline = contents.lastIndexOf('\n');
+  const completeRecords = lastNewline < 0 ? '' : contents.slice(0, lastNewline);
+  return completeRecords.split('\n').filter(Boolean).map(line => JSON.parse(line) as EgressRecord);
 }
 export const nonLoopbackAttempts = (records: EgressRecord[]): EgressRecord[] => records.filter(record => 'allowed' in record && !record.allowed);
 export const matrixModules = (records: EgressRecord[]): EgressRecord[] => records.filter(record => record.kind === 'module');
