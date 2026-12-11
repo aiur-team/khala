@@ -236,15 +236,17 @@ export async function deliverCore(stdin: string, adapter: HarnessAdapter, io: Ho
           }
           if (input.event === 'prompt') {
             const activity = await readActivity(files);
-            // Claude Monitor/task notifications can submit a prompt inside a turn.
-            // Esc skips Stop. A recent transcript interrupt ends the turn; otherwise
-            // expire busy after two minutes. The epoch fallback has no recorded turn.
-            const busyAgeMs = adapter.id === 'claude' && activity.state === 'busy' && Date.parse(activity.updatedAt) !== 0
+            // Claude Monitor/task notifications and Qwen's per-request submit hook
+            // can submit prompts inside a turn. Esc skips Stop. A recent Claude
+            // transcript interrupt ends the turn; otherwise expire busy after two
+            // minutes. The epoch fallback has no recorded turn.
+            const tracksBusyPrompt = adapter.id === 'claude' || adapter.id === 'qwen';
+            const busyAgeMs = tracksBusyPrompt && activity.state === 'busy' && Date.parse(activity.updatedAt) !== 0
               ? io.now().getTime() - Date.parse(activity.updatedAt) : null;
             const decisionInput = { harness: adapter.id, event: input.event, continuation: input.continuation,
               busy: activity.state === 'busy', busyAgeMs, interruptedSinceBusy: false } as const;
             decision = decideDelivery(decisionInput);
-            if (decision.deliverModes.length === 1) {
+            if (adapter.id === 'claude' && decision.deliverModes.length === 1) {
               decision = decideDelivery({ ...decisionInput,
                 interruptedSinceBusy: await claudeTranscriptInterrupted(input.transcriptPath, activity.updatedAt) });
             }
