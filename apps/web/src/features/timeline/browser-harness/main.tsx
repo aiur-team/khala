@@ -31,6 +31,7 @@ declare global {
       hydratingBacklog: () => boolean;
       rows: () => number;
       items: () => number;
+      reviewRenderCalls: () => number;
       hydrationMetrics: () => Readonly<{ firstPageMs: number | null; elapsedMs: number | null; notifications: number }>;
       delayHistory: () => void;
       releaseHistory: () => void;
@@ -46,12 +47,14 @@ declare global {
   }
 }
 const readEvents: string[] = [];
+let reviewRenderCalls = 0;
 window.__timelineHarness = {
   readEvents,
   historyCalls: harness.historyCalls,
   hydratingBacklog: baseController.isHydratingBacklog,
   rows: () => baseController.getSnapshot().rows?.length ?? 0,
   items: () => baseController.getSnapshot().items.length,
+  reviewRenderCalls: () => reviewRenderCalls,
   hydrationMetrics: () => ({ firstPageMs: firstPageAt === null ? null : firstPageAt - hydrationStartedAt, elapsedMs: hydrationSettledAt === null ? null : hydrationSettledAt - hydrationStartedAt, notifications: hydrationNotifications }),
   delayHistory: harness.delayHistory,
   releaseHistory: harness.releaseHistory,
@@ -75,7 +78,10 @@ function Harness() {
           roomPort={harness.port}
           roomId={harness.roomId}
           viewer={harness.viewer}
-          renderReviewAction={ref => <button data-testid={`review-${ref.eventId}`}>Review {ref.eventId}</button>}
+          renderReviewAction={ref => {
+            reviewRenderCalls += 1;
+            return <button data-testid={`review-${ref.eventId}`}>Review {ref.eventId}</button>;
+          }}
         />
       </KhalaPageFrame>
     </AiurShell>

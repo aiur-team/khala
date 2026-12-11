@@ -7,7 +7,7 @@ import { ChannelEventPill } from './ChannelEventPill';
 // review-action slot) render outside the message-content renderer, so
 // message syntax can never create them (KTD4).
 
-import { Fragment, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import type { EventId, ParticipantId, RoomId } from '@khala/contracts/messaging/ids';
 import type { EventRef, MessageContent, ParticipantView, ChannelPort, TimelineItem } from '@khala/contracts/messaging/index';
 import type { ReceiptEvidenceController, ReceiptEvidenceView } from '../receipt-evidence/controller';
@@ -24,7 +24,7 @@ import type { ReaderAnchor } from './model';
 import type { MediaPort, TypingPort } from '../../ui/conversation/ports';
 import { IMAGE_ERROR_TEXT, loadedImage, loadImage, prepareImage, rememberImage, saveImage, uploadImage, type PreparedImage } from './image-media';
 import type { ImageRef } from '@khala/contracts/m1/image';
-import { ChatComposer, ChatMessage, insertMention, type MentionTarget } from '../../ui/conversation';
+import { ChatMessage, type MentionTarget } from '../../ui/conversation';
 import { ChatSystemEvent } from '../../ui/conversation';
 import type { ThreadRowName } from '../../ui/conversation/ChatMessage';
 import { Avatar } from '../../ui/khala/Avatar';
@@ -39,6 +39,9 @@ import { createLongPress } from './long-press';
 import { indexReplies, snippet } from './replies';
 import type { NameParticipant } from '@khala/contracts/messaging/agent-names';
 import type { ListeningMode } from '@khala/contracts/m1/listening-mode';
+import { TimelineComposer, type TimelineComposerHandle } from './TimelineComposer';
+
+export type { TimelineComposerHandle } from './TimelineComposer';
 
 /** An agent chip's mode icon and not-running tooltip. */
 const agentTarget = (state: Readonly<{ mode: ListeningMode; offline?: string | undefined }> | undefined) =>
@@ -94,13 +97,6 @@ export interface TimelineScreenProps {
   /** Fixtures and tests pass UTC; the product uses the viewer's local time. */
   timeOptions?: TimeOptions;
 }
-
-export type TimelineComposerHandle = Readonly<{
-  /** Inserts `@{label} ` into the draft (§9 `khInsert`). */
-  insertMention(label: string): void;
-  /** Collapses the mention chips grid. */
-  closeChips(): void;
-}>
 
 /** A per-row DOM id for the link that opened an evidence group, so back can return to it. */
 function evidenceLinkId(unit: EvidenceUnit, eventId: string): string {
@@ -295,7 +291,6 @@ export function TimelineScreen({
     heading?.scrollIntoView({ block: 'start' });
     heading?.focus();
   }
-  const [draft, setDraft] = useState('');
   // The images waiting to send. Their object URLs are the composer previews, revoked once removed or sent.
   const [attachments, setAttachments] = useState<readonly { image: PreparedImage; url: string }[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -320,9 +315,6 @@ export function TimelineScreen({
   const loadImageFor = useCallback((image: ImageRef) => loadImage(media!, image), [media]);
   const [typers, setTypers] = useState<readonly string[]>([]);
   useEffect(() => typing?.subscribe(roomId, setTypers), [typing, roomId]);
-  useEffect(() => { typing?.set(roomId, draft.trim().length > 0); }, [typing, roomId, draft]);
-  useEffect(() => () => typing?.set(roomId, false), [typing, roomId]);
-  const [chipsOpen, setChipsOpen] = useState(false);
   // iOS Messages: hold a bubble for its action menu; Reply keeps the thread in focus over a blurred timeline.
   const [focus, setFocus] = useState<Readonly<{ mode: 'menu' | 'reply'; eventId: EventId }> | null>(null);
   const press = useMemo(() => createLongPress(), []);
@@ -338,10 +330,6 @@ export function TimelineScreen({
   useEffect(() => {
     if (focus?.mode === 'reply') document.getElementById('kh-input')?.focus();
   }, [focus]);
-  useImperativeHandle(composerRef, () => ({
-    insertMention: label => setDraft(current => insertMention(current, label)),
-    closeChips: () => setChipsOpen(false),
-  }), []);
   // Every send keeps its own row by `clientTxnId` until reconciled: a later
   // send never silently replaces an earlier failed/outcome_unknown one (R3).
   const [pendingList, setPendingList] = useState<readonly PendingSend[]>(() => pendingStore?.load().map(restored) ?? []);
@@ -531,7 +519,7 @@ export function TimelineScreen({
     return () => observer.disconnect();
   }, [controller, data.phase, handleLoadOlder, hydratingBacklog, isLoadingOlder]);
 
-  async function handleSend(): Promise<void> {
+  async function handleSend(draft: string, clearDraft: () => void): Promise<void> {
     const body = draft.trim();
     const pending = attachments;
     if ((!body && pending.length === 0) || uploading || !canCompose || sendBlocked || pendingListRef.current.some(entry =>
@@ -552,7 +540,7 @@ export function TimelineScreen({
     followSendRef.current = sends.at(-1)!.clientTxnId;
     setPopIds(current => new Set([...current, ...sends.map(send => send.clientTxnId)]));
     updatePending(list => [...list, ...sends]);
-    setDraft('');
+    clearDraft();
     // In order, one at a time, so the channel shows them as picked.
     for (const { clientTxnId, content } of sends) {
       const result = await sendDraft(roomPort as ChannelPort, roomId, clientTxnId, content);
@@ -1016,7 +1004,7 @@ export function TimelineScreen({
         </div>
       </div>
       {typers.length > 0 ? <p className="kh-typers" aria-live="polite">{typingLabel(typers)}</p> : null}
-      <ChatComposer value={draft} onChange={setDraft} onSend={() => void handleSend()} chipsOpen={chipsOpen} onChipsOpenChange={setChipsOpen}
+      <TimelineComposer composerRef={composerRef} roomId={roomId} typing={typing} onSend={(draft, clearDraft) => void handleSend(draft, clearDraft)}
         // While an image uploads the draft is locked: it is the caption being sent.
         disabled={!canCompose || uploading} sendDisabled={anySendUnresolved || sendBlocked || uploading} mentionTargets={chipTargets}
         {...(media ? { onAttach: (files: readonly File[]) => void attach(files), attachments: attachments.map(item => ({ url: item.url, name: item.image.name })),
