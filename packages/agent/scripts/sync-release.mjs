@@ -4,6 +4,7 @@
 //   node packages/agent/scripts/sync-release.mjs
 // `--check` only reports drift (src/release.test.ts runs the same check).
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -63,7 +64,8 @@ export async function expectedFiles() {
 }
 
 async function main() {
-  const check = process.argv.includes('--check');
+  const published = process.argv.includes('--check-published');
+  const check = published || process.argv.includes('--check');
   const { name, version, files: expected } = await expectedFiles();
   const drift = [];
   for (const [file, text] of expected) {
@@ -83,6 +85,16 @@ async function main() {
   if (check && drift.length) {
     console.error(`out of sync with ${name}@${version}; run node packages/agent/scripts/sync-release.mjs:\n${drift.join('\n')}`);
     process.exitCode = 1;
+  } else if (published) {
+    const result = spawnSync('npm', ['view', `${name}@${version}`, 'version', '--registry=https://registry.npmjs.org/'], {
+      encoding: 'utf8', shell: process.platform === 'win32',
+    });
+    if (result.status !== 0 || result.stdout.trim() !== version) {
+      console.error(`cannot verify ${name}@${version} on npm: ${result.error?.message || result.stderr.trim() || result.stdout.trim()}`);
+      process.exitCode = 1;
+    } else {
+      console.log(`published: ${name}@${version}`);
+    }
   } else {
     console.log(`${check ? 'in sync' : 'synced'}: ${name}@${version}`);
   }

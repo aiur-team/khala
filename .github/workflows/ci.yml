@@ -19,6 +19,17 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  plugin-published:
+    name: plugin npm version published
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+      - run: node packages/agent/scripts/sync-release.mjs --check-published
+
   validate:
     runs-on: ubuntu-24.04
     steps:

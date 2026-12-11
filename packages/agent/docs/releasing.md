@@ -7,6 +7,11 @@ OIDC trusted publishing; there is no npm token. The step-by-step procedure is th
 `release` skill (`.claude/skills/release/SKILL.md`): bump, `node
 packages/agent/scripts/sync-release.mjs`, merge, tag `v<version>`, `gh release create`.
 
+The main-branch CI check `plugin npm version published` verifies that the plugin's
+pin exists on the public npm registry. It fails until the new version is published;
+rerun it after publication. To check locally, run
+`node packages/agent/scripts/sync-release.mjs --check-published`.
+
 ## One-time npm setup
 
 npm configures a trusted publisher on an existing package, so the first version is
