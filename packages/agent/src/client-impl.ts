@@ -730,6 +730,26 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       void task.then(release, release);
       return task;
   }
+  function readResult(attempt: Attempt, session: ChannelSession, roomId: string, messages: InboxEntry[], markRead: boolean) {
+    const you = ownName(session);
+    const newest = messages.at(-1);
+    if (markRead && newest && session.markRead) void session.markRead(roomId, newest.eventId).catch(() => {});
+    if (markRead && newest && newest.sender !== session.userId && session.setTyping) {
+      attempt.typingSince = now().getTime();
+      void session.setTyping(roomId, true).catch(() => {});
+    }
+    return { ...(you !== undefined ? { you } : {}), ...(session.members ? { members: session.members(roomId) } : {}),
+      messages: withReplyContext(messages).map(entry => {
+        const seenBy = entry.sender === session.userId ? session.seenBy?.(roomId, entry.eventId) ?? [] : [];
+        return seenBy.length ? { ...entry, seenBy } : entry;
+      }) };
+  }
+
+  function readMatches(entry: InboxEntry, filter: ReadFilter | undefined, you: string | undefined): boolean {
+    return (!filter?.kinds || filter.kinds.includes(entry.kind === 'message' ? 'message' : entry.eventKind ?? 'event'))
+      && (!filter?.mentionsOnly || entry.mention === true || mentions(entry, you));
+  }
+
   async function readOne(limit: number, before: string | undefined, channel: string | undefined, filter: ReadFilter | undefined): ReturnType<KhalaAgentClient['read']> {
     const { session, credentials, attempt } = requireSession(channel);
     try {
@@ -737,33 +757,18 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       // Folding pages back through history, so it runs only when the caller asks for state (or filters by kind).
       const state = filter?.include?.includes('state') || filter?.kinds
         ? await foldedState(session, credentials.roomId, attempt.files?.dir) : {};
-      // Hosted only: who is around, who has read your messages, and a read receipt for what you just read.
-      const presence = (messages: InboxEntry[]) => {
-        const newest = messages.at(-1);
-        if (before === undefined && newest && session.markRead) void session.markRead(credentials.roomId, newest.eventId).catch(() => {});
-        if (before === undefined && newest && newest.sender !== session.userId && session.setTyping) {
-          attempt.typingSince = now().getTime();
-          void session.setTyping(credentials.roomId, true).catch(() => {});
-        }
-        return { ...(you !== undefined ? { you } : {}), ...(session.members ? { members: session.members(credentials.roomId) } : {}),
-          messages: withReplyContext(messages).map(entry => {
-            const seenBy = entry.sender === session.userId ? session.seenBy?.(credentials.roomId, entry.eventId) ?? [] : [];
-            return seenBy.length ? { ...entry, seenBy } : entry;
-          }) };
-      };
       if (filter?.kinds || filter?.mentionsOnly) {
-        const matches = (entry: InboxEntry) => (!filter.kinds || filter.kinds.includes(entry.kind === 'message' ? 'message' : entry.eventKind ?? 'event'))
-          && (!filter.mentionsOnly || entry.mention === true || mentions(entry, you));
+        const matches = (entry: InboxEntry) => readMatches(entry, filter, you);
         const found = await scan(session, credentials.roomId, before, entries => entries.filter(matches).length > limit);
         const selected = found.entries.filter(matches);
         const messages = selected.slice(-limit);
         const nextBefore = selected.length > limit ? messages[0]!.eventId : found.nextBefore;
-        return { ...presence(messages), ...(nextBefore !== undefined ? { nextBefore } : {}), ...state };
+        return { ...readResult(attempt, session, credentials.roomId, messages, before === undefined), ...(nextBefore !== undefined ? { nextBefore } : {}), ...state };
       }
       const page = await session.history(credentials.roomId, limit, before);
       const acceptKey = createEventKeyFilter();
       const messages = page.messages.filter(m => m.roomId === credentials.roomId).map(m => inboxEntry(m, session, acceptKey)).filter((entry): entry is InboxEntry => entry !== null);
-      return { ...presence(messages), ...(page.nextBefore !== undefined ? { nextBefore: page.nextBefore } : {}), ...state };
+      return { ...readResult(attempt, session, credentials.roomId, messages, before === undefined), ...(page.nextBefore !== undefined ? { nextBefore: page.nextBefore } : {}), ...state };
     } catch (error) { throw safeError(error); }
   }
   /** Explicit rejoin without a link: reuse this session's saved, still-valid authorizations (resume() discards invalid ones). */
@@ -862,26 +867,34 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       const { wait, ...rest } = filter ?? {};
       const options = Object.keys(rest).length ? rest : undefined;
       if (wait !== undefined) {
-        const { session, attempt } = requireSession(channel);
+        const { session, credentials, attempt } = requireSession(channel);
         const files = attempt.files;
         if (!files) throw new KhalaClientError('not_connected');
+        const you = ownName(session);
         const deadline = Date.now() + wait * 1000;
-        let consumed = 0;
         try {
           await delegateChannel(files, wait * 1000 + DELEGATE_GRACE_MS);
           for (;;) {
+            if (!current(attempt)) throw new KhalaClientError('not_connected');
             const state = await readModeState(files), pending = await unread(files);
             const mode = state.archived ? 'mute' : state.mode;
-            if (pending.entries.some(entry => wakesAgent(entry, mode, ownName(session)))) {
-              if (await advanceCursor(files, pending.cursor, pending.entries, true) !== 'conflict') { consumed = pending.entries.length; break; }
-            } else if (!current(attempt)) throw new KhalaClientError('not_connected');
+            const selected = pending.entries.filter(entry => readMatches(entry, options, you));
+            if (selected.some(entry => wakesAgent(entry, mode, you))) {
+              // Use the inbox snapshot that triggered the poll. A history page can lag sync or
+              // contain newer events, and advancing over more than the page cap loses work.
+              const messages = selected.slice(0, 100);
+              const end = pending.entries.indexOf(messages.at(-1)!);
+              const state = options?.include?.includes('state') || options?.kinds
+                ? await foldedState(session, credentials.roomId, files.dir) : {};
+              if (await advanceCursor(files, pending.cursor, pending.entries.slice(0, end + 1), true) !== 'conflict') {
+                return { ...readResult(attempt, session, credentials.roomId, messages, true), ...state };
+              }
+            }
             const left = deadline - Date.now();
-            if (left <= 0) { const you = ownName(session); return { ...(you !== undefined ? { you } : {}), messages: [] }; }
+            if (left <= 0) return { ...(you !== undefined ? { you } : {}), messages: [] };
             await new Promise(resolve => setTimeout(resolve, Math.min(1000, left)));
           }
         } catch (error) { throw safeError(error); }
-        // Show at least everything just consumed, so nothing is marked delivered unseen (up to the page cap).
-        return readOne(Math.min(100, Math.max(limit, consumed)), undefined, channel, options);
       }
       // Without a channel, read every joined channel: the constant nudge says only "Call the Khala read tool".
       if (channel === undefined && before === undefined && stored.size && stored.size + pendingAttempts().length > 1) {
