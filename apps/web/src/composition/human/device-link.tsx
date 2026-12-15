@@ -3,7 +3,7 @@
 // and pushes the key-backup key (and its cross-signing keys) over Olm; the new device then restores the
 // server-side key backup, which the server holds only encrypted. No recovery key, no escrow (P14 revised).
 
-import { useSyncExternalStore } from 'react';
+import { useSyncExternalStore, type ReactNode } from 'react';
 import type { MatrixClient } from 'matrix-js-sdk';
 import {
   CryptoEvent,
@@ -81,13 +81,34 @@ function subscribeActiveDeviceLink(listener: () => void): () => void {
   return () => { activeListeners.delete(listener); };
 }
 
+// Devices the human answered "Not mine" for, per account. Hiding a later request from one only leaves it
+// unanswered: dismissal never approves. Storage is optional; without it the prompt shows again (#1451).
+const DISMISSED_KEY = 'khala.device-link.dismissed.v1';
+type DismissStorage = Pick<Storage, 'getItem' | 'setItem'>;
+function dismissStorage(): DismissStorage | null {
+  try { return globalThis.localStorage ?? null; } catch { return null; }
+}
+function readDismissed(store: DismissStorage | null, userId: string | null): string[] {
+  try {
+    const value = JSON.parse(store?.getItem(`${DISMISSED_KEY}:${userId}`) ?? '[]') as unknown;
+    return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
+  } catch { return []; }
+}
+function rememberDismissed(store: DismissStorage | null, userId: string | null, deviceId: string): void {
+  try {
+    const ids = readDismissed(store, userId).filter(id => id !== deviceId);
+    store?.setItem(`${DISMISSED_KEY}:${userId}`, JSON.stringify([...ids, deviceId].slice(-50)));
+  } catch { /* Storage is optional. */ }
+}
+
 /** Starts the existing self-verification flow from the channel menu. */
 export function requestDeviceSync(): void {
   if (activeDeviceLink) activeDeviceLink.unlock();
   else syncRequestedBeforeReady = true;
 }
 
-export async function createDeviceLink(client: LinkClient, crypto: LinkCrypto, crossSigning: CrossSigningResult): Promise<DeviceLink> {
+export async function createDeviceLink(client: LinkClient, crypto: LinkCrypto, crossSigning: CrossSigningResult,
+  store: DismissStorage | null = dismissStorage()): Promise<DeviceLink> {
   let state: DeviceLinkState = { kind: 'idle' };
   let pending: VerificationRequest | null = null;
   const listeners = new Set<() => void>();
@@ -109,6 +130,7 @@ export async function createDeviceLink(client: LinkClient, crypto: LinkCrypto, c
 
   const received = (request: VerificationRequest) => {
     if (!request.isSelfVerification || request.initiatedByMe || pending) return;
+    if (request.otherDeviceId && readDismissed(store, userId).includes(request.otherDeviceId)) return;
     set({ kind: 'incoming', request });
     // Another of this human's devices may answer first; then this prompt goes away.
     void until(request, () => request.phase !== VerificationPhase.Requested).catch(() => undefined).then(() => {
@@ -140,6 +162,7 @@ export async function createDeviceLink(client: LinkClient, crypto: LinkCrypto, c
       if (state.kind === 'incoming') void verify(state.request, true);
     },
     dismiss() {
+      if (state.kind === 'incoming' && state.request.otherDeviceId) rememberDismissed(store, userId, state.request.otherDeviceId);
       if (state.kind === 'compare') state.sas.mismatch();
       else if (state.kind === 'incoming' || state.kind === 'waiting') (pending ?? (state.kind === 'incoming' ? state.request : null))?.cancel().catch(() => undefined);
       set(state.kind === 'waiting' || state.kind === 'failed' ? { kind: 'locked' } : { kind: 'idle' });
@@ -197,6 +220,17 @@ export function DeviceLinkPrompt({ link }: Readonly<{ link: DeviceLink }>) {
 export function ActiveDeviceLinkPrompt() {
   const link = useSyncExternalStore(subscribeActiveDeviceLink, readActiveDeviceLink, readActiveDeviceLink);
   return link ? <DeviceLinkPrompt link={link} /> : null;
+}
+
+const subscribeNothing = () => () => undefined;
+/**
+ * Load-time prompts show one at a time (#1451): the device approval prompt goes first, and `children`
+ * (the channel name prompt) appear only once it is answered or dismissed.
+ */
+export function AfterDeviceLinkPrompt({ children }: Readonly<{ children?: ReactNode }>) {
+  const link = useSyncExternalStore(subscribeActiveDeviceLink, readActiveDeviceLink, readActiveDeviceLink);
+  const kind = useSyncExternalStore(link?.subscribe ?? subscribeNothing, () => link?.state().kind, () => link?.state().kind);
+  return kind === undefined || kind === 'idle' || kind === 'locked' ?children : null;
 }
 
 /** Starts device approval for this signed-in device. */

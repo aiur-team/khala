@@ -25,6 +25,7 @@ import { createHumanPendingSendStore } from './pending-send-store';
 import { guardedListeningModeSetter } from './listening-modes';
 import { useProfile } from '../../features/profile/ProfileProvider';
 import { useLiveSync } from './sync-status';
+import { AfterDeviceLinkPrompt } from './device-link';
 
 const ROSTER_READ_DEADLINE_MS = 30_000;
 
@@ -373,6 +374,7 @@ function HumanRoom({ context, roomId, navigate, routes }: {
           unreadableActivity={selectedConversation?.preview === null && selectedConversation.timestamp !== null} />
       )}
     />
-    {prompt ? <ChannelNameDialog key={JSON.stringify([prompt.participantId, prompt.name, prompt.reason])} prompt={prompt} onSave={saveChannelName} /> : null}
+    <AfterDeviceLinkPrompt>{prompt ? <ChannelNameDialog key={JSON.stringify([prompt.participantId, prompt.name, prompt.reason])} prompt={prompt}
+      onSave={saveChannelName} onDismiss={() => { acknowledgements.add(prompt.participantId, prompt.name); setAcknowledged(count => count + 1); }} /> : null}</AfterDeviceLinkPrompt>
   </>);
 }
