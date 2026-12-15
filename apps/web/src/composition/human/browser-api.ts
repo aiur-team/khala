@@ -41,6 +41,8 @@ import { rememberSignInReturn } from './sign-in-return';
 import type { HumanChannelLinks } from './channel-links';
 
 const ME_PATH = '/api/human/me';
+/** How recent a signed-in read must be for the credential exchange to reuse it. */
+const IDENTITY_REUSE_MS = 2_000;
 const LOGIN_PATH = '/api/human/auth/login';
 const LOGOUT_PATH = '/api/human/auth/logout';
 const SHARE_PATH = '/api/human/invitations/share';
@@ -158,7 +160,22 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
     return AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
   }
 
-  async function readCurrent(signal?: AbortSignal): Promise<IdentityState> {
+  /** The newest identity read, for callers that accept a recent answer (`maxAgeMs`). Cleared by sign-out. */
+  let lastRead: Readonly<{ startedAt: number; promise: Promise<IdentityState> }> | null = null;
+
+  async function readCurrent(signal?: AbortSignal, maxAgeMs = 0): Promise<IdentityState> {
+    const previous = lastRead;
+    if (maxAgeMs > 0 && previous && Date.now() - previous.startedAt <= maxAgeMs) {
+      const shared = await previous.promise;
+      // Only a signed-in answer is shared, and only while no newer read or sign-out replaced it.
+      if (shared.kind === 'signed_in' && lastRead === previous) return shared;
+    }
+    const entry = { startedAt: Date.now(), promise: fetchCurrent(signal) };
+    lastRead = entry;
+    return entry.promise;
+  }
+
+  async function fetchCurrent(signal?: AbortSignal): Promise<IdentityState> {
     try {
       const response = await request(`${origin}${ME_PATH}`, {
         method: 'GET',
@@ -205,7 +222,7 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
   }
 
   const identity: IdentityPort = {
-    current: options => readCurrent(options?.signal),
+    current: options => readCurrent(options?.signal, options?.maxAgeMs),
 
     async beginSignIn(returnPath) {
       if (!isSameOriginReturnPath(returnPath)) return rejected('invalid_return_path');
@@ -216,11 +233,13 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
     },
 
     async signOut(operationId, callOptions) {
+      lastRead = null;
       const response = await mutation(LOGOUT_PATH, { operationId }, callOptions?.signal);
       if (response === null) return unavailable();
       const body = await jsonObject(response);
       if (response.status === 200 && body !== null && hasExactKeys(body, ['kind']) && body.kind === 'signed_out') {
         csrfToken = null;
+        lastRead = null;
         return { kind: 'ok', value: null };
       }
       if (response.status === 502 && body?.code === 'outcome_unknown' && body.operationId === operationId) {
@@ -275,7 +294,8 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
 
   const credentials: CredentialSource = {
     async resolve(principal, signal) {
-      const identity = await readCurrent(signal);
+      // The device lifecycle confirmed this identity after taking the lease, just before this call.
+      const identity = await readCurrent(signal, IDENTITY_REUSE_MS);
       if (identity.kind !== 'signed_in' || !sameProviderIdentity(identity.principal, principal)) return { kind: 'unavailable' };
       let requestedDeviceId: string;
       try {

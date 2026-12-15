@@ -383,6 +383,56 @@ export function subscribeConversationIndex(client: Pick<MatrixClient, 'getRooms'
   };
 }
 
+/**
+ * Shares one index subscription and one projection per event across every subscriber (shell, room, mention
+ * notifications) of the same scope. `snapshot` returns the previous array while no summary changed.
+ */
+export function createSharedConversationIndex<Scope extends object>(
+  project: (scope: Scope) => readonly ConversationSummary[],
+  subscribe: (scope: Scope, generation: number, publish: () => void) => () => void,
+) {
+  let last: Readonly<{ scope: Scope; key: string; value: readonly ConversationSummary[] }> | null = null;
+  /** Set while an event fans out; `fresh` once a subscriber projected it, so the others reuse that projection. */
+  let fanOut: { scope: Scope; fresh: boolean } | null = null;
+  let shared: { scope: Scope; generation: number; listeners: Set<() => void>; dispose: () => void } | null = null;
+  return {
+    snapshot(scope: Scope): readonly ConversationSummary[] {
+      if (fanOut?.scope === scope && fanOut.fresh && last?.scope === scope) return last.value;
+      const next = project(scope);
+      const key = JSON.stringify(next);
+      if (last?.scope !== scope || last.key !== key) last = { scope, key, value: next };
+      if (fanOut?.scope === scope) fanOut.fresh = true;
+      return last.value;
+    },
+    subscribe(scope: Scope, generation: number, listener: () => void): () => void {
+      if (shared?.scope !== scope || shared.generation !== generation) {
+        const entry = { scope, generation, listeners: new Set<() => void>(), dispose: () => undefined as void };
+        shared = entry;
+        entry.dispose = subscribe(scope, generation, () => {
+          const outer = fanOut;
+          fanOut = { scope, fresh: false };
+          try {
+            for (const each of [...entry.listeners]) each();
+          } finally {
+            fanOut = outer;
+            // An event raised by a subscriber (a nested fan-out) makes the outer projection stale.
+            if (outer) outer.fresh = false;
+          }
+        });
+      }
+      const entry = shared;
+      // Wrapped so one function subscribed twice keeps two independent subscriptions.
+      const each = () => listener();
+      entry.listeners.add(each);
+      return () => {
+        if (!entry.listeners.delete(each) || entry.listeners.size) return;
+        entry.dispose();
+        if (shared === entry) shared = null;
+      };
+    },
+  };
+}
+
 /** A late Megolm key changes an existing event without adding a timeline row. */
 export function subscribeRoomDecryption(client: Pick<MatrixClient, 'on' | 'off'>,
   roomId: RoomId, isCurrent: () => boolean, publish: () => void): () => void {
@@ -1159,7 +1209,11 @@ export function createMatrixBrowserPorts(input: Readonly<{
   const runtime = new MatrixRuntime(() => device, input.participants);
   const typingSent = new Map<string, number>();
   const archiveMigrations = new Set<string>();
-  let lastIndex: Readonly<{ active: unknown; key: string; value: readonly ConversationSummary[] }> | null = null;
+  const index = createSharedConversationIndex<ActiveClient>(active => {
+    migrateLegacyArchives(active.client, archiveMigrations, roomId => ownAgents(active, roomId));
+    return projectJoinedEncryptedRooms(active.client, input.limits);
+  }, (active, generation, publish) => subscribeConversationIndex(active.client,
+    () => runtime.active === active && device.current().generation === generation, publish));
   /** The viewer's own agents joined to `roomId`, by the control server's mapping; null when it is unavailable. */
   const ownAgents = async (active: ActiveClient, roomId: string): Promise<readonly string[] | null> => {
     const session = participantSession(active);
@@ -1246,20 +1300,12 @@ export function createMatrixBrowserPorts(input: Readonly<{
       const active = runtime.active;
       const view = device.current();
       if (!active || active.principal.ownerId !== ownerId || view.state !== 'ready' || view.generation !== generation || active.generation !== generation) return null;
-      migrateLegacyArchives(active.client, archiveMigrations, roomId => ownAgents(active, roomId));
-      try {
-        // Most sync, receipt and timeline events leave every summary unchanged; the same array lets subscribers skip a render.
-        const next = projectJoinedEncryptedRooms(active.client, input.limits);
-        const key = JSON.stringify(next);
-        if (lastIndex?.active !== active || lastIndex.key !== key) lastIndex = { active, key, value: next };
-        return lastIndex.value;
-      } catch { return null; }
+      try { return index.snapshot(active); } catch { return null; }
     },
     subscribe(ownerId, generation, listener) {
       const active = runtime.active;
       if (!active || active.principal.ownerId !== ownerId || active.generation !== generation) return () => undefined;
-      return subscribeConversationIndex(active.client,
-        () => runtime.active === active && device.current().generation === generation, listener);
+      return index.subscribe(active, generation, listener);
     },
   };
 

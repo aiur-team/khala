@@ -79,5 +79,7 @@ test('an open channel stays within its request and render budget', async ({ brow
   expect(perMinute(count(idled, 'api '))).toBeLessThanOrEqual(2);
   expect(perMinute(idleCommits)).toBeLessThanOrEqual(2);
   expect(count(opened, 'api /api/human/messaging/participants')).toBeLessThanOrEqual(3);
+  // Application read, the re-check after taking the device lease, and the re-check before the device is ready.
+  expect(opened.get('api /api/human/me')?.count ?? 0).toBeLessThanOrEqual(3);
   await context.close();
 });

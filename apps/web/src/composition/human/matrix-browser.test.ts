@@ -3,7 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClientEvent, EventType, Filter, SyncState, MatrixEvent, MatrixEventEvent, Preset, RoomEvent, RoomMemberEvent, Visibility, type EventTimeline, type MatrixClient, type Room } from 'matrix-js-sdk';
 import { CryptoEvent, DecryptionFailureCode, EventShieldColour, EventShieldReason, type CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
 import { decodeContentLimits, type MessageContent, type ParticipantView, type RoomId, type EventId } from '@khala/contracts/messaging/index';
-import { markMatrixRoomRead, memberPresence, hasReadEvent, subscribeTyping, sendTyping, memberSince, departedName, readChannelColors, setOwnArchived, viewerArchived, migrateLegacyArchives, setOwnChannelColors, setOwnChannelName, createMatrixRoomRequest, ensureCrossSigning, shareHistoryWithAddedAgents, isPreJoinUndecryptable, decryptTimelineEvents, paginateHistoricalEvents, projectJoinedEncryptedRooms, projectMatrixTimelineEvent, sendRoomMessage, startMatrixClient, subscribeConversationIndex, subscribeRoomDecryption, waitForEncryptedRoom, MatrixSubstrate, SYNC_TIMELINE_LIMIT } from './matrix-browser';
+import type { ConversationSummary } from '../../ui/conversation';
+import { createSharedConversationIndex, markMatrixRoomRead, memberPresence, hasReadEvent, subscribeTyping, sendTyping, memberSince, departedName, readChannelColors, setOwnArchived, viewerArchived, migrateLegacyArchives, setOwnChannelColors, setOwnChannelName, createMatrixRoomRequest, ensureCrossSigning, shareHistoryWithAddedAgents, isPreJoinUndecryptable, decryptTimelineEvents, paginateHistoricalEvents, projectJoinedEncryptedRooms, projectMatrixTimelineEvent, sendRoomMessage, startMatrixClient, subscribeConversationIndex, subscribeRoomDecryption, waitForEncryptedRoom, MatrixSubstrate, SYNC_TIMELINE_LIMIT } from './matrix-browser';
 
 describe('Matrix browser safety boundaries', () => {
   it('sends hosted read markers and clears counts without erasing a newer arrival', async () => {
@@ -988,4 +989,57 @@ it('skips an event from a sender control does not map and keeps rendering later 
   expect(later.map(event => event.eventId)).toEqual(['$b', '$c']);
   // The absent answer is kept like a found one: no request per pass.
   expect(resolve).toHaveBeenCalledOnce();
+});
+
+describe('createSharedConversationIndex', () => {
+  const summary = (title: string) => ({ id: title, title }) as unknown as ConversationSummary;
+  function setup() {
+    let titles = ['a'];
+    const project = vi.fn(() => titles.map(summary));
+    const publishers: (() => void)[] = [];
+    const unsubscribe = vi.fn();
+    const subscribe = vi.fn((_scope: object, _generation: number, publish: () => void) => { publishers.push(publish); return unsubscribe; });
+    const index = createSharedConversationIndex(project, subscribe);
+    return { index, project, subscribe, unsubscribe, publishers, set: (next: string[]) => { titles = next; } };
+  }
+
+  it('projects once per event for every subscriber and keeps the same array while unchanged', () => {
+    const { index, project, subscribe, unsubscribe, publishers } = setup();
+    const scope = {};
+    const seen: (readonly ConversationSummary[])[] = [];
+    const listener = () => { seen.push(index.snapshot(scope)); };
+    const disposers = [index.subscribe(scope, 1, listener), index.subscribe(scope, 1, listener), index.subscribe(scope, 1, listener)];
+    expect(subscribe).toHaveBeenCalledOnce();
+    const first = index.snapshot(scope);
+    project.mockClear();
+    publishers[0]!();
+    expect(project).toHaveBeenCalledOnce();
+    expect(seen).toHaveLength(3);
+    expect(seen.every(value => value === first)).toBe(true);
+    // Outside a fan-out a snapshot always re-projects.
+    index.snapshot(scope);
+    expect(project).toHaveBeenCalledTimes(2);
+    disposers[0]!(); disposers[1]!();
+    expect(unsubscribe).not.toHaveBeenCalled();
+    disposers[2]!();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it('re-projects after a nested event and for a new scope or generation', () => {
+    const { index, subscribe, publishers, set } = setup();
+    const scope = {};
+    let nested = false;
+    const values: string[][] = [];
+    index.subscribe(scope, 1, () => {
+      values.push(index.snapshot(scope).map(item => item.title));
+      if (!nested) { nested = true; set(['b']); publishers[0]!(); }
+    });
+    index.subscribe(scope, 1, () => { values.push(index.snapshot(scope).map(item => item.title)); });
+    publishers[0]!();
+    // Outer first listener saw `a`; the nested fan-out saw `b` twice; the outer second listener must see `b`, not the stale `a`.
+    expect(values).toEqual([['a'], ['b'], ['b'], ['b']]);
+    index.subscribe(scope, 2, () => undefined);
+    index.subscribe({}, 2, () => undefined);
+    expect(subscribe).toHaveBeenCalledTimes(3);
+  });
 });

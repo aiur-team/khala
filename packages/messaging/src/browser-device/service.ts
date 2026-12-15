@@ -50,6 +50,12 @@ export interface BrowserDeviceService extends DevicePort {
 
 type Ensure = Readonly<{ ownerId: OwnerId; promise: Promise<OperationResult<DeviceView, DeviceRejection>> }>;
 
+/**
+ * How recent a signed-in identity read may be for `ensureReady`'s first check to share it (the application reads
+ * identity just before activating the device). Never reaches back past a lease change.
+ */
+export const IDENTITY_REUSE_MS = 2_000;
+
 const sameSignedIn = (state: IdentityState, principal: AuthPrincipal): boolean =>
   state.kind === 'signed_in' && state.principal.ownerId === principal.ownerId && sameProviderIdentity(state.principal, principal);
 
@@ -67,6 +73,8 @@ export function createBrowserDeviceService(deps: BrowserDeviceDependencies): Bro
    * request that awaited anything publishes or opens only while it is still newest.
    */
   let epoch = 0;
+  /** When a lease was last taken or released; an identity read from before it is never reused. */
+  let leaseChangedAt = 0;
 
   function publish(next: DeviceView, owner: OwnerId | null): DeviceView {
     view = next;
@@ -81,6 +89,7 @@ export function createBrowserDeviceService(deps: BrowserDeviceDependencies): Bro
   async function retire(): Promise<void> {
     const g = live;
     live = null;
+    leaseChangedAt = Date.now();
     if (g) await endGeneration(g, engineTimeoutMs);
   }
 
@@ -99,6 +108,7 @@ export function createBrowserDeviceService(deps: BrowserDeviceDependencies): Bro
   async function finish(g: Generation, next: DeviceView, owner: OwnerId | null = g.ownerId): Promise<DeviceView> {
     if (live !== g) throw new Superseded();
     live = null;
+    leaseChangedAt = Date.now();
     const closing = endGeneration(g, engineTimeoutMs);
     publish(next, owner);
     await closing;
@@ -150,9 +160,10 @@ export function createBrowserDeviceService(deps: BrowserDeviceDependencies): Bro
     ? deviceView('locked', generation, deviceId, 'signed_out')
     : deviceView('failed', generation, null, 'signed_out');
 
-  async function identityNow(): Promise<IdentityState> {
+  /** Without `maxAgeMs` the answer comes from a read started after this call. */
+  async function identityNow(maxAgeMs?: number): Promise<IdentityState> {
     try {
-      return await deps.identity.current();
+      return await deps.identity.current(maxAgeMs !== undefined && maxAgeMs > 0 ? { maxAgeMs } : undefined);
     } catch {
       return { kind: 'unavailable', retryable: true };
     }
@@ -222,6 +233,7 @@ export function createBrowserDeviceService(deps: BrowserDeviceDependencies): Bro
         return unavailable();
       }
       await adopt(g, 'lease', acquisition.lease);
+      leaseChangedAt = Date.now();
       const afterLock = await confirmIdentity();
       if (afterLock) return afterLock;
 
@@ -296,7 +308,8 @@ export function createBrowserDeviceService(deps: BrowserDeviceDependencies): Bro
 
   async function ensure(ownerId: OwnerId): Promise<OperationResult<DeviceView, DeviceRejection>> {
     const requested = ++epoch;
-    const identity = await identityNow();
+    // Picks the path only: identity is read afresh once the lease is taken and again before `ready`.
+    const identity = await identityNow(Math.min(IDENTITY_REUSE_MS, Date.now() - leaseChangedAt - 1));
     if (requested !== epoch) return unavailable();
     if (identity.kind === 'unavailable') return unavailable();
     if (identity.kind === 'signed_out') return signedOut(requested);
