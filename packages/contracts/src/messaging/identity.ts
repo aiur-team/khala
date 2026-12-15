@@ -135,7 +135,12 @@ export type IdentityState =
 export type SignInIntent = Readonly<{ kind: 'navigate'; url: string }>;
 
 export interface IdentityPort {
-  current(options?: CallOptions): Promise<IdentityState>;
+  /**
+   * Reads the signed-in identity. With `maxAgeMs`, a `signed_in` answer from a read that started at most that long
+   * ago (or is still in flight) may be shared instead of a new request; anything else is read again. Without it,
+   * the answer always comes from a read that starts after the call. Adapters may ignore it and always read.
+   */
+  current(options?: CallOptions & Readonly<{ maxAgeMs?: number }>): Promise<IdentityState>;
   /** `returnPath` must satisfy `isSameOriginReturnPath`; otherwise `invalid_return_path`. */
   beginSignIn(returnPath: string, options?: CallOptions): Promise<OperationResult<SignInIntent, 'invalid_return_path'>>;
   signOut(operationId: string, options?: CallOptions): Promise<OperationResult<null, never>>;

@@ -698,3 +698,86 @@ describe('channel administration', () => {
     expect(await api.administration.setApproveJoins!({roomId, on:true})).toMatchObject({kind:'rejected', code:'forbidden'});
   });
 });
+
+describe('identity reads', () => {
+  const isMe = (input: unknown) => String(input).endsWith('/api/human/me');
+
+  it('shares a recent signed-in read only with callers that accept one, and never across sign-out', async () => {
+    let signedIn = true;
+    const fetch = vi.fn<typeof globalThis.fetch>(async input => isMe(input)
+      ? signedIn ? json(200, { principal, csrfToken: 'csrf-proof' }) : json(401, { code: 'authentication_required' })
+      : json(200, { kind: 'signed_out' }));
+    const api = createHumanBrowserApi({ origin, homeserverOrigin, limits, fetch });
+    const reads = () => fetch.mock.calls.filter(call => isMe(call[0])).length;
+
+    expect(await api.identity.current()).toMatchObject({ kind: 'signed_in' });
+    expect(await api.identity.current({ maxAgeMs: 2_000 })).toMatchObject({ kind: 'signed_in' });
+    expect(reads()).toBe(1);
+    // Without maxAgeMs every call reads.
+    await api.identity.current();
+    expect(reads()).toBe(2);
+
+    expect(await api.identity.signOut('logout_1')).toEqual({ kind: 'ok', value: null });
+    signedIn = false;
+    expect(await api.identity.current({ maxAgeMs: 2_000 })).toEqual({ kind: 'signed_out' });
+    expect(reads()).toBe(3);
+    // A signed-out answer is never shared.
+    expect(await api.identity.current({ maxAgeMs: 2_000 })).toEqual({ kind: 'signed_out' });
+    expect(reads()).toBe(4);
+  });
+
+  it('joins an in-flight read and re-reads once the window has passed', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      let answer!: (response: Response) => void;
+      const fetch = vi.fn<typeof globalThis.fetch>(() => new Promise(resolve => { answer = resolve; }));
+      const api = createHumanBrowserApi({ origin, homeserverOrigin, limits, fetch });
+      const first = api.identity.current();
+      const second = api.identity.current({ maxAgeMs: 2_000 });
+      await Promise.resolve();
+      answer(json(200, { principal, csrfToken: 'csrf-proof' }));
+      expect(await first).toMatchObject({ kind: 'signed_in' });
+      expect(await second).toMatchObject({ kind: 'signed_in' });
+      expect(fetch).toHaveBeenCalledOnce();
+
+      vi.setSystemTime(Date.now() + 2_001);
+      const late = api.identity.current({ maxAgeMs: 2_000 });
+      await Promise.resolve();
+      answer(json(200, { principal, csrfToken: 'csrf-proof' }));
+      expect(await late).toMatchObject({ kind: 'signed_in' });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads identity three times to bring a device up after the application read', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => isMe(input)
+      ? json(200, { principal, csrfToken: 'csrf-proof' })
+      : json(200, { session: { homeserverOrigin, userId: '@alice:matrix.example.test', accessToken: 'token',
+        deviceId: JSON.parse(String(init?.body)).deviceId as string, publishedFingerprint: null } }));
+    let deviceId: string | null = null;
+    const api = createHumanBrowserApi({ origin, homeserverOrigin, limits, fetch,
+      deviceIds: { get: () => deviceId, put: (_owner, value) => { deviceId = value; } },
+      existingDevice: async () => ({ markerDeviceId: null, hasDivergentCryptoStore: false }) });
+    const service = createBrowserDeviceService({
+      identity: api.identity, credentials: api.credentials,
+      markers: { get: async () => null, put: async () => undefined, clear: async () => undefined },
+      stores: { open: async name => ({ name, close: async () => undefined }) },
+      engines: { open: async () => ({ identity: async () => ({ fingerprint: 'fp', created: true }),
+        start: async () => undefined, close: async () => undefined }) },
+      locks: { acquire: async () => ({ kind: 'acquired', lease: { release: () => undefined } }) },
+    });
+    const reads = () => fetch.mock.calls.filter(call => isMe(call[0])).length;
+
+    expect(await api.identity.current()).toMatchObject({ kind: 'signed_in' });
+    expect(await service.ensureReady(principal.ownerId)).toMatchObject({ kind: 'ok', value: { state: 'ready' } });
+    // The application read (also answers ensureReady's first check), after the lease (also answers the credential exchange), before ready.
+    expect(reads()).toBe(3);
+
+    // After a lease release the first check reads again (3 more, not 2) instead of reusing the older answer.
+    await service.stop();
+    expect(await service.ensureReady(principal.ownerId)).toMatchObject({ kind: 'ok', value: { state: 'ready' } });
+    expect(reads()).toBe(6);
+  });
+});
