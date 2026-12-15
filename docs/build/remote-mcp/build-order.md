@@ -9,7 +9,7 @@
 
 | ID | Unit | Title | Lane | C | Depends on | Gates |
 |---|---|---|---|---|---|---|
-| [RM-01](tickets/RM-01.md) | U1 | Transport-neutral MCP message handler | agent | 1 | — | — |
+| [RM-01](tickets/RM-01.md) | U1 | Transport-neutral MCP message handler ([#1483](https://github.com/aiur-team/khala/issues/1483)) | agent | 1 | — | — |
 | [RM-02](tickets/RM-02.md) | U2 | Remote tool profile | agent | 2 | — | — |
 | [RM-03](tickets/RM-03.md) | U3 | ChatGPT harness row and cloud disclosure | web | 2 | — | — |
 | [RM-04](tickets/RM-04.md) | U4 | Embedded OAuth AS and grant store ([#1480](https://github.com/aiur-team/khala/issues/1480)) | auth | 3 | — | — |

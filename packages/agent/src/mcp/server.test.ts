@@ -1,8 +1,8 @@
 import { Readable, Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 import { createToolRegistry } from './registry';
-import { runMcpServer } from './server';
-import { success, type McpTool, type McpToolContext } from './tool';
+import { MAX_FRAME_BYTES, handleMcpMessage, runMcpServer } from './server';
+import { failure, success, type McpTool, type McpToolContext } from './tool';
 
 const request = (id: number, method: string, params?: unknown) => ({ jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) });
 const probe = (call: McpTool['call'] = async (_args, { id }) => success(id, { content: [{ type: 'text', text: 'hello' }] })): McpTool => ({
@@ -122,5 +122,38 @@ describe('harvested MCP transport', () => {
     expect(input.destroyed).toBe(false);
     expect(output.destroyed).toBe(false);
     output.completeWrite(); input.destroy(); output.destroy();
+  });
+});
+
+describe('handleMcpMessage', () => {
+  const tools = createToolRegistry([probe()]);
+  it('answers initialize, tools/list and tools/call like the stdio path', async () => {
+    const messages = [request(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {} }), request(2, 'tools/list'), call(3)];
+    const direct = await Promise.all(messages.map(message => handleMcpMessage(message, { tools })));
+    expect(direct).toEqual(await exchange(lines(...messages)));
+    expect(direct[1]).toEqual(success(2, { tools: [probe().definition()] }));
+    expect(direct[2]).toEqual(success(3, { content: [{ type: 'text', text: 'hello' }] }));
+  });
+  it('returns undefined for a notification but still runs its tool', async () => {
+    const seen = vi.fn<McpTool['call']>(async (_args, context) => success(context.id, {}));
+    expect(await handleMcpMessage({ jsonrpc: '2.0', method: 'notifications/initialized' }, { tools })).toBeUndefined();
+    const notification = { jsonrpc: '2.0', method: 'tools/call', params: { name: 'khala_probe', arguments: {} } };
+    expect(await handleMcpMessage(notification, { tools: createToolRegistry([probe(seen)]) })).toBeUndefined();
+    expect(seen).toHaveBeenCalledTimes(1);
+  });
+  it('rejects invalid _meta, unknown methods and batches', async () => {
+    expect(await handleMcpMessage(request(4, 'tools/list', { _meta: 'x' }), { tools })).toEqual(failure(4, -32602, 'Invalid params'));
+    expect(await handleMcpMessage(request(5, 'unknown'), { tools })).toEqual(failure(5, -32601, 'Method not found'));
+    expect(await handleMcpMessage([request(6, 'ping')], { tools })).toEqual(failure(null, -32600, 'Invalid Request'));
+  });
+  it('rejects unknown initialize keys unless lenientInitialize is set', async () => {
+    const init = request(7, 'initialize', { protocolVersion: '2026-07-28', capabilities: {}, clientInfo: { name: 'c', version: '1' }, extra: true });
+    expect(await handleMcpMessage(init, { tools })).toEqual(failure(7, -32602, 'Invalid params'));
+    expect(await handleMcpMessage(init, { tools, lenientInitialize: true })).toMatchObject({ id: 7, result: { protocolVersion: '2025-03-26' } });
+    // Lenient ignores unknown keys only; known keys keep their type checks.
+    expect(await handleMcpMessage(request(8, 'initialize', { protocolVersion: 1 }), { tools, lenientInitialize: true })).toEqual(failure(8, -32602, 'Invalid params'));
+  });
+  it('exports the frame limit', () => {
+    expect(MAX_FRAME_BYTES).toBe(81_920);
   });
 });
