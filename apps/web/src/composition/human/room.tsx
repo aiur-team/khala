@@ -6,7 +6,7 @@ import { renderMessageContent } from '../../features/timeline/message-renderer';
 import { stoppedTip, type RenameAgentResult } from '../../features/channel/AgentPresencePanel';
 import { createChannelController, type ChannelController, type ChannelView } from '../../features/channel/controller';
 import type { NameParticipant } from '@khala/contracts/messaging/agent-names';
-import type { ChannelNameResult, ChannelUiPort } from '../../features/channel/ports';
+import type { AgentPresenceSnapshot, ChannelNameResult, ChannelUiPort } from '../../features/channel/ports';
 import { channelNamePrompts, nameAcknowledgements, type ChannelNameMember } from '../../features/channel/channel-names';
 import { ChannelNameDialog, TAKEN_HERE, type ChannelNameSave } from '../../features/channel/ChannelNameDialog';
 import { ChannelScreen } from '../../features/channel/ChannelScreen';
@@ -28,15 +28,26 @@ import { useLiveSync } from './sync-status';
 import { AfterDeviceLinkPrompt } from './device-link';
 
 const ROSTER_READ_DEADLINE_MS = 30_000;
+// Presence is re-read from the synced Matrix client on every tick, which costs nothing. The directory read is a
+// control-function call plus several homeserver calls, so it runs at most this often, and only in a visible tab.
+// Joins, leaves and renames do not wait for it: their member events call refresh() (HumanRoom).
+export const ROSTER_DIRECTORY_REFRESH_MS = 60_000;
 
 export function hostedPresence(context: Pick<Parameters<HumanRoomRenderer>[0], 'generation' | 'roomParticipants' | 'describeParticipant' | 'presence'>, onParticipants: (participants: readonly ParticipantView[]) => void): ChannelUiPort {
   let readEpoch = 0;
+  let latest: Readonly<{ roomId: RoomId; participants: readonly ParticipantView[]; at: number }> | null = null;
   const agents: ChannelUiPort['agents'] = async (roomId, signal) => {
     const epoch = ++readEpoch;
     const participants = await context.roomParticipants?.(roomId, signal);
     if (!participants) throw new Error('agent roster unavailable');
-    if (!signal.aborted && epoch === readEpoch) onParticipants(participants);
-    return { generation: context.generation, agents: participants.filter(item => item.kind === 'agent').map(item => {
+    if (!signal.aborted && epoch === readEpoch) {
+      latest = { roomId, participants, at: Date.now() };
+      onParticipants(participants);
+    }
+    return project(participants);
+  };
+  const project = (participants: readonly ParticipantView[]): AgentPresenceSnapshot => ({
+    generation: context.generation, agents: participants.filter(item => item.kind === 'agent').map(item => {
       const detail = context.describeParticipant?.(item.participantId);
       const presence = detail?.kind === 'agent' ? context.presence?.(detail.matrixUserId) ?? null : null;
       return {
@@ -45,19 +56,26 @@ export function hostedPresence(context: Pick<Parameters<HumanRoomRenderer>[0], '
         connection: presence?.connection ?? 'unknown', routeLabel: 'Channel agent', lastReceipt: null, acknowledgement: 'unknown' as const,
         ...(presence?.connection === 'offline' ? { awaySince: presence.since, ...(presence.reason ? { awayReason: presence.reason } : {}) } : {}),
       };
-    }) };
-  };
+    }),
+  });
   return {
     agents,
     subscribeAgents(roomId, listener) {
       let epoch = 0;
       let request: AbortController | null = null;
       let startedAt = 0;
+      // The controller's own first read covers the start, so the first directory read is a full interval away.
+      const subscribedAt = Date.now();
       const timer = setInterval(() => {
         // A full directory read can take longer than this interval. Aborting it
         // on every tick would keep the human roster stale indefinitely, but the
         // signal cannot cancel the member read, so a hung one is dropped after a deadline.
         if (request && Date.now() - startedAt < ROSTER_READ_DEADLINE_MS) return;
+        const cached = latest?.roomId === roomId ? latest : null;
+        if (cached && (Date.now() - Math.max(cached.at, subscribedAt) < ROSTER_DIRECTORY_REFRESH_MS || globalThis.document?.hidden)) {
+          listener(project(cached.participants));
+          return;
+        }
         request?.abort();
         const controller = request = new AbortController();
         startedAt = Date.now();
@@ -158,7 +176,9 @@ function HumanRoom({ context, roomId, navigate, routes }: {
     scope: string; participants: readonly ParticipantView[];
   }> | null>(null);
   const room = useMemo(
-    () => createChannelController(hostedPresence(context, participants => setParticipantRoster({ scope: participantScope, participants })),
+    () => createChannelController(hostedPresence(context, participants => setParticipantRoster(current =>
+      current?.scope === participantScope && JSON.stringify(current.participants) === JSON.stringify(participants)
+        ? current : { scope: participantScope, participants })),
       { roomId, generation: context.generation }),
     [context, roomId, participantScope],
   );
@@ -179,13 +199,17 @@ function HumanRoom({ context, roomId, navigate, routes }: {
   const extraParticipants = roomNameParticipants(presence.agents,
     participantRoster?.scope === participantScope ? participantRoster.participants : [], viewer?.participantId ?? null);
   // A membership pill (a rename, a join) means the directory changed: read it now rather than at the next poll.
-  const memberEvents = (timelineData.rows ?? []).filter(row => row.kind === 'channel_event' && row.content.kind === 'member').length;
-  const seenMemberEvents = useRef<number | null>(null);
+  // Keyed on the newest such event, not a count: the first load and older history pages add member rows too,
+  // and the controller's own first read already covers those.
+  const newestMemberEvent = timelineData.phase === 'loading' ? undefined
+    : (timelineData.rows ?? []).flatMap(row => row.kind === 'channel_event' && row.content.kind === 'member' ? [row.eventId] : []).at(-1) ?? null;
+  const seenMemberEvent = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    const previous = seenMemberEvents.current;
-    seenMemberEvents.current = memberEvents;
-    if (previous !== null && memberEvents !== previous) room.refresh?.();
-  }, [memberEvents, room]);
+    if (newestMemberEvent === undefined) return;
+    const previous = seenMemberEvent.current;
+    seenMemberEvent.current = newestMemberEvent;
+    if (previous !== undefined && newestMemberEvent !== previous) room.refresh?.();
+  }, [newestMemberEvent, room]);
   const matrixUserId = (participantId: string) => context.describeParticipant?.(participantId)?.matrixUserId;
   const modeFor = (participantId: string): ListeningMode => {
     const userId = matrixUserId(participantId);

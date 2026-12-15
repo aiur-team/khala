@@ -104,8 +104,12 @@ export function createChannelController(port: ChannelUiPort, config: ChannelCont
         installByParticipant.delete(agent.participantId);
       }
     }
-    view = { phase: 'ready', agents: projectAgents(snapshot.agents) };
-    notify();
+    const agents = projectAgents(snapshot.agents);
+    // A periodic snapshot usually repeats the last one; keep the cached view so subscribers do not re-render.
+    if (view.phase !== 'ready' || JSON.stringify(agents) !== JSON.stringify(view.agents)) {
+      view = { phase: 'ready', agents };
+      notify();
+    }
     loadInstallCommands(snapshot.agents);
     return true;
   }

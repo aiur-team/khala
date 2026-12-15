@@ -5,7 +5,7 @@ import { createChannelController } from '../../features/channel/controller';
 import { ChannelRoster } from '../../features/channel/AgentPresencePanel';
 import { resolveMembers } from '../../features/channel/members';
 import { memberCountLabel } from '../../features/channel/roster-model';
-import { hostedPresence } from './room';
+import { hostedPresence, ROSTER_DIRECTORY_REFRESH_MS } from './room';
 
 const roomId = '!channel:hs' as RoomId;
 const bob = { participantId: 'bob', ownerId: 'owner_bob', displayName: 'bob', kind: 'human', deviceIds: [] } as unknown as ParticipantView;
@@ -40,8 +40,11 @@ it('refreshes the human roster and owner label when participant reads take longe
     expect(markup()).not.toContain('Not in this channel');
     expect(markup()).toContain('OWNER');
     expect(memberCountLabel(members().humans.length + 1, members().agents.length)).toBe('2 humans · 1 agent');
-    // Polling continues after the slow response, without overlapping it.
-    await vi.advanceTimersByTimeAsync(10_000);
+    // The directory is not re-read within a minute of the last read (t=11s)...
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(read).toHaveBeenCalledTimes(2);
+    // ...then polling continues, without overlapping the slow read.
+    await vi.advanceTimersByTimeAsync(15_000);
     expect(read).toHaveBeenCalledTimes(3);
     expect(roster).toEqual([bob, alice, agent]);
   } finally { controller.dispose(); }
@@ -59,7 +62,7 @@ it('aborts an in-flight poll on disposal and never publishes its late result', a
     return new Promise<readonly ParticipantView[]>(resolve => { complete = resolve; });
   });
   const controller = createChannelController(hostedPresence({ generation: 1, roomParticipants: read }, publish), { roomId, generation: 1 });
-  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(ROSTER_DIRECTORY_REFRESH_MS);
   expect(read).toHaveBeenCalledTimes(2);
   controller.dispose();
   expect(signals[1]!.aborted).toBe(true);
@@ -80,8 +83,9 @@ it('retries a failed poll and keeps refreshing the full roster', async () => {
     .mockResolvedValue([bob, alice, agent]);
   const controller = createChannelController(hostedPresence({ generation: 1, roomParticipants: read }, publish), { roomId, generation: 1 });
   try {
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(ROSTER_DIRECTORY_REFRESH_MS);
     expect(publish).toHaveBeenCalledTimes(1);
+    // A failed read is retried at the next tick, not a minute later.
     await vi.advanceTimersByTimeAsync(5_000);
     expect(read).toHaveBeenCalledTimes(3);
     expect(publish).toHaveBeenLastCalledWith([bob, alice, agent]);
@@ -104,7 +108,7 @@ it('abandons a participant read that never resolves and resumes polling after th
   });
   const controller = createChannelController(hostedPresence({ generation: 1, roomParticipants: read }, publish), { roomId, generation: 1 });
   try {
-    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.advanceTimersByTimeAsync(ROSTER_DIRECTORY_REFRESH_MS);
     expect(read).toHaveBeenCalledTimes(2);
     // Ticks inside the deadline wait for the in-flight read.
     await vi.advanceTimersByTimeAsync(25_000);
@@ -115,8 +119,37 @@ it('abandons a participant read that never resolves and resumes polling after th
     expect(signals[1]!.aborted).toBe(true);
     expect(read).toHaveBeenCalledTimes(3);
     expect(publish).toHaveBeenLastCalledWith([bob, alice, agent]);
+    await vi.advanceTimersByTimeAsync(ROSTER_DIRECTORY_REFRESH_MS - 5_000);
+    expect(read).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(read).toHaveBeenCalledTimes(4);
   } finally { controller.dispose(); }
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('publishes presence changes from the synced client without re-reading the directory, and not while hidden', async () => {
+  vi.useFakeTimers();
+  let connection: 'connected' | 'offline' = 'connected';
+  const read = vi.fn(async () => [bob, agent]);
+  const controller = createChannelController(hostedPresence({ generation: 1, roomParticipants: read,
+    describeParticipant: () => ({ kind: 'agent', matrixUserId: '@agent:hs' }) as never,
+    presence: () => connection === 'connected' ? { connection } : { connection, since: 1 } }, () => {}), { roomId, generation: 1 });
+  const renders = vi.fn();
+  controller.subscribe(renders);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(controller.getSnapshot().agents[0]!.connection).toBe('connected');
+    const notified = renders.mock.calls.length;
+    // Unchanged ticks publish nothing to the UI.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(renders).toHaveBeenCalledTimes(notified);
+    connection = 'offline';
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(controller.getSnapshot().agents[0]!.connection).toBe('offline');
+    expect(renders.mock.calls.length).toBeGreaterThan(notified);
+    expect(read).toHaveBeenCalledTimes(1);
+    vi.stubGlobal('document', { hidden: true });
+    await vi.advanceTimersByTimeAsync(5 * ROSTER_DIRECTORY_REFRESH_MS);
+    expect(read).toHaveBeenCalledTimes(1);
+  } finally { controller.dispose(); vi.unstubAllGlobals(); }
 });
