@@ -451,3 +451,137 @@ it('sends an image with a caption and downloads one by event ID', async () => {
   expect(responses[3].error.code).toBe(-32602);
   expect(responses[4].error.code).toBe(-32602);
 });
+
+it('keeps the local profile definitions unchanged', () => {
+  for (const harness of ['codex', 'opencode'] as const) {
+    expect(createKhalaTools({ harness, clientFor: () => null }).map(tool => tool.definition())).toMatchSnapshot(harness);
+  }
+});
+
+describe('remote profile', () => {
+  const hosted = 'https://khala.example.test';
+  async function remote(messages: unknown[], client: KhalaAgentClient = fake(), harness = 'codex' as const) {
+    let text = '';
+    await runMcpServer({
+      input: Readable.from(messages.map(message => JSON.stringify(message) + '\n')),
+      output: new Writable({ write(chunk, _encoding, done) { text += chunk.toString(); done(); } }),
+      tools: createToolRegistry(createKhalaTools({ harness, clientFor: () => client, profile: 'remote', allowedOrigin: hosted })),
+    });
+    return text.trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
+  }
+  const event = { event: { kind: 'claim', data: { key: 'k' } } };
+
+  it('lists only the five tools, annotated, without local-only parameters', async () => {
+    const [list] = await remote([{ jsonrpc: '2.0', id: 1, method: 'tools/list' }]);
+    const tools = list.result.tools as { name: string; annotations: unknown; inputSchema: { properties: Record<string, unknown>; oneOf?: unknown } }[];
+    expect(tools.map(tool => tool.name)).toEqual(['join', 'status', 'read', 'send', 'event']);
+    expect(Object.fromEntries(tools.map(tool => [tool.name, tool.annotations]))).toEqual({
+      join: { readOnlyHint: false }, status: { readOnlyHint: true }, read: { readOnlyHint: true }, send: { readOnlyHint: false }, event: { readOnlyHint: false },
+    });
+    const keys = tools.flatMap(tool => Object.keys(tool.inputSchema.properties));
+    for (const dropped of ['image', 'download', 'wait', 'khala_session']) expect(keys).not.toContain(dropped);
+    expect(tools[3]!.inputSchema.properties.idempotencyKey).toEqual(expect.objectContaining({ type: 'string', minLength: 1, maxLength: 128 }));
+    expect(tools[4]!.inputSchema.properties.idempotencyKey).toBeDefined();
+    expect(tools[4]!.inputSchema.oneOf).toBeUndefined();
+    expect(JSON.stringify(tools)).not.toMatch(/local links|absolute path|download|wait \(seconds\)/u);
+  });
+
+  it('rejects image, download, wait, khala_session and malformed idempotency keys', async () => {
+    const client = fake();
+    const responses = await remote([
+      call('send', { text: 'hi', image: '/etc/passwd' }), call('read', { download: '$img' }), call('read', { wait: 30 }),
+      call('send', { text: 'hi', idempotencyKey: '' }), call('send', { text: 'hi', idempotencyKey: 'k'.repeat(129) }),
+      call('event', { ...event, idempotencyKey: 7 }), call('leave', { channel: 'A' }), call('set_mode', { mode: 'async', trigger: 'self', reason: 'x' }),
+    ], client);
+    expect(responses.slice(0, 6).map(response => response.error?.code)).toEqual([-32602, -32602, -32602, -32602, -32602, -32602]);
+    expect(responses[6].error).toBeDefined();
+    expect(responses[7].error).toBeDefined();
+    expect([client.send, client.sendImage, client.read, client.downloadImage, client.sendChannelEvent, client.leave, client.setMode].every(fn => vi.mocked(fn).mock.calls.length === 0)).toBe(true);
+  });
+
+  it('drops khala_session even for OpenCode', async () => {
+    const client = fake();
+    const responses = await remote([call('status', { khala_session: 's' }), call('event', { ...event, khala_session: 's' })], client, 'opencode' as 'codex');
+    expect(responses.map(response => response.error?.code)).toEqual([-32602, -32602]);
+  });
+
+  it.each([
+    'http://127.0.0.1:8790/join/xyz12345', 'https://evil.example/join/abc12345', 'not a url', 'https://khala.example.test:8443/join/abc12345', 'http://khala.example.test/join/abc12345',
+  ])('refuses a join link off the hosted origin: %s', async link => {
+    const client = fake();
+    const [response] = await remote([call('join', { link })], client);
+    expect(response.result.structuredContent).toEqual({ error: 'invalid_link' });
+    expect(client.join).not.toHaveBeenCalled();
+  });
+
+  it('joins hosted links and rejoins without a link', async () => {
+    const client = fake();
+    const [linked, rejoin] = await remote([call('join', { link: `${hosted}/join/abc12345` }), call('join')], client);
+    expect(client.join).toHaveBeenNthCalledWith(1, `${hosted}/join/abc12345`, expect.any(String));
+    expect(client.join).toHaveBeenNthCalledWith(2, undefined, expect.any(String));
+    expect(linked.result.structuredContent).toEqual({ state: 'awaiting_confirmation', confirmUrl });
+    expect(rejoin.result.isError).toBeUndefined();
+  });
+
+  it('refuses an auto-confirmed link join and leaves it', async () => {
+    const client = fake();
+    client.join = vi.fn(async () => ({ state: 'awaiting_confirmation' as const, confirmUrl, autoConfirmed: true as const }));
+    vi.mocked(client.leave).mockRejectedValue(new KhalaClientError('channel_unknown'));
+    const [response] = await remote([call('join', { link: `${hosted}/join/abc12345` })], client);
+    expect(response.result.structuredContent).toEqual({ error: 'invalid_link' });
+    expect(client.leave).toHaveBeenCalledWith(`${hosted}/join/abc12345`);
+  });
+
+  it('posts once per idempotency key, concurrently and sequentially, for send and event', async () => {
+    const client = fake();
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    client.send = vi.fn(async () => { await gate; return { eventId: '$a' }; });
+    const tools = createKhalaTools({ harness: 'codex', clientFor: () => client, profile: 'remote', allowedOrigin: hosted });
+    const send = tools.find(tool => tool.name === 'send')!, post = tools.find(tool => tool.name === 'event')!;
+    const context = { id: 1, notification: false, meta: undefined };
+    const first = send.call({ text: 'hi', idempotencyKey: 'k1' }, context), second = send.call({ text: 'hi', idempotencyKey: 'k1' }, context);
+    release();
+    const results = await Promise.all([first, second, send.call({ text: 'hi', idempotencyKey: 'k1' }, context)]);
+    expect(results.map(result => (result.result as { structuredContent: unknown }).structuredContent)).toEqual([{ eventId: '$a' }, { eventId: '$a' }, { eventId: '$a' }]);
+    expect(client.send).toHaveBeenCalledTimes(1);
+    await send.call({ text: 'hi', idempotencyKey: 'k2' }, context);
+    expect(client.send).toHaveBeenCalledTimes(2);
+    await Promise.all([post.call({ ...event, idempotencyKey: 'k1' }, context), post.call({ ...event, idempotencyKey: 'k1' }, context)]);
+    expect(client.sendChannelEvent).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a retry post after a rejected attempt or after 24 hours, and never caches a refused secret', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = fake();
+      vi.mocked(client.send).mockRejectedValueOnce(new KhalaClientError('send_failed'));
+      const tools = createKhalaTools({ harness: 'codex', clientFor: () => client, profile: 'remote', allowedOrigin: hosted });
+      const send = tools.find(tool => tool.name === 'send')!;
+      const context = { id: 1, notification: false, meta: undefined };
+      expect((await send.call({ text: 'hi', idempotencyKey: 'k' }, context)).result).toMatchObject({ structuredContent: { error: 'send_failed' } });
+      expect((await send.call({ text: 'hi', idempotencyKey: 'k' }, context)).result).toMatchObject({ structuredContent: { eventId: '$sent' } });
+      await send.call({ text: 'hi', idempotencyKey: 'k' }, context);
+      expect(client.send).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(86_400_000);
+      await send.call({ text: 'hi', idempotencyKey: 'k' }, context);
+      expect(client.send).toHaveBeenCalledTimes(3);
+      const token = 'ghp_' + 'aB3dE5fG7hJ9kL1mN2pQ4rS6tU8vW0xYz123';
+      expect((await send.call({ text: token, idempotencyKey: 's' }, context)).result).toMatchObject({ structuredContent: { error: 'secret_detected' } });
+      await send.call({ text: 'clean', idempotencyKey: 's' }, context);
+      expect(client.send).toHaveBeenLastCalledWith('clean');
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('requires an exact https allowedOrigin', () => {
+    for (const allowedOrigin of [undefined, 'http://khala.example.test', 'https://khala.example.test/', 'nope']) {
+      expect(() => createKhalaTools({ harness: 'codex', clientFor: () => null, profile: 'remote', ...allowedOrigin === undefined ? {} : { allowedOrigin } })).toThrow('https allowedOrigin');
+    }
+  });
+
+  it('keeps local send and event rejecting idempotencyKey', async () => {
+    const { responses } = await exchange([call('send', { text: 'hi', idempotencyKey: 'k' }), call('event', { ...event, idempotencyKey: 'k' })]);
+    expect(responses[0].error.code).toBe(-32602);
+    expect(responses[1].result.structuredContent).toMatchObject({ error: 'invalid_event', path: 'idempotencyKey' });
+  });
+});

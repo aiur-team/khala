@@ -5,7 +5,7 @@
     { "id": "RM-01", "unit": "U1", "title": "Transport-neutral MCP message handler", "lane": "agent", "complexity": 1,
       "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
     { "id": "RM-02", "unit": "U2", "title": "Remote tool profile", "lane": "agent", "complexity": 2,
-      "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
+      "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": 1479 },
     { "id": "RM-03", "unit": "U3", "title": "ChatGPT harness row and cloud disclosure", "lane": "web", "complexity": 2,
       "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": 1482 },
     { "id": "RM-04", "unit": "U4", "title": "Embedded OAuth authorization server and grant store", "lane": "auth", "complexity": 3,
