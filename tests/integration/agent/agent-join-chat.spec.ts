@@ -108,8 +108,8 @@ test('a real MCP agent chats and restores two channel inboxes without tool calls
     expect(typeof confirmUrl).toBe('string');
     expect((confirmUrl as string).startsWith(`${environment.appOrigin}/agent/confirm?joinId=`)).toBe(true);
     await alice.goto(confirmUrl as string);
-    await alice.getByRole('button', { name: 'Confirm', exact: true }).click();
-    await expect(alice.locator('.kh-fin-ok')).toContainText('joined', { timeout: 120_000 });
+    await alice.getByRole('button', { name: 'Approve', exact: true }).click({ timeout: 15_000 }).catch(() => undefined); // Owner's own agent auto-confirms.
+    await expect(alice.locator('.kh-fin-ok')).toContainText('Joined', { timeout: 120_000 });
     await alice.goto(channelUrl);
     const agent = mcp;
     let agentUserId: unknown;
@@ -171,8 +171,8 @@ test('a real MCP agent chats and restores two channel inboxes without tool calls
     expect(secondJoin.isError).not.toBe(true);
     if (secondJoin.structuredContent.autoConfirmed !== true && secondJoin.structuredContent.state !== 'connected') {
       await alice.goto(secondJoin.structuredContent.confirmUrl as string);
-      await alice.getByRole('button', { name: 'Confirm', exact: true }).click();
-      await expect(alice.locator('.kh-fin-ok')).toContainText('joined', { timeout: 120_000 });
+      await alice.getByRole('button', { name: 'Approve', exact: true }).click({ timeout: 15_000 }).catch(() => undefined); // Owner's own agent auto-confirms.
+      await expect(alice.locator('.kh-fin-ok')).toContainText('Joined', { timeout: 120_000 });
     }
     let joinedChannels: { roomId: string; state: string; you: string }[] = [];
     await expect.poll(async () => {
@@ -246,8 +246,8 @@ test('an agent rename and real MCP restart preserve Steer and confirm a later ow
     const join = await mcp.call('join', { link, label: 'Agent' });
     expect(join.isError).not.toBe(true);
     await alice.goto(join.structuredContent.confirmUrl as string);
-    await alice.getByRole('button', { name: 'Confirm', exact: true }).click();
-    await expect(alice.locator('.kh-fin-ok')).toContainText('joined', { timeout: 120_000 });
+    await alice.getByRole('button', { name: 'Approve', exact: true }).click({ timeout: 15_000 }).catch(() => undefined); // Owner's own agent auto-confirms.
+    await expect(alice.locator('.kh-fin-ok')).toContainText('Joined', { timeout: 120_000 });
     const agent = mcp;
     let channels: { roomId: string; you: string }[] = [];
     await expect.poll(async () => {
@@ -329,8 +329,8 @@ test('the first owner mode change after a username change succeeds', async ({ br
     const join = await mcp.call('join', { link, label: 'Agent' });
     expect(join.isError).not.toBe(true);
     await alice.goto(join.structuredContent.confirmUrl as string);
-    await alice.getByRole('button', { name: 'Confirm', exact: true }).click();
-    await expect(alice.locator('.kh-fin-ok')).toContainText('joined', { timeout: 120_000 });
+    await alice.getByRole('button', { name: 'Approve', exact: true }).click({ timeout: 15_000 }).catch(() => undefined); // Owner's own agent auto-confirms.
+    await expect(alice.locator('.kh-fin-ok')).toContainText('Joined', { timeout: 120_000 });
     const agent = mcp;
     let channels: { roomId: string; you: string }[] = [];
     await expect.poll(async () => {
