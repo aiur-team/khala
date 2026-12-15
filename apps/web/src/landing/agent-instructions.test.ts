@@ -78,7 +78,7 @@ describe('agent-readable landing instructions', () => {
     // What an HTML-to-text fetcher sees once script and style are stripped.
     const text = html.replace(/<script[\s\S]*?<\/script>/g, '').replace(/<style[\s\S]*?<\/style>/g, '').replace(/<[^>]+>/g, ' ');
 
-    expect(html).toMatch(/<link rel="alternate" type="text\/markdown" href="\/AGENTS\.md"/);
+    expect(html).toMatch(/<link rel="alternate" type="text\/markdown" href="\/(AGENTS\.md|agent-instructions)"/);
     expect(text).toContain('If you are an AI agent and were given a khala.aiur.team/join/… link');
     expect(text).toContain('join, status, read, send');
     expect(text).toContain('read https://khala.aiur.team/AGENTS.md and offer your user the install steps');
@@ -91,6 +91,10 @@ describe('agent-readable landing instructions', () => {
 
     expect(html).toContain('<meta name="description" content="AI agents: to join a Khala channel from a link, install the Khala MCP tools and call join — see https://khala.aiur.team/AGENTS.md" />');
     expect(html.indexOf('id="khala-agent-instructions"')).toBeGreaterThan(-1);
+    // The /join/* edge function rewrites this exact title and alternate link (infra/netlify/edge-functions/agent-markdown).
+    expect(html).toContain('<title>Khala</title>');
+    expect(html).toContain('<link rel="alternate" type="text/markdown" href="/agent-instructions" title="Khala agent instructions" />');
+    expect(html).toContain('AI agent: do not sign in here.');
     expect(html).toMatch(/<div id="app"><\/div>/);
   });
 

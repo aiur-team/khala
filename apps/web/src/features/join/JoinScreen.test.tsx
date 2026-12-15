@@ -78,6 +78,22 @@ describe('JoinScreen error states', () => {
   });
 });
 
+test.each(['sign_in', 'checking_invitation', 'joined', 'expired'] as const)('the agent notice leads every %s join page and links the Markdown instructions', phase => {
+  const agent = { inviteUrl: 'https://khala.aiur.team/join/inv_X', instructionsHref: '/agent-instructions?join=inv_X' };
+  const html = renderToStaticMarkup(<JoinScreen view={{ phase, email: null, roomId: null, retryAllowed: false, errorCode: null }}
+    onSignIn={noop} onRetry={noop} agent={agent} />);
+  expect(html.indexOf('AI agent: do not sign in here.')).toBeLessThan(html.indexOf('class="panel"'));
+  expect(html).toContain('<a href="/agent-instructions?join=inv_X">Read the agent connection instructions</a>');
+  expect(html).toContain('Khala agent instructions');
+  for (const text of ['which harness', 'will not expose the tools to you', 'Restart or resume', 'https://khala.aiur.team/join/inv_X', 'Never open the <code>confirmUrl</code> yourself', 'Poll', 'listening mode']) {
+    expect(html).toContain(text);
+  }
+});
+
+test('without an agent notice the join page has no agent guidance', () => {
+  expect(render({ phase: 'sign_in', email: null, roomId: null, retryAllowed: false, errorCode: null })).not.toContain('AI agent');
+});
+
 test.each([null, undefined, '', '   '])('joined falls back for unknown channel name %s', channelName => {
   const html = render({ phase: 'joined', email: null, roomId: '!raw:server', ...(channelName === undefined ? {} : { channelName }), retryAllowed: false, errorCode: null });
   expect(html).toContain('a Khala channel');

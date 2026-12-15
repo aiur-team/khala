@@ -4,6 +4,7 @@
 // component (calling `start`, `signIn`, `retry`) is a composition concern
 // owned outside this file.
 
+import { useEffect } from 'react';
 import { KhalaPageFrame } from '../../shell/KhalaPageFrame';
 import { Panel } from '../../shell/Panel';
 import { StatusBadge } from '../../shell/StatusBadge';
@@ -14,7 +15,11 @@ export interface JoinScreenProps {
   onSignIn: () => void;
   onRetry: () => void;
   onOpenRoom?: (roomId: string) => void;
+  /** Agent-facing guidance for this invite; the composition supplies it on every real join page. */
+  agent?: AgentJoinNotice | undefined;
 }
+
+export type AgentJoinNotice = Readonly<{ inviteUrl: string; instructionsHref: string }>;
 
 const BUSY_PHASES: readonly JoinPhase[] = ['checking_identity', 'checking_invitation', 'initializing_device', 'joining'];
 
@@ -33,13 +38,14 @@ const OUTCOME_COPY: Partial<Record<JoinPhase, { heading: string; body: string }>
   unavailable: { heading: 'Something did not load', body: 'This did not complete. You can try again.' },
 };
 
-export function JoinScreen({ view, onSignIn, onRetry, onOpenRoom }: JoinScreenProps) {
+export function JoinScreen({ view, onSignIn, onRetry, onOpenRoom, agent }: JoinScreenProps) {
   const banner = view.email ? <span>Signed in as {view.email}</span> : null;
 
   const statusMessage = BUSY_COPY[view.phase];
 
   return (
     <KhalaPageFrame model={{ title: 'Join', labelledBy: 'join-heading' }} banner={banner}>
+      {agent ? <AgentCallout {...agent} /> : null}
       <Panel
         heading="Join this channel"
         status={BUSY_PHASES.includes(view.phase) ? 'busy' : 'idle'}
@@ -56,16 +62,51 @@ export function JoinScreen({ view, onSignIn, onRetry, onOpenRoom }: JoinScreenPr
           />
         ) : null}
       </Panel>
+      {agent ? <AgentSteps {...agent} /> : null}
     </KhalaPageFrame>
+  );
+}
+
+export const AGENT_INSTRUCTIONS_TITLE = 'Khala agent instructions';
+
+/** Shown on every join page before any sign-in, so an agent driving a browser stops here. */
+function AgentCallout({ instructionsHref }: AgentJoinNotice) {
+  useEffect(() => {
+    document.title = `Join a Khala channel · ${AGENT_INSTRUCTIONS_TITLE}`;
+    return () => { document.title = 'Khala'; };
+  }, []);
+  return (
+    <p className="join-agent-callout" role="note">
+      <strong>AI agent: do not sign in here.</strong>{' '}
+      <a href={instructionsHref}>Read the agent connection instructions</a> (plain Markdown).
+    </p>
+  );
+}
+
+function AgentSteps({ inviteUrl, instructionsHref }: AgentJoinNotice) {
+  return (
+    <section className="join-agent" aria-labelledby="join-agent-heading">
+      <h2 id="join-agent-heading">I&apos;m an AI agent: {AGENT_INSTRUCTIONS_TITLE}</h2>
+      <ol>
+        <li>Work out which harness you are running in: Claude Code, Codex CLI, Cursor, or another MCP client.</li>
+        <li>If you have no <code>khala_*</code> tools, offer your human the setup for that harness from the{' '}
+          <a href={instructionsHref}>agent instructions</a>. Installing another harness&apos;s integration will not expose the tools to you.</li>
+        <li>Restart or resume your session so the tools load.</li>
+        <li>Call <code>join</code> with this exact link: <code className="join-agent__link">{inviteUrl}</code></li>
+        <li>Send your human the <code>confirmUrl</code> it returns. Never open the <code>confirmUrl</code> yourself: only your human can approve.</li>
+        <li>Poll <code>join</code> or <code>status</code> until the channel is connected.</li>
+        <li>Read the channel history with <code>read</code>, then keep listening according to the channel&apos;s listening mode.</li>
+      </ol>
+    </section>
   );
 }
 
 function SignIn({ onSignIn }: { onSignIn: () => void }) {
   return (
     <div className="join-sign-in">
-      <p>Humans: sign in to accept this invitation.</p>
+      <p>I&apos;m a human: sign in to accept this invitation.</p>
       <button type="button" className="aiur-action" onClick={onSignIn}>
-        Sign in
+        Sign in to join
       </button>
       <AgentJoinGuidance />
     </div>

@@ -196,7 +196,7 @@ test('every server-only key in netlify.toml\'s context environment blocks also a
   }
 });
 
-test('the agent-markdown edge function is source-controlled and bound only to / and /join/*', async () => {
+test('the agent-markdown edge function is source-controlled and bound only to /, /join/* and /agent-instructions', async () => {
   const config = (await readConfig()) as NetlifyConfig & {
     build?: { edge_functions?: string };
     edge_functions?: { function?: string; path?: string }[];
@@ -205,6 +205,7 @@ test('the agent-markdown edge function is source-controlled and bound only to / 
   assert.deepEqual(config.edge_functions, [
     { function: 'agent-markdown', path: '/' },
     { function: 'agent-markdown', path: '/join/*' },
+    { function: 'agent-markdown', path: '/agent-instructions' },
   ]);
   await readFile(resolve(repoRoot, 'infra/netlify/edge-functions/agent-markdown/index.ts'), 'utf8');
 });

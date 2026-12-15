@@ -34,7 +34,26 @@ function readyContext(path: string, ownerId = 'owner_alice'): HumanRouteContext 
 }
 
 describe('HumanApplicationScreen', () => {
-  it.each(['/conversations', '/channels/!r1%3Akhala.local', `/join/inv_opaqueSecret123`, '/agent/confirm?joinId=j1'])(
+  it.each(['/join/inv_opaqueSecret123', '/join?invite=inv_opaqueSecret123'])(
+    'stops signed-out share link %s on the agent notice and a human sign-in button, never auto-redirecting', path => {
+      const beginSignIn = vi.fn();
+      const html = renderToStaticMarkup(<HumanApplicationScreen application={application({ phase: 'signed_out', path, context: null })}
+        identity={{ ...identity, beginSignIn } as IdentityPort} routes={routes} renderRoom={renderRoom} />);
+      expect(beginSignIn).not.toHaveBeenCalled();
+      expect(html).not.toContain('Signing in…');
+      const callout = html.indexOf('AI agent: do not sign in here.');
+      expect(callout).toBeGreaterThan(-1);
+      expect(callout).toBeLessThan(html.indexOf('Sign in to join'));
+      expect(html).toContain('href="/agent-instructions?join=inv_opaqueSecret123"');
+      expect(html).toContain('Khala agent instructions');
+      expect(html).toContain('/join/inv_opaqueSecret123</code>');
+      expect(html).toContain('Never open the <code>confirmUrl</code> yourself');
+      // No channel, membership or history before sign-in and admission.
+      expect(html).not.toContain('live room');
+      expect(renderRoom).not.toHaveBeenCalled();
+    });
+
+  it.each(['/conversations', '/channels/!r1%3Akhala.local', '/agent/confirm?joinId=j1'])(
     'shows only the signing-in spinner for signed-out %s', path => {
       const html = renderToStaticMarkup(<HumanApplicationScreen application={application({ phase: 'signed_out', path, context: null })}
         identity={identity} routes={routes} renderRoom={renderRoom} />);

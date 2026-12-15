@@ -5,7 +5,7 @@ import { KhalaPageFrame } from '../../shell/KhalaPageFrame';
 import { Panel } from '../../shell/Panel';
 import type { ShellMode } from '../../shell/types';
 import { createJoinController } from '../../features/join/controller';
-import { JoinScreen } from '../../features/join/JoinScreen';
+import { JoinScreen, type AgentJoinNotice } from '../../features/join/JoinScreen';
 import type { JoinView } from '../../features/join/model';
 import type { HumanApplicationHandle, HumanRouteContext } from './application';
 import type { HumanRoute, HumanRouteCodec } from './routes';
@@ -51,11 +51,12 @@ export type MountKhalaContentOptions = HumanApplicationScreenProps & Readonly<{ 
 
 export type KhalaContentHandle = Readonly<{ dispose(): void }>;
 
-function JoinRoute({ context, routes, navigateExternal, navigateRoute }: {
+function JoinRoute({ context, routes, navigateExternal, navigateRoute, local }: {
   context: HumanRouteContext;
   routes: HumanRouteCodec;
   navigateExternal: (url: string) => void;
   navigateRoute: (path: string) => void;
+  local: boolean;
 }) {
   const controller = useMemo(() => createJoinController({
     identity: context.identity,
@@ -78,8 +79,39 @@ function JoinRoute({ context, routes, navigateExternal, navigateRoute }: {
       onSignIn={() => void controller.signIn()}
       onRetry={() => controller.retry()}
       onOpenRoom={roomId => navigateRoute(routes.roomPath(roomId))}
+      {...(local ? {} : { agent: agentJoinNotice(routes, context.path) })}
     />
   );
+}
+
+/** The exact share link and its Markdown agent instructions, for the agent notice on every join page. */
+function agentJoinNotice(routes: HumanRouteCodec, path: string): AgentJoinNotice | undefined {
+  const route = routes.parse(path);
+  if (route.kind !== 'join') return undefined;
+  const ref = encodeURIComponent(route.inviteRef);
+  return { inviteUrl: new URL(`/join/${ref}`, globalThis.location?.origin ?? 'https://khala.invalid').href, instructionsHref: `/agent-instructions?join=${ref}` };
+}
+
+/**
+ * A signed-out share link does not redirect to OAuth: agents given the link
+ * stop on the agent notice, and a human signs in with one click. Membership
+ * and history stay behind sign-in and admission (JoinRoute).
+ */
+function SignedOutJoin({ identity, routes, path, navigateExternal }: {
+  identity: IdentityPort;
+  routes: HumanRouteCodec;
+  path: string;
+  navigateExternal: (url: string) => void;
+}) {
+  const [failed, setFailed] = useState(false);
+  const view: JoinView = failed
+    ? { phase: 'unavailable', email: null, roomId: null, retryAllowed: true, errorCode: 'identity_unavailable' }
+    : { phase: 'sign_in', email: null, roomId: null, retryAllowed: false, errorCode: null };
+  const signIn = () => {
+    setFailed(false);
+    void redirectToSignIn(identity, path, navigateExternal).then(ok => { if (!ok) setFailed(true); });
+  };
+  return <JoinScreen view={view} onSignIn={signIn} onRetry={signIn} agent={agentJoinNotice(routes, path)} />;
 }
 
 /** Starts sign-in that returns to `path` and leaves the page; false when sign-in cannot start. */
@@ -96,7 +128,7 @@ export async function redirectToSignIn(identity: IdentityPort, path: string,
 }
 
 /**
- * Every signed-out route goes straight to sign-in and back to the same path.
+ * Every signed-out route except a share link (SignedOutJoin) goes straight to sign-in and back to the same path.
  * Cancelled and failed sign-ins return to the landing page, which reports them.
  */
 export function SignInRedirect({ identity, path, navigateExternal }: {
@@ -335,7 +367,7 @@ export function HumanApplicationScreen({
       case 'archived':
         return <ArchivedChannelsRoute context={context} routes={routes} navigateRoute={navigateRoute} />;
       case 'join':
-        return <JoinRoute context={context} routes={routes} navigateExternal={navigateExternal} navigateRoute={navigateRoute} />;
+        return <JoinRoute context={context} routes={routes} navigateExternal={navigateExternal} navigateRoute={navigateRoute} local={local} />;
       case 'agent_confirm':
         // The hosted entry serves this path as its own page (confirm-page.tsx); reaching it in-app needs a full load.
         return (
@@ -379,7 +411,9 @@ export function HumanApplicationScreen({
         mode={mode}
         renderRoute={renderRoute}
         renderSignedOut={local ? () => <LocalOwnerUnavailable />
-          : path => <SignInRedirect key={path} identity={identity} path={path} navigateExternal={navigateExternal} />}
+          : path => routes.parse(path).kind === 'join'
+            ? <SignedOutJoin key={path} identity={identity} routes={routes} path={path} navigateExternal={navigateExternal} />
+            : <SignInRedirect key={path} identity={identity} path={path} navigateExternal={navigateExternal} />}
         renderDeviceLoss={() => <LostDevicePanel />}
         renderReadyShell={renderReadyShell}
         renderPendingShell={renderPendingShell}

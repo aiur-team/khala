@@ -15,6 +15,7 @@ import './shell/shell.css';
 import './features/create-channel/create-channel.css';
 import './features/timeline/timeline.css';
 import './features/channel/channel.css';
+import './features/join/join.css';
 import './main.css';
 
 const target = document.querySelector('#app');

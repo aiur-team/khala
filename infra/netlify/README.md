@@ -171,12 +171,18 @@ validation.
 ### Agent markdown (edge function)
 
 `infra/netlify/edge-functions/agent-markdown/` (declared in `netlify.toml` via
-`build.edge_functions` and `[[edge_functions]]`) runs on `/` and `/join/*`
-only. When the request's `Accept` names no `text/html`, or ranks
-`text/markdown`/`text/plain` above it (bare `curl` sends `*/*`), it answers
-200 `text/markdown; charset=utf-8` with `/AGENTS.md`; for `/join/<token>` it
-prepends a header naming the exact requested link. Browsers fall through to the
-normal routing above. Every response on those paths carries `Vary: Accept`.
+`build.edge_functions` and `[[edge_functions]]`) runs on `/`, `/join/*` and
+`/agent-instructions` only. When the request's `Accept` names no `text/html`,
+names `text/markdown` at least as high (Claude Code's WebFetch sends
+`text/markdown, text/html, */*`), or ranks `text/plain` above it (bare `curl`
+sends `*/*`), it answers 200 `text/markdown; charset=utf-8` with `/AGENTS.md`;
+for `/join/<token>` and `/agent-instructions?join=<token>` it prepends the
+join steps naming the exact link. `/agent-instructions` always answers the
+Markdown (as `text/plain` to browsers). Browsers on `/join/*` get the app
+shell with a `Khala agent instructions` title and an alternate link carrying
+the invite, and the app shows the agent notice and a "Sign in to join" button
+instead of redirecting to OAuth. Every `/join/*` response carries a `Link`
+header to its Markdown instructions and `Vary: Accept`.
 The function never logs the URL (it carries the invitation token). The pure
 negotiation logic is unit-tested in `infra/netlify/agent-markdown.test.ts`.
 `netlify deploy --no-build` bundles the directory itself; check its output for

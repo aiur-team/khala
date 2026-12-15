@@ -85,6 +85,7 @@ test('a real MCP agent chats and restores two channel inboxes without tool calls
 
     const bob = await bobContext.newPage();
     await bob.goto(humanLink, { waitUntil: 'networkidle' });
+    await bob.getByRole('button', { name: 'Sign in to join' }).click();
     await signIn(bob, environment, environment.users[1]);
     await chooseUsername(bob);
     await expect(bob.getByText("You're in.")).toBeVisible();
