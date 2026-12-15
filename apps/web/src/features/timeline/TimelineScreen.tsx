@@ -7,7 +7,7 @@ import { ChannelEventPill } from './ChannelEventPill';
 // review-action slot) render outside the message-content renderer, so
 // message syntax can never create them (KTD4).
 
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import type { EventId, ParticipantId, RoomId } from '@khala/contracts/messaging/ids';
 import type { EventRef, MessageContent, ParticipantView, ChannelPort, TimelineItem } from '@khala/contracts/messaging/index';
 import type { ReceiptEvidenceController, ReceiptEvidenceView } from '../receipt-evidence/controller';
@@ -36,6 +36,7 @@ import { buildIdBadgeResolver, harnessLogo, humanInitials, initials, ownerInitia
 import { computeRuns, type RunInput, type RunPosition } from './runs';
 import { projectTimelineNames } from './names';
 import { createLongPress } from './long-press';
+import { sameValue } from './same-value';
 import { indexReplies, snippet } from './replies';
 import type { NameParticipant } from '@khala/contracts/messaging/agent-names';
 import type { ListeningMode } from '@khala/contracts/m1/listening-mode';
@@ -221,9 +222,11 @@ type Identity = Readonly<{
   ownerChosenInitials: string | null;
 }>;
 
+type ReadableItem = Extract<TimelineItem, { content: { kind: 'text' } }>;
+
 type ThreadEntry =
-  | Readonly<{ type: 'message'; key: string; run: RunInput; /** `solo` draws the row in the focus layer: no action handlers, review slot or evidence. `grid` replaces the bubble with grouped image tiles. */ render: (run: RunPosition, solo?: boolean, grid?: ReactNode) => ReactNode; receipt?: PendingSend['phase'] | 'reconciled';
-    /** A captionless image with nothing under it: its own bubble, so consecutive ones can share one row as a grid. */ tile?: ReactNode; tiles?: readonly ReactNode[] }>
+  | Readonly<{ type: 'message'; key: string; run: RunInput; /** `solo` draws the row in the focus layer: no action handlers, review slot or evidence. Several `tiles` replace the bubble with a grid. */ render: (run: RunPosition, solo?: boolean, tiles?: readonly ReadableItem[]) => ReactNode; receipt?: PendingSend['phase'] | 'reconciled';
+    /** A captionless image with nothing under it: its own bubble, so consecutive ones can share one row as a grid. */ tile?: ReadableItem; tiles?: readonly ReadableItem[] }>
   | Readonly<{ type: 'break'; key: string; node: ReactNode }>;
 
 /** A message drawn alone in the focus layer: its own run, name and avatar shown. */
@@ -237,8 +240,156 @@ const CAN_COMPOSE: ReadonlySet<string> = new Set(['joining', 'joined']);
  * text only), but a future producer may, and an `UnavailableEventRef` cannot reach
  * `renderReviewAction`, which is keyed by `EventRef`.
  */
-function isReadableItem(item: TimelineItem): item is Extract<TimelineItem, { content: { kind: 'text' } }> {
+function isReadableItem(item: TimelineItem): item is ReadableItem {
   return item.content.kind === 'text';
+}
+
+/** Row callbacks; one object for the screen's lifetime, so rows never re-render for them. */
+type RowActions = Readonly<{
+  open: (participantId: string) => void;
+  openMenu: (eventId: EventId, bubble: HTMLElement) => void;
+  reply: (eventId: EventId) => void;
+  dropPop: (id: string) => void;
+  openEvidence: (unit: EvidenceUnit, linkId: string) => void;
+  press: ReturnType<typeof createLongPress>;
+}>;
+
+/** The faded parent above a reply: who and what it quotes, and the thread it opens. */
+type QuoteData = Readonly<{ who: string | null; text: string; thread: EventId }>;
+
+/** Hold (pointer or touch), right-click, Enter or Shift+F10 opens the bubble's action menu. */
+function bubbleFor(eventId: EventId, { press, openMenu }: RowActions): HTMLAttributes<HTMLDivElement> {
+  return {
+    tabIndex: 0, 'aria-haspopup': 'menu', 'aria-keyshortcuts': 'Shift+F10',
+    onPointerDown: event => {
+      if (event.button !== 0) return;
+      const bubble = event.currentTarget;
+      press.down(event.clientX, event.clientY, () => openMenu(eventId, bubble));
+    },
+    onPointerMove: event => press.move(event.clientX, event.clientY),
+    onPointerUp: press.cancel, onPointerCancel: press.cancel, onPointerLeave: press.cancel,
+    onClickCapture: event => {
+      if (!press.consumeClick()) return;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    onContextMenu: event => {
+      // A desktop text selection keeps the browser's own menu (copy, search).
+      if (window.getSelection()?.isCollapsed === false) return;
+      event.preventDefault();
+      press.cancel();
+      openMenu(eventId, event.currentTarget);
+    },
+    onKeyDown: event => {
+      if (event.target !== event.currentTarget) return;
+      if (event.key !== 'Enter' && event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
+      event.preventDefault();
+      openMenu(eventId, event.currentTarget);
+    },
+  };
+}
+
+/** The faded parent above a reply, iOS-style; activating it opens the thread. */
+function quoteNode(quote: QuoteData | null, reply: RowActions['reply']): ReactNode {
+  if (!quote) return null;
+  return <button type="button" className="kh-quote" aria-label={`Reply to ${quote.who ?? 'an earlier message'}: ${quote.text}. Open thread`}
+    onClick={() => reply(quote.thread)}>
+    {quote.who ? <b dir="auto">{quote.who}</b> : null}<span className="kh-quote__text" dir="auto">{quote.text}</span>
+  </button>;
+}
+
+function avatarFor(identity: Identity, ghost: boolean, ownerBadge: string, offline: string | undefined, open: RowActions['open']): ReactNode {
+  if (identity.kind === 'unknown') {
+    return <span className={`kh-av${ghost ? ' ghost' : ''}`} style={{ '--h': identity.hue } as CSSProperties} aria-hidden="true">
+      <span className="kh-ini">{initials(identity.label)}</span>
+    </span>;
+  }
+  if (identity.kind === 'human') {
+    return <Avatar kind="human" label={identity.label} hue={identity.hue} initials={humanInitials(identity.label, identity.chosenInitials)} ghost={ghost}
+      swatch={colorSwatch(identity.color)} onClick={() => open(identity.participantId)} />;
+  }
+  return <Avatar kind="agent" label={`${identity.label} details`} hue={identity.hue} ownerHue={identity.ownerHue} ownerSwatch={identity.ownerSwatch} swatch={colorSwatch(identity.color)}
+    ownerInitials={ownerBadge} logo={identity.harness ? harnessLogo(identity.harness) : null}
+    initials={initials(identity.label)} ghost={ghost} offline={offline} onClick={() => open(identity.participantId)} />;
+}
+
+type MessageRowProps = Readonly<{
+  item: TimelineItem;
+  run: RunPosition;
+  solo: boolean;
+  tiles: readonly ReadableItem[] | undefined;
+  isViewer: boolean;
+  identity: Identity;
+  /** The name line without its click handler; `opens` is whose details it opens. */
+  name: ThreadRowName;
+  opens: string | null;
+  ownerBadge: string;
+  offline: string | undefined;
+  pop: boolean;
+  replyCount: number;
+  quote: QuoteData | null;
+  inlineEvidence: EvidenceUnit | undefined;
+  memberOf: readonly EvidenceUnit[];
+  evidenceStatus: ReceiptEvidenceView['status'];
+  seen: readonly string[];
+  renderOptions: RenderOptions;
+  timeOptions: TimeOptions;
+  renderReviewAction: ((ref: EventRef) => ReactNode) | undefined;
+  actions: RowActions;
+}>;
+
+/**
+ * One message row, memoized on its data: the screen re-derives every row's props on each
+ * render, and a row whose props are structurally unchanged (a publish of other rows,
+ * typing, receipts, scrolling) is skipped.
+ */
+const MessageRow = memo(function MessageRow({ item, run, solo, tiles, isViewer, identity, name, opens, ownerBadge, offline, pop, replyCount, quote,
+  inlineEvidence, memberOf, evidenceStatus, seen, renderOptions, timeOptions, renderReviewAction, actions }: MessageRowProps) {
+  const eventId = item.ref.eventId;
+  const grid = tiles && tiles.length > 1 ? <div className="kh-grid">{tiles.map(tile => <div key={tile.ref.eventId} className="kh-b" data-event-id={tile.ref.eventId}
+    {...bubbleFor(tile.ref.eventId, actions)}>{renderMessageContent(tile.content, renderOptions)}</div>)}</div> : undefined;
+  return <ChatMessage id={eventId} run={run} sender={isViewer ? 'me' : identity.kind === 'human' ? 'human' : 'agent'}
+    {...(identity.kind === 'agent' ? { agentOwner: { yours: identity.isViewerOwned, hue: identity.hue, tint: identity.color?.tint } }
+      : { humanColor: identity.color })}
+    time={item.receivedAt} timeOptions={timeOptions} name={opens === null ? name : { ...name, onClick: () => actions.open(opens) }}
+    avatar={avatarFor(identity, run.ghost, ownerBadge, offline, actions.open)}
+    pop={pop} onPopEnd={() => actions.dropPop(eventId)} className="timeline__row"
+    bubble={solo || grid ? undefined : bubbleFor(eventId, actions)}
+    quote={quoteNode(quote, actions.reply)}
+    after={solo ? null : <>
+      {replyCount > 0 ? <button type="button" className="kh-replies" onClick={() => actions.reply(eventId)}>
+        {replyCount} {replyCount === 1 ? 'Reply' : 'Replies'}</button> : null}
+      {isReadableItem(item) && renderReviewAction ? <div className="timeline__review-slot">{renderReviewAction(item.ref)}</div> : null}
+      {inlineEvidence ? <InlineEvidence unit={inlineEvidence} status={evidenceStatus} /> : null}
+      {seen.length > 0 ? <p className="kh-seen">Seen by {seen.join(', ')}</p> : null}
+      {memberOf.map(unit => {
+        const linkId = evidenceLinkId(unit, eventId);
+        return (
+          <a
+            key={unit.id}
+            id={linkId}
+            className="timeline__evidence-link"
+            href={`#${unit.id}`}
+            onClick={event => {
+              event.preventDefault();
+              actions.openEvidence(unit, linkId);
+            }}
+          >
+            View batch evidence
+          </a>
+        );
+      })}
+    </>}>
+    {grid ?? (isReadableItem(item) ? renderMessageContent(item.content, renderOptions)
+      : <p className="message-content__unavailable">Content unavailable.</p>)}
+  </ChatMessage>;
+}, (previous, next) => sameValue(previous, next, 3));
+
+/** Who else is typing; subscribes on its own, so a typing change renders only this line. */
+function TypingLine({ typing, roomId }: Readonly<{ typing: TypingPort | undefined; roomId: RoomId }>) {
+  const [typers, setTypers] = useState<readonly string[]>([]);
+  useEffect(() => typing?.subscribe(roomId, setTypers), [typing, roomId]);
+  return typers.length > 0 ? <p className="kh-typers" aria-live="polite">{typingLabel(typers)}</p> : null;
 }
 
 export function TimelineScreen({
@@ -281,15 +432,6 @@ export function TimelineScreen({
     return () => removeEventListener('popstate', onPopState);
   }, [evidence]);
 
-  function openEvidence(unit: EvidenceUnit, linkId: string): void {
-    const current: unknown = history.state;
-    history.replaceState({ ...(typeof current === 'object' && current !== null ? current : {}), [EVIDENCE_RETURN]: linkId }, '');
-    history.pushState(null, '', `#${unit.id}`);
-    const heading = document.getElementById(`${unit.id}-heading`);
-    heading?.scrollIntoView({ block: 'start' });
-    if (listRef.current) readHere(listRef.current);
-    heading?.focus();
-  }
   // The images waiting to send. Their object URLs are the composer previews, revoked once removed or sent.
   const [attachments, setAttachments] = useState<readonly { image: PreparedImage; url: string }[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -312,16 +454,10 @@ export function TimelineScreen({
     if (added.length > 0) setAttachments(current => [...current, ...added]);
   }, []);
   const loadImageFor = useCallback((image: ImageRef) => loadImage(media!, image), [media]);
-  const [typers, setTypers] = useState<readonly string[]>([]);
-  useEffect(() => typing?.subscribe(roomId, setTypers), [typing, roomId]);
   // iOS Messages: hold a bubble for its action menu; Reply keeps the thread in focus over a blurred timeline.
   const [focus, setFocus] = useState<Readonly<{ mode: 'menu' | 'reply'; eventId: EventId }> | null>(null);
   const press = useMemo(() => createLongPress(), []);
   const menuTriggerRef = useRef<HTMLElement | null>(null);
-  const openMenu = (eventId: EventId, bubble: HTMLElement) => {
-    menuTriggerRef.current = bubble;
-    setFocus({ mode: 'menu', eventId });
-  };
   const closeFocus = () => {
     if (focus?.mode === 'menu') menuTriggerRef.current?.focus();
     setFocus(null);
@@ -371,6 +507,28 @@ export function TimelineScreen({
     readerRef.current = anchorToTopVisible((row?.dataset.eventId ?? null) as EventId | null, row ? row.offsetTop - list.scrollTop : 0);
     setAtLatest('atLatest' in readerRef.current);
   }, []);
+  // Rows call back through this; the latest `onOpenParticipant` is read when a name is activated.
+  const onOpenParticipantRef = useRef(onOpenParticipant);
+  useLayoutEffect(() => { onOpenParticipantRef.current = onOpenParticipant; });
+  const actions = useMemo<RowActions>(() => ({
+    open: participantId => onOpenParticipantRef.current?.(participantId),
+    openMenu: (eventId, bubble) => {
+      menuTriggerRef.current = bubble;
+      setFocus({ mode: 'menu', eventId });
+    },
+    reply: eventId => setFocus({ mode: 'reply', eventId }),
+    dropPop,
+    openEvidence: (unit, linkId) => {
+      const current: unknown = history.state;
+      history.replaceState({ ...(typeof current === 'object' && current !== null ? current : {}), [EVIDENCE_RETURN]: linkId }, '');
+      history.pushState(null, '', `#${unit.id}`);
+      const heading = document.getElementById(`${unit.id}-heading`);
+      heading?.scrollIntoView({ block: 'start' });
+      if (listRef.current) readHere(listRef.current);
+      heading?.focus();
+    },
+    press,
+  }), [dropPop, press, readHere]);
   /** Puts the viewport back where the reader is after anything changed the list's content or size. */
   const keepPosition = useCallback(() => {
     const list = listRef.current;
@@ -648,8 +806,7 @@ export function TimelineScreen({
       harness: detail?.kind === 'agent' ? detail.harness : undefined };
   }
 
-  const open = (participantId: string) => () => onOpenParticipant?.(participantId);
-
+  /** A row's name line; the row adds the click that opens the participant. */
   function nameLine(identity: Identity, participant: ParticipantView, time: string): ThreadRowName {
     const ownership = identity.kind === 'unknown' ? 'unknown participant' : ownershipLabel(attributionFor(participant, viewer.ownerId));
     const tag: ThreadRowName['tag'] = identity.kind === 'unknown' ? null : identity.kind;
@@ -657,29 +814,25 @@ export function TimelineScreen({
       label: identity.label, hue: identity.hue, tag,
       ...(identity.idBadge ? { idBadge: identity.idBadge } : {}),
       ariaLabel: `${identity.label}${identity.idBadge ? ` ${identity.idBadge}` : ''}, ${ownership.charAt(0).toLocaleLowerCase('en-US')}${ownership.slice(1)}, ${clockLabel(new Date(time), timeOptions)}`,
-      ...(identity.kind === 'unknown' ? {} : { onClick: open(identity.participantId) }),
     };
   }
 
   /** The viewer's own name line: `Me`, mirrored right by `.kh-row.me`; a pending send has no time yet. */
+  let viewerHue: number | undefined;
   function meName(time?: string): ThreadRowName {
-    return { label: 'Me', hue: identityFor(viewer, fullNameFor(viewer, null)).hue, tag: null,
-      ariaLabel: time ? `Me, ${clockLabel(new Date(time), timeOptions)}` : 'Me', onClick: open(viewer.participantId) };
+    viewerHue ??= identityFor(viewer, fullNameFor(viewer, null)).hue;
+    return { label: 'Me', hue: viewerHue, tag: null,
+      ariaLabel: time ? `Me, ${clockLabel(new Date(time), timeOptions)}` : 'Me' };
   }
 
-  function avatarFor(identity: Identity, ghost: boolean): ReactNode {
-    if (identity.kind === 'unknown') {
-      return <span className={`kh-av${ghost ? ' ghost' : ''}`} style={{ '--h': identity.hue } as CSSProperties} aria-hidden="true">
-        <span className="kh-ini">{initials(identity.label)}</span>
-      </span>;
-    }
-    if (identity.kind === 'human') {
-      return <Avatar kind="human" label={identity.label} hue={identity.hue} initials={humanInitials(identity.label, identity.chosenInitials)} ghost={ghost}
-        swatch={colorSwatch(identity.color)} onClick={open(identity.participantId)} />;
-    }
-    return <Avatar kind="agent" label={`${identity.label} details`} hue={identity.hue} ownerHue={identity.ownerHue} ownerSwatch={identity.ownerSwatch} swatch={colorSwatch(identity.color)}
-      ownerInitials={ownerBadge(identity)} logo={identity.harness ? harnessLogo(identity.harness) : null}
-      initials={initials(identity.label)} ghost={ghost} offline={agentState?.(identity.participantId)?.offline} onClick={open(identity.participantId)} />;
+  /** The quoted parent of a reply; with the parent not loaded, the thread opens on the reply itself. */
+  function quoteFor(parentId: EventId, replyId: EventId): QuoteData {
+    const parent = itemsById.get(parentId);
+    return {
+      who: parent ? identityFor(parent.participant, fullNameFor(parent.participant, parent.ref.eventId)).label : null,
+      text: parent && isReadableItem(parent) ? snippet(parent.content.body) : 'Earlier message',
+      thread: parent ? parentId : replyId,
+    };
   }
 
   // The KM-184 chips and the renderer's `@mention` matching share one roster.
@@ -706,55 +859,13 @@ export function TimelineScreen({
   // Speakers who left (removed, kicked) stay in the roster for old messages, but get no chip.
   const chipTargets = currentMentionTargets(mentionTargets, members.length === 0 ? null
     : new Set([viewer, ...members, ...extraParticipants].map(participant => participant.participantId)));
-  const renderOptions: RenderOptions = { mentions: mentionRoster, ...(onOpenParticipant ? { onOpenParticipant } : {}),
-    ...(media ? { loadImage: loadImageFor } : {}) };
+  const canOpenParticipant = onOpenParticipant !== undefined;
+  const renderOptions = useMemo<RenderOptions>(() => ({ mentions: mentionRoster, ...(canOpenParticipant ? { onOpenParticipant: actions.open } : {}),
+    ...(media ? { loadImage: loadImageFor } : {}) }), [actions, canOpenParticipant, loadImageFor, media, mentionRoster]);
 
   const itemsById = new Map(data.items.map(entry => [entry.ref.eventId as string, entry]));
   const replies = useMemo(() => indexReplies(data.items.flatMap(entry => isReadableItem(entry)
     ? [{ id: entry.ref.eventId as string, parent: entry.content.inReplyTo }] : [])), [data.items]);
-
-  /** Hold (pointer or touch), right-click, Enter or Shift+F10 opens the bubble's action menu. */
-  function bubbleFor(eventId: EventId): HTMLAttributes<HTMLDivElement> {
-    return {
-      tabIndex: 0, 'aria-haspopup': 'menu', 'aria-keyshortcuts': 'Shift+F10',
-      onPointerDown: event => {
-        if (event.button !== 0) return;
-        const bubble = event.currentTarget;
-        press.down(event.clientX, event.clientY, () => openMenu(eventId, bubble));
-      },
-      onPointerMove: event => press.move(event.clientX, event.clientY),
-      onPointerUp: press.cancel, onPointerCancel: press.cancel, onPointerLeave: press.cancel,
-      onClickCapture: event => {
-        if (!press.consumeClick()) return;
-        event.preventDefault();
-        event.stopPropagation();
-      },
-      onContextMenu: event => {
-        // A desktop text selection keeps the browser's own menu (copy, search).
-        if (window.getSelection()?.isCollapsed === false) return;
-        event.preventDefault();
-        press.cancel();
-        openMenu(eventId, event.currentTarget);
-      },
-      onKeyDown: event => {
-        if (event.target !== event.currentTarget) return;
-        if (event.key !== 'Enter' && event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
-        event.preventDefault();
-        openMenu(eventId, event.currentTarget);
-      },
-    };
-  }
-
-  /** The faded parent above a reply, iOS-style; activating it opens the thread. */
-  function quoteFor(parentId: EventId, replyId: EventId): ReactNode {
-    const parent = itemsById.get(parentId);
-    const who = parent ? identityFor(parent.participant, fullNameFor(parent.participant, parent.ref.eventId)).label : null;
-    const text = parent && isReadableItem(parent) ? snippet(parent.content.body) : 'Earlier message';
-    return <button type="button" className="kh-quote" aria-label={`Reply to ${who ?? 'an earlier message'}: ${text}. Open thread`}
-      onClick={() => setFocus({ mode: 'reply', eventId: parent ? parentId : replyId })}>
-      {who ? <b dir="auto">{who}</b> : null}<span className="kh-quote__text" dir="auto">{text}</span>
-    </button>;
-  }
 
   function onMenuKeyDown(event: KeyboardEvent<HTMLDivElement>): void {
     if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
@@ -827,44 +938,22 @@ export function TimelineScreen({
     const replyCount = replies.counts.get(eventId) ?? 0;
     const tileable = isReadableItem(item) && item.content.image && item.content.body === item.content.image.name && !item.content.inReplyTo
       && replyCount === 0 && !renderReviewAction && !inlineEvidence && memberOf.length === 0 && seen.length === 0;
+    // Plain data and stable callbacks only, so `MessageRow` can skip an unchanged row.
+    const rowProps = {
+      item, isViewer, identity, renderOptions, timeOptions, renderReviewAction, actions, replyCount, inlineEvidence, memberOf, seen,
+      name: isViewer ? meName(item.receivedAt) : nameLine(identity, item.participant, item.receivedAt),
+      opens: isViewer ? viewer.participantId : identity.kind === 'unknown' ? null : identity.participantId,
+      ownerBadge: identity.kind === 'agent' ? ownerBadge(identity) : '',
+      offline: identity.kind === 'agent' ? agentState?.(identity.participantId)?.offline : undefined,
+      pop: popIds.has(eventId),
+      quote: isReadableItem(item) && item.content.inReplyTo ? quoteFor(item.content.inReplyTo, eventId) : null,
+      evidenceStatus: evidenceView.status,
+    };
     entries.push({
       type: 'message', key: eventId, run: { kind: 'message', participantId: item.participant.participantId, isViewer },
       ...(isViewer ? { receipt: 'reconciled' as const } : {}),
-      ...(tileable ? { tile: <div key={eventId} className="kh-b" data-event-id={eventId} {...bubbleFor(eventId)}>{renderMessageContent(item.content, renderOptions)}</div> } : {}),
-      render: (run, solo = false, grid) => <ChatMessage id={eventId} run={run} sender={isViewer ? 'me' : identity.kind === 'human' ? 'human' : 'agent'}
-        {...(identity.kind === 'agent' ? { agentOwner: { yours: identity.isViewerOwned, hue: identity.hue, tint: identity.color?.tint } }
-          : { humanColor: identity.color })}
-        time={item.receivedAt} timeOptions={timeOptions} name={isViewer ? meName(item.receivedAt) : nameLine(identity, item.participant, item.receivedAt)} avatar={avatarFor(identity, run.ghost)}
-        pop={popIds.has(eventId)} onPopEnd={() => dropPop(eventId)} className="timeline__row"
-        bubble={solo || grid ? undefined : bubbleFor(eventId)}
-        quote={isReadableItem(item) && item.content.inReplyTo ? quoteFor(item.content.inReplyTo, eventId) : null}
-        after={solo ? null : <>
-          {replyCount > 0 ? <button type="button" className="kh-replies" onClick={() => setFocus({ mode: 'reply', eventId })}>
-            {replyCount} {replyCount === 1 ? 'Reply' : 'Replies'}</button> : null}
-          {isReadableItem(item) && renderReviewAction ? <div className="timeline__review-slot">{renderReviewAction(item.ref)}</div> : null}
-          {inlineEvidence ? <InlineEvidence unit={inlineEvidence} status={evidenceView.status} /> : null}
-          {seen.length > 0 ? <p className="kh-seen">Seen by {seen.join(', ')}</p> : null}
-          {memberOf.map(unit => {
-            const linkId = evidenceLinkId(unit, eventId);
-            return (
-              <a
-                key={unit.id}
-                id={linkId}
-                className="timeline__evidence-link"
-                href={`#${unit.id}`}
-                onClick={event => {
-                  event.preventDefault();
-                  openEvidence(unit, linkId);
-                }}
-              >
-                View batch evidence
-              </a>
-            );
-          })}
-        </>}>
-        {grid ?? (isReadableItem(item) ? renderMessageContent(item.content, renderOptions)
-          : <p className="message-content__unavailable">Content unavailable.</p>)}
-      </ChatMessage>,
+      ...(tileable ? { tile: item } : {}),
+      render: (run, solo = false, tiles) => <MessageRow {...rowProps} run={run} solo={solo} tiles={tiles} />,
     });
   }
   for (const entry of visiblePending) {
@@ -873,10 +962,10 @@ export function TimelineScreen({
     entries.push({
       type: 'message', key: entry.clientTxnId, receipt: entry.phase,
       run: { kind: 'message', participantId: viewer.participantId, isViewer: true },
-      render: run => <ChatMessage id={entry.clientTxnId} run={run} sender="me" live name={meName()} pending={entry.phase === 'pending'}
-        failed={isUnresolved(entry.phase)} pop={popIds.has(entry.clientTxnId)} onPopEnd={() => dropPop(entry.clientTxnId)}
+      render: run => <ChatMessage id={entry.clientTxnId} run={run} sender="me" live name={{ ...meName(), onClick: () => actions.open(viewer.participantId) }}
+        pending={entry.phase === 'pending'} failed={isUnresolved(entry.phase)} pop={popIds.has(entry.clientTxnId)} onPopEnd={() => dropPop(entry.clientTxnId)}
         className="timeline__row timeline__row--pending"
-        quote={entry.content.kind === 'text' && entry.content.inReplyTo ? quoteFor(entry.content.inReplyTo, entry.content.inReplyTo) : null}
+        quote={quoteNode(entry.content.kind === 'text' && entry.content.inReplyTo ? quoteFor(entry.content.inReplyTo, entry.content.inReplyTo) : null, actions.reply)}
         retry={isUnresolved(entry.phase) ? <button type="button" className="kh-ib sm kh-retry" aria-label={retryLabel}
           data-tip={retryLabel} disabled={sendBlocked} onClick={() => void handleRetry(entry)}><RestoreIcon /></button> : null}>
         {renderMessageContent(entry.content, renderOptions)}
@@ -959,7 +1048,7 @@ export function TimelineScreen({
             const receipt = index === receiptAt && entry.type === 'message' && entry.receipt ? receiptFor(entry.receipt) : null;
             return <Fragment key={entry.key}>
               {entry.type === 'message' ? entry.render(runs[index]!, false,
-                entry.tiles && entry.tiles.length > 1 ? <div className="kh-grid">{entry.tiles}</div> : undefined) : entry.node}
+                entry.tiles) : entry.node}
               {receipt ? <li className={`kh-rcpt${receipt.failed ? ' kh-fail' : ''}`} role="status">{receipt.text}</li> : null}
             </Fragment>;
           })}
@@ -1001,7 +1090,7 @@ export function TimelineScreen({
           </button> : null}
         </div>
       </div>
-      {typers.length > 0 ? <p className="kh-typers" aria-live="polite">{typingLabel(typers)}</p> : null}
+      <TypingLine typing={typing} roomId={roomId} />
       <TimelineComposer composerRef={composerRef} roomId={roomId} typing={typing} onSend={(draft, clearDraft) => void handleSend(draft, clearDraft)}
         // While an image uploads the draft is locked: it is the caption being sent.
         disabled={!canCompose || uploading} sendDisabled={anySendUnresolved || sendBlocked || uploading} mentionTargets={chipTargets}

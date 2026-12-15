@@ -205,6 +205,17 @@ export function createFakeChannelPort(empty = false) {
       recent = [...recent, item];
       emit();
     },
+    /** Edits one loaded message in place, as a Matrix replacement event would. */
+    editMessage(eventId: string, body: string) {
+      const edit = (item: TimelineItem): TimelineItem => item.ref.eventId === eventId ? { ...item, content: { v: 1, kind: 'text', body } } as FakeTimelineItem : item;
+      recent = recent.map(edit);
+      liveHistory = liveHistory.map(row => row.kind === 'message' ? { kind: 'message' as const, item: edit(row.item) } : row);
+      emit();
+    },
+    /** Republishes the same timeline, as a receipt or presence sync does. */
+    emitUnchanged() {
+      emit();
+    },
     pushLiveMessage(body: string) {
       const item = makeItem(`live_${recent.length}`, agent, body);
       recent = [...recent, item];

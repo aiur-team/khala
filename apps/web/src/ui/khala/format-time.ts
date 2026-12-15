@@ -3,8 +3,19 @@
 
 export type TimeOptions = Readonly<{ timeZone?: string }>;
 
+// Building an `Intl.DateTimeFormat` costs far more than formatting with one, and every
+// timeline row formats its time on each render, so formatters are reused.
+// ponytail: a cached local-time formatter keeps the zone it was built in; a reload picks up a system zone change.
+const formatters = new Map<string, Intl.DateTimeFormat>();
+
 function formatter(options: TimeOptions, format: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
-  return new Intl.DateTimeFormat('en-US', options.timeZone ? { ...format, timeZone: options.timeZone } : format);
+  const key = JSON.stringify([options.timeZone ?? null, format]);
+  let cached = formatters.get(key);
+  if (!cached) {
+    cached = new Intl.DateTimeFormat('en-US', options.timeZone ? { ...format, timeZone: options.timeZone } : format);
+    formatters.set(key, cached);
+  }
+  return cached;
 }
 
 /** `h:mm` with no meridiem, e.g. 22:05 → `10:05`. */
