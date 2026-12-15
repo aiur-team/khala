@@ -32,6 +32,9 @@ describe('channelNamePrompts', () => {
     const kept = channelNamePrompts({ members, viewerParticipantId: 'bob', viewerOwnerId: 'bob',
       acknowledged: (participantId, name) => participantId === 'mine' && name === 'kevin-Claude-2' });
     expect(kept.map(prompt => prompt.participantId)).toEqual(['clash']);
+    // A dismissed collision stays dismissed for that name (#1451).
+    expect(channelNamePrompts({ members, viewerParticipantId: 'bob', viewerOwnerId: 'bob',
+      acknowledged: (participantId, name) => participantId === 'clash' && name === 'bob' }).map(prompt => prompt.participantId)).toEqual(['mine']);
     // The other owner never sees a prompt for an agent they do not own.
     expect(channelNamePrompts({ members, viewerParticipantId: 'x', viewerOwnerId: 'other' })).toEqual([]);
   });

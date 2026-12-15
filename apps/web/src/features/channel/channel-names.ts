@@ -37,7 +37,7 @@ export function channelNamePrompts({ members, viewerParticipantId, viewerOwnerId
   members: readonly ChannelNameMember[];
   viewerParticipantId: string;
   viewerOwnerId: string;
-  /** Whether the owner already saw (and kept or changed) an agent's numbered name. */
+  /** Whether the viewer already kept, changed or dismissed this prompt for this name (#1451). */
   acknowledged?: (participantId: string, name: string) => boolean;
 }>): readonly ChannelNamePrompt[] {
   const collisions = nameCollisions(members.map(member => ({ id: member.participantId, name: member.name, since: member.since ?? null })));
@@ -46,13 +46,13 @@ export function channelNamePrompts({ members, viewerParticipantId, viewerOwnerId
   for (const member of members) {
     const mine = member.participantId === viewerParticipantId && member.kind === 'human';
     const myAgent = member.kind === 'agent' && viewerOwnerId !== '' && member.ownerId === viewerOwnerId;
-    if (!mine && !myAgent) continue;
+    if ((!mine && !myAgent) || acknowledged(member.participantId, member.name)) continue;
     const taken = others(member.participantId);
     const kind = member.kind === 'human' ? 'username' : 'agent';
     if (collisions.has(member.participantId)) {
       prompts.push({ participantId: member.participantId, kind: member.kind, name: member.name, held: member.name,
         suggestion: channelNameSuggestion(member.name, kind, taken), reason: 'collision', taken });
-    } else if (myAgent && isSuffixedAgentName(member.name, taken) && !acknowledged(member.participantId, member.name)) {
+    } else if (myAgent && isSuffixedAgentName(member.name, taken)) {
       prompts.push({ participantId: member.participantId, kind: 'agent', name: member.name, held: member.name.replace(/-\d+$/u, ''),
         suggestion: member.name, reason: 'numbered', taken });
     }

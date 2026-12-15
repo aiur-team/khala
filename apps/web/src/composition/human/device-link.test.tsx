@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { CryptoEvent, VerificationPhase, VerificationRequestEvent, VerifierEvent, type VerificationRequest } from 'matrix-js-sdk/lib/crypto-api';
-import { createDeviceLink, DeviceLinkPrompt, type LinkCrypto } from './device-link';
+import { ActiveDeviceLinkPrompt, AfterDeviceLinkPrompt, createDeviceLink, DeviceLinkPrompt, startDeviceLink, type LinkCrypto } from './device-link';
 
 function setup(verified = false) {
   const client = Object.assign(new EventEmitter(), { getUserId: () => '@me:test', getDeviceId: () => 'NEW' });
@@ -126,5 +126,46 @@ describe('device approval (#1420)', () => {
     await createDeviceLink(client as never, crypto, 'foreign');
     client.emit(CryptoEvent.KeyBackupDecryptionKeyCached, '1');
     await vi.waitFor(() => expect(crypto.restoreKeyBackup).toHaveBeenCalledOnce());
+  });
+});
+
+describe('one prompt at a time, remembered dismissals (#1451)', () => {
+  const memory = () => {
+    const items = new Map<string, string>();
+    return { getItem: (key: string) => items.get(key) ?? null, setItem: (key: string, value: string) => { items.set(key, value); } };
+  };
+  const from = (deviceId: string) => Object.assign(request(false).req, { otherDeviceId: deviceId });
+
+  it('a device answered "Not mine" stays hidden after a reload, and is never approved', async () => {
+    const store = memory();
+    const first = setup();
+    const link = await createDeviceLink(first.client as never, first.crypto, 'present', store);
+    const phone = from('PHONE');
+    first.client.emit(CryptoEvent.VerificationRequestReceived, phone);
+    link.dismiss();
+    expect(phone.cancel).toHaveBeenCalledOnce();
+
+    const reloaded = setup();
+    const next = await createDeviceLink(reloaded.client as never, reloaded.crypto, 'present', store);
+    const again = from('PHONE');
+    reloaded.client.emit(CryptoEvent.VerificationRequestReceived, again);
+    expect(next.state().kind).toBe('idle');
+    expect(again.accept).not.toHaveBeenCalled();
+    reloaded.client.emit(CryptoEvent.VerificationRequestReceived, from('TABLET'));
+    expect(next.state().kind).toBe('incoming');
+  });
+
+  it('holds other load prompts back while the device prompt shows', async () => {
+    const { client, crypto } = setup();
+    const stop = await startDeviceLink(client as never, crypto, 'present');
+    const other = <AfterDeviceLinkPrompt><p>name prompt</p></AfterDeviceLinkPrompt>;
+    try {
+      expect(renderToStaticMarkup(other)).toContain('name prompt');
+      client.emit(CryptoEvent.VerificationRequestReceived, request(false).asRequest);
+      const html = renderToStaticMarkup(<><ActiveDeviceLinkPrompt />{other}</>);
+      expect(html).toContain('kh-devlink');
+      expect(html).not.toContain('name prompt');
+    } finally { stop(); }
+    expect(renderToStaticMarkup(other)).toContain('name prompt');
   });
 });

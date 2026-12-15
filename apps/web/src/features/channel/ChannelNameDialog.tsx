@@ -32,7 +32,7 @@ export function channelNameNote(prompt: Pick<ChannelNamePrompt, 'reason' | 'held
     : `Someone here is already ${prompt.held}.`;
 }
 
-export function ChannelNameDialog({ prompt, onSave }: Readonly<{ prompt: ChannelNamePrompt; onSave: ChannelNameSave }>) {
+export function ChannelNameDialog({ prompt, onSave, onDismiss }: Readonly<{ prompt: ChannelNamePrompt; onSave: ChannelNameSave; onDismiss?: () => void }>) {
   const [draft, setDraft] = useState(prompt.suggestion);
   const [failure, setFailure] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -77,7 +77,7 @@ export function ChannelNameDialog({ prompt, onSave }: Readonly<{ prompt: Channel
         </div>
         {message ? <p className="kh-cname-err" id={errorId} role="alert">{message}</p> : null}
         <div className="kh-cname-actions">
-          <button type="button" className="kh-btn" onClick={() => { request.current?.abort(); setDismissed(true); }}>Dismiss</button>
+          <button type="button" className="kh-btn" onClick={() => { request.current?.abort(); setDismissed(true); onDismiss?.(); }}>Dismiss</button>
           <button type="submit" className="kh-btn pri" disabled={rule !== null || saving}>{saving ? 'Saving…' : 'Save'}</button>
         </div>
       </form>
