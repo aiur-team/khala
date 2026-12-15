@@ -94,6 +94,6 @@ jobs:
           [ "$match" = yes ] || { echo '::error::published deploy is not this deploy'; exit 1; }
           [ "$join" = 400 ] || { echo "::error::POST /api/agent/join {} returned $join, expected 400"; exit 1; }
           case "$agent" in
-            'You were given this Khala channel link: '*) ;;
+            '# '*'Khala agent instructions'*) ;;
             *) echo '::error::/join/ did not serve agent markdown to curl'; exit 1 ;;
           esac
