@@ -10,29 +10,21 @@ const navigation: NavigationItem[] = [{ id: 'timeline', label: 'Conversation', h
 
 const params = new URLSearchParams(location.search);
 const harness = createFakeChannelPort(params.has('empty'));
-// Sparse raw pages exercise viewport filling; cached mode uses real name scanning.
+// Sparse raw pages exercise viewport filling.
 const baseController = createTimelineController(harness.port, harness.roomId, { generation: 1, pageSize: params.has('sparse') ? 1 : params.has('busy') ? 50 : 20 });
-const controller = params.has('cached') ? baseController : { ...baseController, scanNameHistory: async () => {} };
-const hydrationStartedAt = performance.now();
-let firstPageAt: number | null = null;
-let hydrationSettledAt: number | null = null;
-let hydrationNotifications = 0;
-baseController.subscribe(() => {
-  hydrationNotifications += 1;
-  if (firstPageAt === null && baseController.getSnapshot().phase === 'ready' && baseController.getSnapshot().items.length > 1) firstPageAt = performance.now();
-  if (!baseController.isHydratingBacklog() && hydrationSettledAt === null) hydrationSettledAt = performance.now();
-});
+const controller = baseController;
 
 declare global {
   interface Window {
     __timelineHarness: {
       readEvents: string[];
       historyCalls: () => number;
+      failHistory: (times: number) => void;
+      loadOlder: () => Promise<unknown>;
       hydratingBacklog: () => boolean;
       rows: () => number;
       items: () => number;
       reviewRenderCalls: () => number;
-      hydrationMetrics: () => Readonly<{ firstPageMs: number | null; elapsedMs: number | null; notifications: number }>;
       delayHistory: () => void;
       releaseHistory: () => void;
       showUnavailable: () => void;
@@ -51,11 +43,12 @@ let reviewRenderCalls = 0;
 window.__timelineHarness = {
   readEvents,
   historyCalls: harness.historyCalls,
+  failHistory: harness.failHistory,
+  loadOlder: () => baseController.loadOlder(),
   hydratingBacklog: baseController.isHydratingBacklog,
   rows: () => baseController.getSnapshot().rows?.length ?? 0,
   items: () => baseController.getSnapshot().items.length,
   reviewRenderCalls: () => reviewRenderCalls,
-  hydrationMetrics: () => ({ firstPageMs: firstPageAt === null ? null : firstPageAt - hydrationStartedAt, elapsedMs: hydrationSettledAt === null ? null : hydrationSettledAt - hydrationStartedAt, notifications: hydrationNotifications }),
   delayHistory: harness.delayHistory,
   releaseHistory: harness.releaseHistory,
   showUnavailable: harness.showUnavailable,

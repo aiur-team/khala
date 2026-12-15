@@ -56,16 +56,38 @@ export function createFakeChannelPort(empty = false) {
   }
   let releaseHistory: (() => void) | undefined;
   let delayHistory = false;
+  let failHistory = 0;
   let generation = 1;
   let membership: ChannelSnapshot['room']['membership'] = 'joined';
   const listeners = new Set<(snapshot: ChannelSnapshot) => void>();
   const entryListeners = new Set<(view: TimelineEntriesView) => void>();
   let encrypted: TimelineRow | null = null;
+  // `?matrix` mimics the Matrix adapter: paginated history also joins the live
+  // timeline and is republished in small batches, first as ciphertext, then decrypted.
+  const matrixLike = new URLSearchParams(location.search).has('matrix');
+  let liveHistory: TimelineRow[] = [];
+  const historicalEventIds = new Set<string>();
   function entriesView(): TimelineEntriesView {
     const snapshot = currentSnapshot();
-    const entries: TimelineRow[] = recent.map(item => ({ kind: 'message', item }));
-    if (encrypted) entries.splice(1, 0, encrypted);
-    return { ...snapshot, roomId, entries };
+    const entries: TimelineRow[] = [...liveHistory, ...recent.map(item => ({ kind: 'message' as const, item }))];
+    if (encrypted) entries.splice(liveHistory.length + 1, 0, encrypted);
+    return { ...snapshot, roomId, entries, historicalEventIds: [...historicalEventIds] as never };
+  }
+  function publishHistory(items: readonly TimelineItem[]) {
+    for (let end = items.length, step = 0; end > 0; end -= 5, step += 1) {
+      const chunk = items.slice(Math.max(0, end - 5), end);
+      setTimeout(() => {
+        for (const item of chunk) historicalEventIds.add(item.ref.eventId);
+        liveHistory = [...chunk.map(item => ({ kind: 'unavailable' as const, eventId: item.ref.eventId, receivedAt: item.receivedAt })), ...liveHistory];
+        emit();
+      }, step * 15);
+      setTimeout(() => {
+        const decrypted = new Map(chunk.map(item => [item.ref.eventId as string, item]));
+        liveHistory = liveHistory.map(row => row.kind === 'unavailable' && decrypted.has(row.eventId)
+          ? { kind: 'message' as const, item: decrypted.get(row.eventId)! } : row);
+        emit();
+      }, step * 15 + 40);
+    }
   }
   function emit() {
     listeners.forEach(listener => listener(currentSnapshot()));
@@ -135,6 +157,10 @@ export function createFakeChannelPort(empty = false) {
     },
     timeline: async ({ cursor, limit }) => {
       historyCalls += 1;
+      if (failHistory > 0) {
+        failHistory -= 1;
+        return { kind: 'unavailable', retryable: true };
+      }
       if (delayHistory) {
         delayHistory = false;
         await new Promise<void>(resolve => { releaseHistory = resolve; });
@@ -142,6 +168,7 @@ export function createFakeChannelPort(empty = false) {
       const startIndex = cursor ? Number(cursor) : history.length;
       const pageStart = Math.max(0, startIndex - limit);
       const items = history.slice(pageStart, startIndex);
+      if (matrixLike) publishHistory(items);
       return ok({ items, nextCursor: pageStart > 0 ? String(pageStart) : null, snapshotRevision: 'rev_hist' });
     },
     observe: (_roomId, listener) => {
@@ -154,6 +181,7 @@ export function createFakeChannelPort(empty = false) {
   return {
     port,
     historyCalls: () => historyCalls,
+    failHistory: (times: number) => { failHistory = times; },
     delayHistory: () => { delayHistory = true; },
     releaseHistory: () => { releaseHistory?.(); },
     showUnavailable() {

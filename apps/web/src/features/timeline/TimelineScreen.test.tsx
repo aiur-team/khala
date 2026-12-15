@@ -410,7 +410,7 @@ it('keeps retry and composing available without a redundant missing-key notice',
     newMessageCount: 0, namesReady: false, nameScan: 'unavailable', membership: 'joined',
   })} roomPort={noopSendPort} roomId={roomId} viewer={viewer} />);
   expect(html).not.toContain('open the original profile');
-  expect(html).toContain('Retry history');
+  expect(html).toContain('Retry loading earlier messages');
   expect(html).not.toContain('Checking agent names');
   expect(html).toContain('New message');
   expect(html).not.toContain('textarea disabled');

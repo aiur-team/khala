@@ -18,9 +18,9 @@
   background: var(--khala-fill-control);
 }
 
-.timeline__retry-history {
-  align-self: flex-start;
-  margin: 0 1.1rem;
+/* The overlay lets scrolling through; only its retry button takes clicks. */
+.timeline__history-loading button {
+  pointer-events: auto;
 }
 
 .timeline__history-loading {

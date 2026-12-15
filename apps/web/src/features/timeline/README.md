@@ -46,6 +46,14 @@ and the ports defined by KHA-105 (`@khala/contracts/messaging/*`).
   a Retry/Check-delivery action for either state. An accepted send also keeps
   its acknowledged event ID until the timeline shows that exact event, since
   a Matrix sync can omit the transaction ID.
+- **`controller.ts`** opens a channel with one page of 50 recent rows and
+  pages older history one request at a time, when the reader scrolls within
+  two screens of the top. A transient page failure retries twice with backoff
+  before it is reported; only then does the screen offer a Retry.
+- **`scroll-anchor.ts`** holds the reader model: pinned to latest, or a top
+  row and its offset. Only the reader scrolling up un-pins; history pages,
+  late decrypts, images and re-renders are restored to it after every render
+  and row resize.
 - **`controller.ts`** reports a history/pagination failure as `unavailable`
   (nothing loaded yet) or `partial` (some data already known but the
   transcript is known-incomplete) — missing history is never rendered as an
@@ -117,7 +125,11 @@ storage, or credentials) and drives it with headless Chromium via Playwright:
   and retrying a definite `failed` send each produce exactly one row — no
   duplicate local echo, and no message is silently dropped by a later send.
 - A revoked membership shows an explicit banner and disables the composer.
-- Typing into a channel with 500 historical rows does not render those rows again.
+- Typing into a busy channel does not render its rows again.
+- `timeline-scroll.browser.spec.ts` (`?busy&matrix`: history pages land in
+  the live timeline in batches and decrypt late, as on Matrix) proves the
+  bounded first page, the pin after Jump to latest, the scrolled-up anchor
+  across prepends, prefetch on upward scroll, and quiet retries.
 - Pagination preserves the reader's anchored row's position *within the
   scrollable list* after 20+ older rows are prepended.
 - Scrolled away from latest, a centred down arrow returns to the end; a live

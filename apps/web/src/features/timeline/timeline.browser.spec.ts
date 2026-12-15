@@ -38,24 +38,15 @@ test('Timeline renders attributed history, stays inert, reconciles sends and pre
     await page.getByText('No messages yet', { exact: true }).waitFor();
     assert.equal(await page.getByRole('status', { name: 'Loading earlier messages' }).count(), 0);
     assert.equal(await page.getByRole('button', { name: 'Load earlier messages' }).count(), 0);
-    // A busy channel shows its first page, backfills a bounded backlog, then remains pinned
-    // after the reader jumps once; only a genuinely live arrival can restore
-    // the arrow and unread pill.
+    // A busy channel opens on one page of recent history, keeps typing off the
+    // transcript, and stays pinned after the reader jumps back to latest; only
+    // a genuinely live arrival can restore the arrow and unread pill.
     await page.goto(`${url}?busy`);
     await page.setViewportSize({ width: 1024, height: 500 });
     await page.waitForFunction(() => !window.__timelineHarness.hydratingBacklog());
     await page.locator('[data-event-id="busy_live"]').waitFor();
-    const busyCount = await page.locator('[data-event-id^="busy_"]').count();
-    assert.equal(busyCount, 501, `expected 500 backlog rows and one live row, got ${busyCount}; controller has ${await page.evaluate(() => JSON.stringify({ rows: window.__timelineHarness.rows(), items: window.__timelineHarness.items(), calls: window.__timelineHarness.historyCalls() }))}`);
-    assert.equal(await page.evaluate(() => window.__timelineHarness.historyCalls()), 10);
-    const hydrationMetrics = await page.evaluate(() => window.__timelineHarness.hydrationMetrics());
-    console.log(`500-row hydration: first page ${hydrationMetrics.firstPageMs} ms, settled ${hydrationMetrics.elapsedMs} ms; ${hydrationMetrics.notifications} controller updates`);
-    assert.ok(hydrationMetrics.elapsedMs !== null && hydrationMetrics.elapsedMs < 5_000,
-      `500-row hydration should settle under 5 s, observed ${hydrationMetrics.elapsedMs} ms`);
-    assert.ok(hydrationMetrics.firstPageMs !== null && hydrationMetrics.firstPageMs < hydrationMetrics.elapsedMs,
-      'the first page renders before the backlog finishes backfilling');
-    // One update per page plus the end of backfill: bounded, never a trickle of single rows.
-    assert.ok(hydrationMetrics.notifications <= 11, `backlog updates: ${hydrationMetrics.notifications}`);
+    assert.equal(await page.locator('[data-event-id^="busy_"]').count(), 51);
+    assert.equal(await page.evaluate(() => window.__timelineHarness.historyCalls()), 1);
     const busyComposer = page.locator('textarea');
     await busyComposer.focus();
     // Let the backlog's final layout and scroll updates settle before typing.
@@ -79,7 +70,7 @@ test('Timeline renders attributed history, stays inert, reconciles sends and pre
       const list = document.querySelector('.timeline__list')!;
       return list.scrollHeight - list.scrollTop - list.clientHeight < 2;
     });
-    await page.waitForTimeout(30_000);
+    await page.waitForTimeout(3_000);
     assert.equal(await page.evaluate(() => {
       const list = document.querySelector('.timeline__list')!;
       return list.scrollHeight - list.scrollTop - list.clientHeight < 80;
@@ -104,10 +95,6 @@ test('Timeline renders attributed history, stays inert, reconciles sends and pre
     await page.getByText('Historical message 0', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.__timelineHarness.historyCalls()), 40);
     assert.equal(await page.getByRole('status', { name: 'Loading earlier messages' }).count(), 0);
-    // Real name scanning caches older pages; auto-fill reveals those pages too.
-    await page.goto(`${url}?cached`);
-    await page.getByText('Historical message 0', { exact: true }).waitFor();
-    assert.equal(await page.evaluate(() => window.__timelineHarness.historyCalls()), 2);
     await page.setViewportSize({ width: 1024, height: 900 });
     await page.goto(url);
 
