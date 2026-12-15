@@ -110,6 +110,22 @@ it('auto-starts one persistent bridge per Codex thread, survives a restart with 
   } finally { await cli(['stop'], env); }
 }, 90_000);
 
+it('logs a socket path over the unix limit instead of internal_error, and shows it in bridge_unavailable', async () => {
+  const home = path.join(await temp(), 'x'.repeat(90));
+  const env = { HOME: home, XDG_STATE_HOME: home, CODEX_THREAD_ID: 'thread-long-1' };
+  // The server itself: listen fails, it logs one fixed line and exits non-zero.
+  expect((await cli(['serve'], env)).code).toBe(1);
+  const log = await fs.readFile(path.join(home, 'khala/codex/thread-long-1/bridge.log'), 'utf8');
+  expect(log).not.toContain('internal_error');
+  expect(JSON.parse(log.trim().split('\n').at(-1)!)).toMatchObject({ ok: false, error: 'socket_path_too_long', length: expect.any(Number), hint: expect.stringContaining('XDG_STATE_HOME') });
+  // The client names the cause too, whether its own connect or the server hit the limit.
+  const result = await cli(['status'], env);
+  expect(result.code).toBe(1);
+  const out = JSON.parse(result.stdout) as { error: string; lastLog: string };
+  expect(out).toMatchObject({ error: 'bridge_unavailable', reason: 'socket_path_too_long', remedy: expect.stringContaining('XDG_STATE_HOME') });
+  expect(JSON.parse(out.lastLog)).toMatchObject({ error: 'socket_path_too_long' });
+}, 60_000);
+
 it('refuses without CODEX_THREAD_ID and names an unwritable state root', async () => {
   const home = await temp();
   const missing = await cli(['status'], { HOME: home, XDG_STATE_HOME: home });

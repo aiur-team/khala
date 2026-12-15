@@ -43,7 +43,7 @@ function fake() {
     decryptEventIfNeeded: vi.fn().mockResolvedValue(undefined),
     getEventMapper: () => (e: unknown) => e,
     createMessagesRequest: vi.fn().mockResolvedValue({ chunk: [], end: undefined }),
-    http: { authedRequest: vi.fn().mockResolvedValue({ start: 'cursor' }) },
+    http: { authedRequest: vi.fn().mockResolvedValue({ start: 'cursor' }), request: vi.fn().mockResolvedValue({ versions: ['v1.11'] }) },
     sendStateEvent: vi.fn().mockResolvedValue({ event_id: '$state' }),
     sendEvent: vi.fn().mockResolvedValue({ event_id: '$event' }),
     sendTextMessage: vi.fn().mockResolvedValue({ event_id: '$sent' }),
@@ -82,6 +82,16 @@ describe('C11 Node Matrix session', () => {
     vi.useFakeTimers(); client.startClient.mockImplementation(async () => {});
     const pending = createAgentMatrixSession(creds); const assertion = expect(pending).rejects.toThrow('sync_timeout');
     await vi.advanceTimersByTimeAsync(30_000); await assertion; expect(client.stopClient).toHaveBeenCalledOnce(); expect(client.listenerCount('timeline')).toBe(0);
+  });
+  it('fails an unreachable homeserver before crypto or sync with only its origin and OS code', async () => {
+    const fetchError = Object.assign(new TypeError('fetch failed https://hs/join/secret'), { cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }) });
+    client.http.request.mockRejectedValue(Object.assign(new Error('fetch failed'), { name: 'ConnectionError', cause: fetchError }));
+    const failure = await createAgentMatrixSession({ ...creds, homeserver: 'https://hs/path' }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: 'homeserver_unreachable', message: 'homeserver_unreachable',
+      extra: { detail: 'https://hs', osCode: 'ECONNREFUSED', remedy: expect.stringContaining('cannot reach https://hs') } });
+    expect(JSON.stringify((failure as { extra: unknown }).extra)).not.toContain('secret');
+    expect(client.http.request).toHaveBeenCalledWith('GET', '/_matrix/client/versions', undefined, undefined, { prefix: '', localTimeoutMs: 30_000 });
+    expect(client.initRustCrypto).not.toHaveBeenCalled(); expect(client.startClient).not.toHaveBeenCalled();
   });
   it('rejects unsynced invites and supports immediate and pending invite waits', async () => {
     session = await createAgentMatrixSession(creds); membership = 'leave';

@@ -112,6 +112,13 @@ Errors that name the cause instead of `internal_error`:
 - `network_error` (`detail: "network"`, optional `osCode` such as `ECONNREFUSED`): the Khala
   server was unreachable. Khala honours `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (any case)
   automatically; loopback addresses are always direct.
+- `homeserver_unreachable` (`detail`: the Matrix homeserver origin, optional `osCode`): the join
+  was confirmed but this environment cannot reach the homeserver (status leaves
+  `confirmed_syncing` for `disconnected` / `homeserver_unreachable`). Allow that host in the
+  sandbox's network policy; ChatGPT chats use the remote Khala MCP ([install-chatgpt](docs/install-chatgpt.md)).
+- `bridge_unavailable` with `reason: "socket_path_too_long"`: the bridge socket path in the
+  state directory exceeds the unix socket limit. Set `XDG_STATE_HOME` to a shorter private
+  directory. Other bridge start failures leave a `bridge_failed` line (with `code`) in `bridge.log`.
 
 Keep the session identity: Khala uses the inherited `CODEX_THREAD_ID`. Never invent another
 session ID. Encrypted history from before a new device joined cannot be decrypted.

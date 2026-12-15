@@ -13,7 +13,7 @@ import { failure, hasOnly, success, toolError, type McpTool, type McpToolDefinit
 export type ClientLookup = (meta: Readonly<Record<string, unknown>> | undefined) => KhalaAgentClient | null | Promise<KhalaAgentClient | null>;
 
 const ERROR_CODES: readonly KhalaErrorCode[] = [
-  'update_required', 'channel_required', 'channel_unknown', 'channel_ambiguous', 'channel_limit', 'invalid_link', 'link_unavailable', 'join_expired', 'not_connected', 'send_failed', 'session_unknown', 'secret_detected', 'mode_refused', 'invalid_image', 'state_directory_not_writable', 'network_error', 'internal_error',
+  'update_required', 'channel_required', 'channel_unknown', 'channel_ambiguous', 'channel_limit', 'invalid_link', 'link_unavailable', 'join_expired', 'not_connected', 'send_failed', 'session_unknown', 'secret_detected', 'mode_refused', 'invalid_image', 'state_directory_not_writable', 'network_error', 'homeserver_unreachable', 'internal_error',
 ];
 
 export function errorCode(error: unknown): KhalaErrorCode {

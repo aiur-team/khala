@@ -7,6 +7,7 @@ import { RESTORE_HISTORY_MAX_PAGES, type ChannelSession, type SessionEndReason, 
 import type { AgentCredentials } from '@khala/contracts/m1/agent-join';
 import { randomUUID } from 'node:crypto';
 import { StateError } from '../state';
+import { homeserverUnreachable } from '../join';
 import { memberRenameContent } from '../events/member-rename';
 import { createClient, ClientEvent, RoomEvent, MatrixEventEvent, SyncState, SetPresence, Direction, Method, EventType } from 'matrix-js-sdk';
 import type { MatrixEvent, Room, IRoomTimelineData, ReceivedToDeviceMessage } from 'matrix-js-sdk';
@@ -246,6 +247,9 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
     }
   };
   try {
+    // A blocked homeserver must fail clearly here, not sit in confirmed_syncing while the SDK retries.
+    try { await client.http.request(Method.Get, '/_matrix/client/versions', undefined, undefined, { prefix: '', localTimeoutMs: 30_000 }); }
+    catch (error) { throw homeserverUnreachable(creds.homeserver, error); }
     if (persistent) await persistent.sync.startup();
     try {
       await client.initRustCrypto(persistent ? { useIndexedDB: true, cryptoDatabasePrefix: persistent.prefix } : { useIndexedDB: false });

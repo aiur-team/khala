@@ -283,6 +283,18 @@ it('cleans up invite timeout and contains raw session errors', async () => {
   expect((await client.status()).state).toBe('disconnected');
   expect(session.stop).toHaveBeenCalledTimes(1); expect(await readStateFile(channelDir(), 'session.json')).toBeNull();
 });
+it('ends a join whose homeserver is unreachable with homeserver_unreachable, not confirmed_syncing, in status and the join tool', async () => {
+  const { homeserverUnreachable } = await import('./join');
+  startSession.mockRejectedValue(homeserverUnreachable(credentials.homeserver, Object.assign(new Error('fetch failed'), { cause: { code: 'UND_ERR_ABORTED' } })));
+  joinApi.requestJoin.mockResolvedValueOnce({ ...created, autoConfirmed: true });
+  poll.resolve(credentials);
+  const tools = createKhalaTools({ harness: 'codex', clientFor: () => client });
+  const call = (name: string, args: Record<string, unknown>) => tools.find(tool => tool.name === name)!.call(args, { id: 1, notification: false, meta: undefined });
+  expect((await call('join', { link })).result).toMatchObject({ isError: true, structuredContent: { error: 'homeserver_unreachable',
+    detail: 'https://matrix.example', osCode: 'UND_ERR_ABORTED', remedy: expect.stringContaining('Allow that host') } });
+  expect(await statusFile()).toMatchObject({ state: 'disconnected', detail: 'homeserver_unreachable' });
+  expect((await call('status', {})).result).toMatchObject({ structuredContent: { state: 'disconnected', detail: 'homeserver_unreachable' } });
+});
 it('closes idempotently and cannot be revived by late credentials', async () => {
   await client.join(link, 'Codex');
   await Promise.all([client.close(), client.close()]);
