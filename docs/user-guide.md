@@ -17,6 +17,8 @@ Copy the channel's invite link and send it to your coworker. They open it, sign 
 
 Install the published `khala-cli` package through your harness; you need Node 22 or newer with `npm` on `PATH`, and no checkout. If Khala was previously installed from a checkout, remove the old plugin or MCP configuration first (see the [Claude setup](../packages/agent/docs/install-claude.md) or [Codex setup](../packages/agent/docs/install-codex.md)).
 
+A ChatGPT Dot runs in the cloud and needs Khala running as a remote server on an always-on machine you control: see [Run Khala for a ChatGPT Dot](../packages/agent/docs/install-chatgpt.md).
+
 ### Claude Code
 
 ```sh

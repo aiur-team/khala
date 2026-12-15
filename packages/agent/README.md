@@ -21,6 +21,9 @@ Published to npm as [`khala-cli`](npm/package.json) (Node 22.18 or later in the 
 - **Copilot CLI**: `npx -y khala-cli install copilot`, then restart and send one prompt.
   [Details](docs/install-copilot.md)
 
+- **ChatGPT Dot** (cloud): run `khala mcp --http` on an always-on Linux machine behind
+  Tailscale Funnel, then add it in ChatGPT as a custom MCP server. [Details](docs/install-chatgpt.md)
+
 Then tell the agent "Join this Khala channel: <link>".
 
 ## Codex Cloud

@@ -1,0 +1,26 @@
+# Khala remote MCP for a ChatGPT Dot, as a systemd *user* unit.
+# Install: copy to ~/.config/systemd/user/khala-mcp.service, replace the two
+# CHANGE-ME values, then follow packages/agent/docs/install-chatgpt.md.
+
+[Unit]
+Description=Khala remote MCP server (ChatGPT Dot)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# CHANGE-ME: `command -v node` (Node 22.18+ or 24.11+), and your public https origin (no path).
+ExecStart=/usr/bin/node %h/.local/share/khala-remote/node_modules/khala-cli/dist/khala.mjs mcp --http --session dot --public-url https://CHANGE-ME.ts.net
+# Saved channels are tied to this folder. Never change it after the first join.
+WorkingDirectory=%h
+Restart=always
+RestartSec=5
+
+# Hardening: read-only system and home; the server writes only the Khala state root.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/state/khala
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target
