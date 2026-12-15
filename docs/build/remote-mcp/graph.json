@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "capstone": "RM-07",
+  "tickets": [
+    { "id": "RM-01", "unit": "U1", "title": "Transport-neutral MCP message handler", "lane": "agent", "complexity": 1,
+      "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
+    { "id": "RM-02", "unit": "U2", "title": "Remote tool profile", "lane": "agent", "complexity": 2,
+      "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
+    { "id": "RM-03", "unit": "U3", "title": "ChatGPT harness row and cloud disclosure", "lane": "web", "complexity": 2,
+      "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
+    { "id": "RM-04", "unit": "U4", "title": "Embedded OAuth authorization server and grant store", "lane": "auth", "complexity": 3,
+      "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
+    { "id": "RM-05", "unit": "U5", "title": "khala mcp --http server with grant-bound session", "lane": "agent", "complexity": 3,
+      "depends_on": ["RM-01", "RM-02", "RM-04"], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
+    { "id": "RM-06", "unit": "U6", "title": "Setup and operations docs", "lane": "ops", "complexity": 1,
+      "depends_on": ["RM-05"], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
+    { "id": "RM-07", "unit": "U7", "title": "Live acceptance capstone", "lane": "acceptance", "complexity": 2,
+      "depends_on": ["RM-03", "RM-05", "RM-06"], "serializes_with": [], "suggested_after": [],
+      "gates": ["G1 ChatGPT plan allows custom MCP write tools for the Dot", "G2 operator picks tunnel (Funnel or cloudflared)", "G3 web deploy of RM-03"], "tracker": null }
+  ],
+  "contains": [
+    { "parent": "feature:remote-mcp", "children": ["RM-01", "RM-02", "RM-03", "RM-04", "RM-05", "RM-06", "RM-07"] }
+  ]
+}
