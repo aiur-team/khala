@@ -26,6 +26,7 @@ import { guardedListeningModeSetter } from './listening-modes';
 import { useProfile } from '../../features/profile/ProfileProvider';
 import { useLiveSync } from './sync-status';
 import { AfterDeviceLinkPrompt } from './device-link';
+import { HistoryShareNotice } from './history-share-notice';
 
 const ROSTER_READ_DEADLINE_MS = 30_000;
 // Presence is re-read from the synced Matrix client on every tick, which costs nothing. The directory read is a
@@ -399,6 +400,6 @@ function HumanRoom({ context, roomId, navigate, routes }: {
       )}
     />
     <AfterDeviceLinkPrompt>{prompt ? <ChannelNameDialog key={JSON.stringify([prompt.participantId, prompt.name, prompt.reason])} prompt={prompt}
-      onSave={saveChannelName} onDismiss={() => { acknowledgements.add(prompt.participantId, prompt.name); setAcknowledged(count => count + 1); }} /> : null}</AfterDeviceLinkPrompt>
+      onSave={saveChannelName} onDismiss={() => { acknowledgements.add(prompt.participantId, prompt.name); setAcknowledged(count => count + 1); }} /> : <HistoryShareNotice roomId={roomId} />}</AfterDeviceLinkPrompt>
   </>);
 }

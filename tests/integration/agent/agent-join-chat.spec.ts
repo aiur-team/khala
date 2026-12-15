@@ -46,11 +46,23 @@ async function agentLink(page: Page): Promise<string> {
   return link;
 }
 
-// Run this spec alone on a fresh operator-started stack. Each human must use
-// their first browser device so MSC4268 can share the owner's historical keys.
+// MSC4268 sends the owner's historical keys only from a device her cross-signing identity verified, and on
+// a stack only her first browser device is (#1474). The first run on a fresh stack makes this profile that
+// device; later runs reuse it, so the spec also passes on a reused stack.
+function historyOwnerProfile(environmentId: string): string {
+  return path.join(path.dirname(process.env.KHALA_E2E_DISPOSABLE_ENV!), 'browser-profiles', `${environmentId}-history-owner`);
+}
+async function signInOnce(page: Page, environment: ReturnType<typeof readLiveHumanEnvironment>) {
+  await page.goto(`${environment.appOrigin}/new`, { waitUntil: 'networkidle' });
+  const provider = page.getByLabel(environment.oauth.passwordLabel);
+  await expect(provider.or(page.getByRole('heading', { name: 'Choose your username' }))
+    .or(page.locator('.khala-owner-shell:has(button[aria-label="New channel"]:enabled)'))).toBeVisible({ timeout: 120_000 });
+  if (await provider.isVisible()) await signIn(page, environment, environment.users[0]);
+}
+
 test.use({ actionTimeout: 15_000 });
 
-test('a real MCP agent chats and restores two channel inboxes without tool calls', async ({ browser }) => {
+test('a real MCP agent chats and restores two channel inboxes without tool calls', async ({ browser, playwright }) => {
   test.setTimeout(300_000);
   const environment = readLiveHumanEnvironment();
   const cert = process.env.NODE_EXTRA_CA_CERTS
@@ -62,13 +74,14 @@ test('a real MCP agent chats and restores two channel inboxes without tool calls
   let inboxFile = '';
   let sessionFile = '';
   const files = sessionFiles('claude', sessionId, { XDG_STATE_HOME: stateHome });
-  const aliceContext = await browser.newContext();
+  const aliceContext = await playwright.chromium.launchPersistentContext(historyOwnerProfile(environment.environmentId),
+    { ...test.info().project.use.launchOptions });
   const bobContext = await browser.newContext();
   let mcp: ReturnType<typeof startMcp> | undefined;
   let failure: unknown;
   try {
-    const alice = await freshPage(aliceContext, environment);
-    await signIn(alice, environment, environment.users[0]);
+    const alice = aliceContext.pages()[0] ?? await aliceContext.newPage();
+    await signInOnce(alice, environment);
     await chooseUsername(alice);
     await alice.getByRole('button', { name: 'New channel', exact: true }).click();
     await alice.getByLabel('Channel name', { exact: true }).fill(`Agent ${environment.environmentId}`);
@@ -125,11 +138,14 @@ test('a real MCP agent chats and restores two channel inboxes without tool calls
     inboxFile = nested.inbox; sessionFile = nested.session;
     // Assert existence only: session.json contains credentials, never print it.
     await access(sessionFile);
+    const unverified = 'Alice\'s browser device is not verified, so it cannot share earlier messages. Run once on a fresh stack '
+      + `to seed ${historyOwnerProfile(environment.environmentId)}, or delete a stale one.`;
     await expect.poll(async () => {
+      if (await alice.getByText(/Earlier messages weren't shared with/u).isVisible()) throw new Error(unverified);
       const read = await agent.call('read', { limit: 30 });
       const messages = read.structuredContent.messages as InboxEntry[] | undefined;
       return (messages ?? []).map(message => message.body).filter(body => history.includes(body));
-    }, { timeout: 30_000, intervals: [2000] }).toEqual(history);
+    }, { timeout: 30_000, intervals: [2000], message: `pre-join history reaches the agent (if not: ${unverified})` }).toEqual(history);
 
     const live = `live-${id}`;
     await send(alice, live);

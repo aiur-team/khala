@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClientEvent, EventType, Filter, SyncState, MatrixEvent, MatrixEventEvent, Preset, RoomEvent, RoomMemberEvent, Visibility, type EventTimeline, type MatrixClient, type Room } from 'matrix-js-sdk';
-import { DecryptionFailureCode, EventShieldColour, EventShieldReason, type CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
+import { CryptoEvent, DecryptionFailureCode, EventShieldColour, EventShieldReason, type CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
 import { decodeContentLimits, type MessageContent, type ParticipantView, type RoomId, type EventId } from '@khala/contracts/messaging/index';
 import { markMatrixRoomRead, memberPresence, hasReadEvent, subscribeTyping, sendTyping, memberSince, departedName, readChannelColors, setOwnArchived, viewerArchived, migrateLegacyArchives, setOwnChannelColors, setOwnChannelName, createMatrixRoomRequest, ensureCrossSigning, shareHistoryWithAddedAgents, isPreJoinUndecryptable, decryptTimelineEvents, paginateHistoricalEvents, projectJoinedEncryptedRooms, projectMatrixTimelineEvent, sendRoomMessage, startMatrixClient, subscribeConversationIndex, subscribeRoomDecryption, waitForEncryptedRoom, MatrixSubstrate, SYNC_TIMELINE_LIMIT } from './matrix-browser';
 
@@ -607,36 +607,74 @@ describe('browser cross-signing and shared history', () => {
     const agent = '@agent-0123abcd-abc123:test';
     const member = (userId: string, membership: string, sender: string, ts: number, content: Record<string, unknown> = {}) =>
       ({ roomId: '!room:test', userId, membership, events: { member: { getSender: () => sender, getTs: () => ts, getContent: () => content } } });
-    const setup = (members: ReturnType<typeof member>[]) => {
+    const setup = (members: ReturnType<typeof member>[], verified = true) => {
       const emitter = new EventEmitter();
       const client = { getUserId: () => '@me:test', getRooms: () => [{ roomId: '!room:test', getMyMembership: () => 'join', getMembers: () => members }],
         on: emitter.on.bind(emitter), off: emitter.off.bind(emitter) } as unknown as Parameters<typeof shareHistoryWithAddedAgents>[0];
-      const crypto = { shareRoomHistoryWithUser: vi.fn(async () => {}) };
-      return { emitter, client, crypto };
+      const status = { verified };
+      const crypto = { shareRoomHistoryWithUser: vi.fn(async () => {}),
+        getUserVerificationStatus: vi.fn(async () => ({ isVerified: () => status.verified })) };
+      return { emitter, client, crypto, status };
     };
-    it('shares with an agent this user invites, once', () => {
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    it('shares with an agent this user invites, once', async () => {
       const { emitter, client, crypto } = setup([]);
-      const stop = shareHistoryWithAddedAgents(client, crypto, () => 2000);
+      const onUnshared = vi.fn();
+      const stop = shareHistoryWithAddedAgents(client, crypto, () => 2000, onUnshared);
       const invited = member(agent, 'invite', '@me:test', 1000);
       emitter.emit(RoomMemberEvent.Membership, {}, invited);
       emitter.emit(RoomMemberEvent.Membership, {}, invited);
+      await settle();
+      emitter.emit(RoomMemberEvent.Membership, {}, invited);
+      await settle();
       expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledExactlyOnceWith('!room:test', agent);
+      expect(onUnshared).not.toHaveBeenCalled();
       stop();
       expect(emitter.listenerCount(RoomMemberEvent.Membership)).toBe(0);
+      expect(emitter.listenerCount(CryptoEvent.UserTrustStatusChanged)).toBe(0);
     });
-    it('shares on load with a recently joined agent this user added', () => {
+    it('shares on load with a recently joined agent this user added', async () => {
       const { client, crypto } = setup([member(agent, 'join', agent, 1000, { 'com.khala.invited_by': '@me:test' })]);
       shareHistoryWithAddedAgents(client, crypto, () => 2000);
+      await settle();
       expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledExactlyOnceWith('!room:test', agent);
+    });
+    it('reports, not shares, from an unverified device, then shares once device approval verifies it', async () => {
+      const added = { ...member(agent, 'invite', '@me:test', 1000), name: 'Claude · Kevin' };
+      const { emitter, client, crypto, status } = setup([], false);
+      const onUnshared = vi.fn();
+      shareHistoryWithAddedAgents(client, crypto, () => 2000, onUnshared);
+      emitter.emit(RoomMemberEvent.Membership, {}, added);
+      await settle();
+      expect(crypto.shareRoomHistoryWithUser).not.toHaveBeenCalled();
+      expect(onUnshared).toHaveBeenLastCalledWith([{ roomId: '!room:test', userId: agent, name: 'Claude' }]);
+      // Not marked shared: a repeat membership event checks again rather than skipping.
+      emitter.emit(RoomMemberEvent.Membership, {}, added);
+      await settle();
+      expect(crypto.getUserVerificationStatus).toHaveBeenCalledTimes(2);
+      expect(onUnshared).toHaveBeenCalledOnce();
+      // Another user's trust change is not this device's approval.
+      emitter.emit(CryptoEvent.UserTrustStatusChanged, '@other:test', { isVerified: () => true });
+      await settle();
+      expect(crypto.shareRoomHistoryWithUser).not.toHaveBeenCalled();
+      status.verified = true;
+      emitter.emit(CryptoEvent.UserTrustStatusChanged, '@me:test', { isVerified: () => true });
+      await settle();
+      expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledExactlyOnceWith('!room:test', agent);
+      expect(onUnshared).toHaveBeenLastCalledWith([]);
+      emitter.emit(CryptoEvent.UserTrustStatusChanged, '@me:test', { isVerified: () => true });
+      await settle();
+      expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledOnce();
     });
     it.each([
       ['another human invited it', member(agent, 'invite', '@other:test', 1000)],
       ['another human added it', member(agent, 'join', agent, 1000, { 'com.khala.invited_by': '@other:test' })],
       ['a human', member('@bob:test', 'invite', '@me:test', 1000)],
       ['past the 24 h acceptance window', member(agent, 'invite', '@me:test', 1000)],
-    ])('skips when %s', (name, candidate) => {
+    ])('skips when %s', async (name, candidate) => {
       const { client, crypto } = setup([candidate]);
       shareHistoryWithAddedAgents(client, crypto, () => name.startsWith('past') ? 1000 + 24 * 60 * 60_000 + 1 : 2000);
+      await settle();
       expect(crypto.shareRoomHistoryWithUser).not.toHaveBeenCalled();
     });
     it('retries after a failed share', async () => {
@@ -646,8 +684,9 @@ describe('browser cross-signing and shared history', () => {
       const invited = member(agent, 'invite', '@me:test', 1000);
       emitter.emit(RoomMemberEvent.Membership, {}, invited);
       await vi.waitFor(() => expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledOnce());
-      await new Promise(resolve => setTimeout(resolve, 0));
+      await settle();
       emitter.emit(RoomMemberEvent.Membership, {}, invited);
+      await settle();
       expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledTimes(2);
     });
   });
