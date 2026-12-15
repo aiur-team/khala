@@ -3,7 +3,7 @@ import type { DeviceId, EventId, OwnerId, ParticipantId, RoomId } from '@khala/c
 import type { ChannelPort, ChannelSnapshot, TimelineItem } from '@khala/contracts/messaging/index';
 import { ok, rejected, unavailable, type Disposer } from '@khala/contracts/messaging/outcomes';
 import type { ChannelEntriesView } from '@khala/messaging/channels/index';
-import { createTimelineController } from './controller';
+import { createTimelineController, HISTORY_PAGE_SIZE } from './controller';
 
 const roomId = 'room_demo' as RoomId;
 
@@ -57,159 +57,56 @@ function fakeChannelPort(pages: Record<string, TimelineItem[]> = {}): { port: Ch
 const room = { roomId, title: null, membership: 'joined' as const, revision: 'rev_1' };
 
 describe('createTimelineController', () => {
-  it('does not declare name replay complete when a paginated rename remains undecryptable', async () => {
-    const port = { observe: () => () => {}, timeline: async () => ok({ items: [item('after', 'alice', 'after rename')],
-      nextCursor: null, snapshotRevision: 'rev_1', unavailableEventIds: ['$missing-rename' as EventId] }) } as unknown as ChannelPort;
+  const pagedPort = (history: readonly TimelineItem[], before?: (call: number) => Promise<void> | void) => {
+    let calls = 0;
+    const port: Pick<ChannelPort, 'observe' | 'timeline'> = {
+      observe: () => () => {},
+      timeline: async ({ cursor, limit }) => {
+        calls += 1;
+        await before?.(calls);
+        const end = cursor === null ? history.length : Number(cursor);
+        const start = Math.max(0, end - limit);
+        return ok({ items: history.slice(start, end), nextCursor: start > 0 ? String(start) : null, snapshotRevision: 'rev_1' });
+      },
+    };
+    return { port: port as ChannelPort, calls: () => calls };
+  };
+  const longHistory = Array.from({ length: 650 }, (_, index) => item(`E${index}`, 'alice', `message ${index}`));
+
+  it('opens with one bounded page of recent history and leaves the rest to pagination', async () => {
+    const { port, calls } = pagedPort(longHistory);
     const controller = createTimelineController(port, roomId, { generation: 1 });
-    await controller.loadOlder();
-    await controller.scanNameHistory?.();
-    expect(controller.getSnapshot().namesReady).toBe(false);
-    expect(controller.getSnapshot().nameScan).toBe('unavailable');
-    expect(controller.getSnapshot().phase).toBe('partial');
-    controller.dispose();
-  });
-
-  it('restores complete name replay when late keys resolve an unavailable historical event', async () => {
-    const fake = fakeChannelPort();
-    let emit!: (view: ChannelEntriesView) => void;
-    const controller = createTimelineController({ ...fake.port, observeEntries: (_roomId, listener) => {
-      emit = listener; return () => {};
-    } }, roomId, { generation: 1 });
-    const missing = { kind: 'unavailable' as const, eventId: '$rename' as EventId,
-      authorParticipantId: 'alice' as ParticipantId, reason: 'missing_key' as const, receivedAt: '2026-09-17T00:00:00Z' };
-    emit({ roomId, room, entries: [missing], historicalEventIds: [missing.eventId], generation: 1, snapshotRevision: 'missing' });
-    await controller.loadOlder();
-    await controller.scanNameHistory?.();
-    expect(controller.getSnapshot().namesReady).toBe(false);
-    expect(controller.getSnapshot().nameScan).toBe('unavailable');
-    const restored = item('$rename', 'alice', 'restored');
-    emit({ roomId, room, entries: [{ kind: 'message', item: restored }], historicalEventIds: [missing.eventId], generation: 1, snapshotRevision: 'restored' });
-    expect(controller.getSnapshot().namesReady).toBe(true);
-    expect(controller.getSnapshot().nameScan).toBe('ready');
-    expect(controller.getSnapshot().phase).toBe('ready');
-    controller.dispose();
-  });
-
-  it('scans older history for name replay without expanding visible pagination', async () => {
-    const port: Pick<ChannelPort, 'observe' | 'timeline'> = {
-      observe: () => () => {},
-      timeline: async ({ cursor }) => cursor === null
-        ? ok({ items: [item('E3', 'alice', 'third'), item('E4', 'alice', 'fourth')], nextCursor: 'C1', snapshotRevision: 'rev_1' })
-        : ok({ items: [item('E1', 'alice', 'first'), item('E2', 'alice', 'second')], nextCursor: null, snapshotRevision: 'rev_1' }),
-    };
-    const controller = createTimelineController(port as ChannelPort, roomId, { generation: 1, pageSize: 2 });
-    await controller.loadOlder();
-    await controller.scanNameHistory?.();
-    expect(controller.getSnapshot().items.map(entry => entry.ref.eventId)).toEqual(['E3', 'E4']);
-    expect(controller.getSnapshot().nameHistory?.map(entry => entry.ref.eventId)).toEqual(['E1', 'E2', 'E3', 'E4']);
-    expect(controller.getSnapshot().namesReady).toBe(true);
-    expect(controller.getSnapshot().nextCursor).not.toBeNull();
-    await controller.loadOlder();
-    expect(controller.getSnapshot().items.map(entry => entry.ref.eventId)).toEqual(['E1', 'E2', 'E3', 'E4']);
-    expect(controller.getSnapshot().nextCursor).toBeNull();
-    controller.dispose();
-  });
-
-  it('hydrates the newest bounded backlog before reporting the initial transcript ready', async () => {
-    const history = Array.from({ length: 650 }, (_, index) => item(`E${index}`, 'alice', `message ${index}`));
-    let calls = 0;
-    const port: Pick<ChannelPort, 'observe' | 'timeline'> = {
-      observe: () => () => {},
-      timeline: async ({ cursor, limit }) => {
-        calls += 1;
-        const end = cursor === null ? history.length : Number(cursor);
-        const start = Math.max(0, end - limit);
-        return ok({ items: history.slice(start, end), nextCursor: start > 0 ? String(start) : null, snapshotRevision: 'rev_1' });
-      },
-    };
-    const controller = createTimelineController(port as ChannelPort, roomId, { generation: 1, pageSize: 50 });
     expect(controller.getSnapshot().phase).toBe('loading');
-    await controller.loadInitialBacklog();
-    expect(controller.getSnapshot().items).toHaveLength(500);
-    expect(controller.getSnapshot().items[0]?.ref.eventId).toBe('E150');
-    expect(controller.getSnapshot().phase).toBe('ready');
-    expect(controller.getSnapshot().nextCursor).not.toBeNull();
-    expect(calls).toBe(10);
-    controller.dispose();
-  });
-
-  it('keeps deep-link history requests behind initial backlog hydration', async () => {
-    const history = Array.from({ length: 650 }, (_, index) => item(`E${index}`, 'alice', `message ${index}`));
-    let calls = 0;
-    let releaseFirstPage: (() => void) | undefined;
-    const port: Pick<ChannelPort, 'observe' | 'timeline'> = {
-      observe: () => () => {},
-      timeline: async ({ cursor, limit }) => {
-        calls += 1;
-        if (calls === 1) await new Promise<void>(resolve => { releaseFirstPage = resolve; });
-        const end = cursor === null ? history.length : Number(cursor);
-        const start = Math.max(0, end - limit);
-        return ok({ items: history.slice(start, end), nextCursor: start > 0 ? String(start) : null, snapshotRevision: 'rev_1' });
-      },
-    };
-    const controller = createTimelineController(port as ChannelPort, roomId, { generation: 1, pageSize: 50 });
-    const hydration = controller.loadInitialBacklog();
-    await Promise.resolve();
-    const deepLinkRead = controller.loadOlder();
-    expect(calls).toBe(1);
-    releaseFirstPage?.();
-    await Promise.all([hydration, deepLinkRead]);
-    expect(calls).toBe(10);
-    expect(controller.getSnapshot().items).toHaveLength(500);
-    controller.dispose();
-  });
-
-  it('publishes the first history page before backfilling the rest of the backlog', async () => {
-    const history = Array.from({ length: 650 }, (_, index) => item(`E${index}`, 'alice', `message ${index}`));
-    let calls = 0;
-    let releaseBackfill: (() => void) | undefined;
-    const port: Pick<ChannelPort, 'observe' | 'timeline'> = {
-      observe: () => () => {},
-      timeline: async ({ cursor, limit }) => {
-        calls += 1;
-        if (calls === 2) await new Promise<void>(resolve => { releaseBackfill = resolve; });
-        const end = cursor === null ? history.length : Number(cursor);
-        const start = Math.max(0, end - limit);
-        return ok({ items: history.slice(start, end), nextCursor: start > 0 ? String(start) : null, snapshotRevision: 'rev_1' });
-      },
-    };
-    const controller = createTimelineController(port as ChannelPort, roomId, { generation: 1, pageSize: 50 });
-    const published: number[] = [];
-    controller.subscribe(() => { if (controller.getSnapshot().phase === 'ready') published.push(controller.getSnapshot().items.length); });
-    const hydration = controller.loadInitialBacklog();
-    await vi.waitFor(() => expect(releaseBackfill).toBeDefined());
-    // The second page is still in flight, yet the first is already readable.
-    expect(published).toContain(50);
-    expect(controller.getSnapshot().phase).toBe('ready');
     expect(controller.isHydratingBacklog()).toBe(true);
-    releaseBackfill!();
-    await hydration;
-    expect(controller.getSnapshot().items).toHaveLength(500);
-    expect(controller.isHydratingBacklog()).toBe(false);
-    controller.dispose();
-  });
-
-  it('keeps backfilling through cached pages a name scan already read', async () => {
-    const history = Array.from({ length: 650 }, (_, index) => item(`E${index}`, 'alice', `message ${index}`));
-    const port: Pick<ChannelPort, 'observe' | 'timeline'> = {
-      observe: () => () => {},
-      timeline: async ({ cursor, limit }) => {
-        const end = cursor === null ? history.length : Number(cursor);
-        const start = Math.max(0, end - limit);
-        return ok({ items: history.slice(start, end), nextCursor: start > 0 ? String(start) : null, snapshotRevision: 'rev_1' });
-      },
-    };
-    const controller = createTimelineController(port as ChannelPort, roomId, { generation: 1, pageSize: 50 });
-    await controller.loadOlder();
-    await controller.scanNameHistory!();
-    expect(controller.getSnapshot().items).toHaveLength(50);
-    // Every further page is a cached reveal, which loadOlder reports as null.
     await controller.loadInitialBacklog();
-    expect(controller.getSnapshot().items).toHaveLength(500);
+    await controller.loadInitialBacklog();
+    expect(calls()).toBe(1);
+    expect(controller.getSnapshot().items).toHaveLength(HISTORY_PAGE_SIZE);
+    expect(controller.getSnapshot().items[0]?.ref.eventId).toBe('E600');
+    expect(controller.getSnapshot().phase).toBe('ready');
+    expect(controller.getSnapshot().nextCursor).toBe('600');
+    expect(controller.isHydratingBacklog()).toBe(false);
+    await controller.loadOlder();
+    expect(calls()).toBe(2);
+    expect(controller.getSnapshot().items[0]?.ref.eventId).toBe('E550');
     controller.dispose();
   });
 
-  it('does not count history published while the backlog backfills as new messages', async () => {
+  it('shares the initial request with a deep-link read made while it is in flight', async () => {
+    let release: (() => void) | undefined;
+    const { port, calls } = pagedPort(longHistory, call => call === 1 ? new Promise<void>(resolve => { release = resolve; }) : undefined);
+    const controller = createTimelineController(port, roomId, { generation: 1 });
+    const hydration = controller.loadInitialBacklog();
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const deepLinkRead = controller.loadOlder();
+    release!();
+    await Promise.all([hydration, deepLinkRead]);
+    expect(calls()).toBe(1);
+    expect(controller.getSnapshot().items).toHaveLength(50);
+    controller.dispose();
+  });
+
+  it('does not count history published while the first page loads as new messages', async () => {
     const fake = fakeChannelPort();
     const history = Array.from({ length: 150 }, (_, index) => item(`E${index}`, 'alice', `message ${index}`));
     let emit!: (view: ChannelEntriesView) => void;
@@ -226,45 +123,53 @@ describe('createTimelineController', () => {
     }, roomId, { generation: 1, pageSize: 50 });
     controller.setReaderAtLatest(false);
     await controller.loadInitialBacklog();
-    expect(controller.getSnapshot().items).toHaveLength(150);
+    await controller.loadOlder();
+    expect(controller.getSnapshot().items).toHaveLength(100);
     expect(controller.getSnapshot().newMessageCount).toBe(0);
     controller.dispose();
   });
 
-  it('stops a name scan when history repeats its cursor', async () => {
-    let reads = 0;
-    const port: Pick<ChannelPort, 'observe' | 'timeline'> = {
-      observe: () => () => {},
-      timeline: async ({ cursor }) => {
-        reads++;
-        return ok({ items: [item('E1', 'alice', 'first')], nextCursor: cursor ?? 'C1', snapshotRevision: 'rev_1' });
-      },
-    };
-    const controller = createTimelineController(port as ChannelPort, roomId, { generation: 1 });
-    await controller.loadOlder();
-    await controller.scanNameHistory?.();
-    expect(reads).toBe(2);
-    expect(controller.getSnapshot().phase).toBe('partial');
-    expect(controller.getSnapshot().namesReady).toBe(false);
-    expect(controller.getSnapshot().nameScan).toBe('retryable');
+  it('retries a transiently failed page quietly, without ever reporting the failure', async () => {
+    let failures = 1;
+    const { port, calls } = pagedPort(longHistory, () => undefined);
+    const flaky = { ...port, timeline: (input: Parameters<ChannelPort['timeline']>[0]) => failures-- > 0 ? Promise.resolve(unavailable()) : port.timeline(input) } as ChannelPort;
+    const controller = createTimelineController(flaky, roomId, { generation: 1, retryDelaysMs: [1, 1] });
+    const phases: string[] = [];
+    controller.subscribe(() => phases.push(controller.getSnapshot().phase));
+    const result = await controller.loadOlder();
+    expect(result?.kind).toBe('ok');
+    expect(calls()).toBe(1);
+    expect(phases).toEqual(['ready']);
     controller.dispose();
   });
 
-  it('settles a failed initial read and recovers after retry', async () => {
+  it('reports history as degraded only after every retry fails, and recovers on a manual retry', async () => {
     let fail = true;
-    const port = { observe: () => () => {}, timeline: async () => fail
-      ? unavailable()
-      : ok({ items: [item('E1', 'alice', 'readable')], nextCursor: null, snapshotRevision: 'rev_1' }) } as unknown as ChannelPort;
-    const controller = createTimelineController(port, roomId, { generation: 1 });
+    let reads = 0;
+    const port = { observe: () => () => {}, timeline: async () => {
+      reads += 1;
+      return fail ? unavailable() : ok({ items: [item('E1', 'alice', 'readable')], nextCursor: null, snapshotRevision: 'rev_1' });
+    } } as unknown as ChannelPort;
+    const controller = createTimelineController(port, roomId, { generation: 1, retryDelaysMs: [1, 1] });
     await controller.loadOlder();
-    await controller.scanNameHistory?.();
-    expect(controller.getSnapshot().nameScan).toBe('retryable');
+    expect(reads).toBe(3);
+    expect(controller.getSnapshot().phase).toBe('unavailable');
     fail = false;
     await controller.loadOlder();
-    await controller.scanNameHistory?.();
-    expect(controller.getSnapshot().nameScan).toBe('ready');
+    expect(controller.getSnapshot().phase).toBe('ready');
     controller.dispose();
   });
+
+  it('does not retry a rejected page', async () => {
+    let reads = 0;
+    const port = { observe: () => () => {}, timeline: async () => { reads += 1; return rejected('forbidden'); } } as unknown as ChannelPort;
+    const controller = createTimelineController(port, roomId, { generation: 1, retryDelaysMs: [1, 1] });
+    await controller.loadOlder();
+    expect(reads).toBe(1);
+    expect(controller.getSnapshot().phase).toBe('unavailable');
+    controller.dispose();
+  });
+
 
   it('merges an older page and a later live snapshot by event ID, rendering shared items once', async () => {
     const { port, emit } = fakeChannelPort({ first: [item('E1', 'alice', 'first'), item('E2', 'alice', 'second')] });
@@ -588,7 +493,7 @@ it('does not count historical ciphertext published after the history promise res
   controller.dispose();
 });
 
-it('does not count channel events as messages and clears recovered name placeholders', async () => {
+it('does not count channel events as messages', async () => {
   const fake = fakeChannelPort();
   let emit!: (view: ChannelEntriesView) => void;
   const controller = createTimelineController({ ...fake.port, observeEntries: (_roomId, listener) => {
@@ -600,14 +505,11 @@ it('does not count channel events as messages and clears recovered name placehol
     reason: 'missing_key' as const, receivedAt: event.receivedAt };
   emit({ roomId, room, entries: [missing], generation: 1, snapshotRevision: '1' });
   await controller.loadOlder();
-  await controller.scanNameHistory?.();
-  expect(controller.getSnapshot().namesReady).toBe(false);
   controller.setReaderAtLatest(false);
   emit({ roomId, room, entries: [missing, event, missing, { ...event, eventId: '$new' as EventId }], generation: 1, snapshotRevision: '2' });
   expect(controller.getSnapshot().rows?.map(row => row.kind)).toEqual(['channel_event', 'channel_event']);
   expect(controller.getSnapshot().items).toEqual([]);
   expect(controller.getSnapshot().newMessageCount).toBe(0);
-  expect(controller.getSnapshot().namesReady).toBe(true);
   emit({ roomId, room, entries: [event, { kind: 'message', item: item('$message', 'alice', 'hello') }], generation: 1, snapshotRevision: '3' });
   expect(controller.getSnapshot().newMessageCount).toBe(1);
   controller.dispose();
@@ -630,24 +532,5 @@ it('undoes provisional unread counts when ciphertext becomes an event or is igno
   expect(controller.getSnapshot().newMessageCount).toBe(0);
   emit({ roomId, room, entries: [event], ignoredEventIds: ['$invalid' as EventId], generation: 1, snapshotRevision: '3' });
   expect(controller.getSnapshot().newMessageCount).toBe(0);
-  controller.dispose();
-});
-
-it('reveals cached name-history pages on back-scroll without another port request', async () => {
-  const fake = fakeChannelPort();
-  let requests = 0;
-  const controller = createTimelineController({ ...fake.port, timeline: async ({ cursor }) => {
-    requests += 1;
-    return ok({ items: [item(cursor === null ? 'newer' : 'older', 'alice', 'history')],
-      nextCursor: cursor === null ? 'older-page' : null, snapshotRevision: 'history' });
-  } }, roomId, { generation: 1, pageSize: 1 });
-  await controller.loadOlder();
-  await controller.scanNameHistory?.();
-  expect(controller.getSnapshot().items.map(entry => entry.ref.eventId)).toEqual(['newer']);
-  expect(controller.getSnapshot().nextCursor).toBe('cached');
-  await controller.loadOlder();
-  expect(controller.getSnapshot().items.map(entry => entry.ref.eventId)).toEqual(['older', 'newer']);
-  expect(controller.getSnapshot().nextCursor).toBeNull();
-  expect(requests).toBe(2);
   controller.dispose();
 });

@@ -47,8 +47,6 @@ it('renders readable messages with ready names after rejecting an unknown or una
     send: async () => ({ kind: 'unavailable' as const, retryable: true }) } as unknown as import('@khala/contracts/messaging/index').ChannelPort;
   const controller = createTimelineController(port, roomId, { generation: 1 });
   await controller.loadOlder();
-  await controller.scanNameHistory?.();
-  expect(controller.getSnapshot().namesReady).toBe(true);
   expect(controller.getSnapshot().phase).toBe('ready');
   const html = renderToStaticMarkup(createElement(TimelineScreen, { controller, roomPort: port, roomId, viewer: participant }));
   expect(html.match(/Readable/g)).toHaveLength(2);

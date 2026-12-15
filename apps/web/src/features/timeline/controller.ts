@@ -11,9 +11,10 @@ import type { ChannelMembership, ChannelSummary, ChannelPort, ChannelRejection, 
 import { isCurrentGeneration, type OperationResult } from '@khala/contracts/messaging/outcomes';
 import type { TimelinePhase } from './model';
 
-const DEFAULT_PAGE_SIZE = 50;
-/** Backfill a bounded busy-channel backlog after the first page renders; older history stays paginated. */
-export const INITIAL_BACKLOG_LIMIT = 500;
+/** Opening a channel loads this many recent rows; older history pages in as the reader scrolls up. */
+export const HISTORY_PAGE_SIZE = 50;
+/** Waits before quietly retrying a page that failed transiently; a manual retry is offered only after all of them. */
+export const HISTORY_RETRY_DELAYS_MS: readonly number[] = [500, 1_500];
 
 /** Presentation-only projection; unavailable events have no authenticated participant or content. */
 export type TimelineRow = Readonly<{ kind: 'message'; item: TimelineItem }>
@@ -32,7 +33,7 @@ const rowId = (row: TimelineRow) => row.kind === 'message' ? row.item.ref.eventI
 export type TimelineData = Readonly<{
   phase: TimelinePhase;
   items: readonly TimelineItem[];
-  /** Complete allowed history when the background name replay reaches its boundary. */
+  /** Complete allowed history for name attribution, when a source has it (fixtures); the live controller uses loaded items. */
   nameHistory?: readonly TimelineItem[];
   namesReady?: boolean;
   nameScan?: 'checking' | 'ready' | 'retryable' | 'unavailable';
@@ -47,14 +48,12 @@ export interface TimelineController {
   /** Cached, `useSyncExternalStore`-safe: returns the same reference until state changes. */
   getSnapshot(): TimelineData;
   subscribe(listener: () => void): () => void;
-  /** Prepends one older page. A no-op once `dispose()` has run. */
+  /** Prepends one older page, quietly retrying transient failures. A no-op once `dispose()` has run. */
   loadOlder(): Promise<OperationResult<TimelinePage, ChannelRejection> | null>;
-  /** Loads the first history page, then backfills up to the newest 500 rows. Runs once per controller. */
+  /** Loads the first page of recent history. Runs once per controller. */
   loadInitialBacklog(): Promise<void>;
-  /** True until the initial backlog has finished backfilling. */
+  /** True until the first history page has settled. */
   isHydratingBacklog(): boolean;
-  /** Reads the permitted history for stable agent-name attribution without expanding visible pages. */
-  scanNameHistory?(): Promise<void>;
   /** Tells the controller whether the reader is scrolled to the newest item. */
   setReaderAtLatest(atLatest: boolean): void;
   /** Idempotent; unsubscribes the channel observer exactly once. */
@@ -64,13 +63,13 @@ export interface TimelineController {
 export function createTimelineController(
   roomPort: ChannelPort & Partial<{ observeEntries(roomId: RoomId, listener: (view: TimelineEntriesView) => void): () => void }>,
   roomId: RoomId,
-  options: Readonly<{ generation: number; pageSize?: number }>,
+  options: Readonly<{ generation: number; pageSize?: number; retryDelaysMs?: readonly number[] }>,
 ): TimelineController {
-  const pageSize = options.pageSize ?? DEFAULT_PAGE_SIZE;
+  const pageSize = options.pageSize ?? HISTORY_PAGE_SIZE;
+  const retryDelaysMs = options.retryDelaysMs ?? HISTORY_RETRY_DELAYS_MS;
   const { generation } = options;
 
   let older: readonly TimelineItem[] = [];
-  let hiddenOlder: readonly TimelineItem[] = [];
   let recent: readonly TimelineItem[] = [];
   let recentRows: readonly TimelineRow[] | null = null;
   let nextCursor: string | null = null;
@@ -83,18 +82,6 @@ export function createTimelineController(
   let readingHistory = false;
   let disposed = false;
   let membership: ChannelMembership | null = null;
-  let namesReady = false;
-  let nameScanReachedBoundary = false;
-  let nameScanFailure = false;
-  const unavailableNameEvents = new Set<EventId>();
-  function recordNamePage(page: TimelinePage): void {
-    for (const id of page.unavailableEventIds ?? []) unavailableNameEvents.add(id);
-    for (const item of page.items) {
-      if (item.content.kind === 'unavailable') unavailableNameEvents.add(item.ref.eventId);
-      else unavailableNameEvents.delete(item.ref.eventId);
-    }
-  }
-  let hasInitialPage = false;
   // Set on a failed history read, cleared only by a *successful* one — a live
   // snapshot arriving in between must not paper over a known history gap by
   // reporting `ready` (order-independent: forbidden-then-snapshot and
@@ -118,12 +105,6 @@ export function createTimelineController(
 
   function getSnapshot(): TimelineData {
     if (!dataDirty && cachedData) return cachedData;
-    const nameHistoryIds = new Set<string>();
-    const nameHistory = [...hiddenOlder, ...older, ...recent].filter(item => {
-      if (nameHistoryIds.has(item.ref.eventId)) return false;
-      nameHistoryIds.add(item.ref.eventId);
-      return true;
-    });
     const items = mergedItems();
     const liveRows = recentRows;
     const liveIds = new Set(liveRows?.map(rowId));
@@ -133,10 +114,7 @@ export function createTimelineController(
         const decoded = row.kind === 'unavailable' ? olderById.get(row.eventId) : undefined;
         return decoded ? { kind: 'message' as const, item: decoded } : row;
       })];
-    const nameScan = nameScanFailure ? 'retryable' : nameScanReachedBoundary
-      ? unavailableNameEvents.size > 0 ? 'unavailable' : 'ready' : 'checking';
-    cachedData = { phase, items, rows, nameHistory, namesReady, nameScan,
-      nextCursor: hiddenOlder.length > 0 ? 'cached' : nextCursor, newMessageCount, membership };
+    cachedData = { phase, items, rows, nextCursor, newMessageCount, membership };
 
     dataDirty = false;
     return cachedData;
@@ -178,7 +156,6 @@ export function createTimelineController(
   const disposeObserve = roomPort.observeEntries ? roomPort.observeEntries(roomId, view => {
     if (disposed || view.roomId !== roomId || !isCurrentGeneration(generation, view)) return;
     for (const id of view.ignoredEventIds ?? []) {
-      unavailableNameEvents.delete(id);
       if (countedUnavailable.delete(id)) newMessageCount -= 1;
     }
     for (const entry of view.entries) {
@@ -193,16 +170,11 @@ export function createTimelineController(
       const existing = rows.get(rowId(entry));
       if (!existing || entry.kind !== 'unavailable') rows.set(rowId(entry), entry);
     }
-    for (const row of rows.values()) {
-      if (row.kind === 'unavailable') unavailableNameEvents.add(row.eventId);
-      else unavailableNameEvents.delete(rowId(row));
-    }
-    namesReady = nameScanReachedBoundary && unavailableNameEvents.size === 0 && !nameScanFailure;
     recentRows = [...rows.values()];
     recent = recentRows.flatMap(row => row.kind === 'message' ? [row.item] : []);
     itemsDirty = true;
     membership = view.room?.membership ?? membership;
-    phase = historyDegraded || nameScanReachedBoundary && !namesReady ? degradedPhase() : view.room ? 'ready' : 'loading';
+    phase = historyDegraded ? degradedPhase() : view.room ? 'ready' : 'loading';
     // History can publish after its request resolves; source IDs distinguish it
     // from live events even when server timestamps tie or move backwards.
     if (!readerAtLatest && !readingHistory) {
@@ -225,7 +197,7 @@ export function createTimelineController(
     if (disposed) return Promise.resolve(null);
     if (inFlightLoadOlder) return inFlightLoadOlder;
     readingHistory = true;
-    const request = (scanInFlight ? scanInFlight.then(() => performLoadOlder()) : performLoadOlder()).finally(() => {
+    const request = performLoadOlder().finally(() => {
       readingHistory = false;
       inFlightLoadOlder = null;
     });
@@ -235,23 +207,10 @@ export function createTimelineController(
 
   function loadInitialBacklog(): Promise<void> {
     if (disposed) return Promise.resolve();
-    // Each page goes through loadOlder, so it waits for a name scan and its
-    // publication is marked as history rather than counted as new arrivals.
-    initialBacklog ??= (async () => {
-      try {
-        const backlogLimit = pageSize < DEFAULT_PAGE_SIZE ? pageSize : INITIAL_BACKLOG_LIMIT;
-        while (!disposed) {
-          const requestedCursor = nextCursor;
-          const result = await loadOlder();
-          // null means a cached page was revealed (or the controller was disposed).
-          if (result !== null && (result.kind !== 'ok' || result.value.nextCursor === requestedCursor)) break;
-          if ((hiddenOlder.length === 0 && nextCursor === null) || mergedItems().length >= backlogLimit) break;
-        }
-      } finally {
-        hydratingBacklog = false;
-        notify();
-      }
-    })();
+    initialBacklog ??= loadOlder().then(() => undefined).finally(() => {
+      hydratingBacklog = false;
+      notify();
+    });
     return initialBacklog;
   }
 
@@ -260,15 +219,14 @@ export function createTimelineController(
   }
 
   async function performLoadOlder(): Promise<OperationResult<TimelinePage, ChannelRejection> | null> {
-    if (hiddenOlder.length > 0) {
-      const reveal = hiddenOlder.slice(-pageSize);
-      hiddenOlder = hiddenOlder.slice(0, -reveal.length);
-      older = [...reveal, ...older];
-      itemsDirty = true;
-      notify();
-      return null;
+    let result = await roomPort.timeline({ roomId, cursor: nextCursor, limit: pageSize });
+    // Only transient failures retry, with backoff; the reader sees the loading indicator meanwhile.
+    for (const delay of retryDelaysMs) {
+      if (disposed || result.kind !== 'unavailable') break;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      if (disposed) break;
+      result = await roomPort.timeline({ roomId, cursor: nextCursor, limit: pageSize });
     }
-    const result = await roomPort.timeline({ roomId, cursor: nextCursor, limit: pageSize });
     if (disposed) return null;
     if (result.kind !== 'ok') {
       // Any history failure is reported, never silently swallowed as a full,
@@ -283,8 +241,6 @@ export function createTimelineController(
     }
     const knownIds = new Set([...older, ...recent].map(item => item.ref.eventId));
     const additions = result.value.items.filter(item => !knownIds.has(item.ref.eventId));
-    recordNamePage(result.value);
-    hasInitialPage = true;
     older = [...additions, ...older];
     nextCursor = result.value.nextCursor;
     historyDegraded = null;
@@ -292,57 +248,6 @@ export function createTimelineController(
     itemsDirty = true;
     notify();
     return result;
-  }
-
-  let scanInFlight: Promise<void> | null = null;
-
-  function scanNameHistory(): Promise<void> {
-    if (disposed) return Promise.resolve();
-    if (scanInFlight) return scanInFlight;
-    const run = (async () => {
-      if (inFlightLoadOlder) await inFlightLoadOlder;
-      if (!hasInitialPage) {
-        nameScanFailure = true;
-        namesReady = false;
-        notify();
-        return;
-      }
-      while (!disposed && nextCursor !== null) {
-        const requestedCursor = nextCursor;
-        const result = await roomPort.timeline({ roomId, cursor: nextCursor, limit: pageSize });
-        if (disposed) return;
-        if (result.kind !== 'ok') {
-          nameScanFailure = true;
-          namesReady = false;
-          historyDegraded = degradedPhase();
-          phase = historyDegraded;
-          notify();
-          return;
-        }
-        if (result.value.nextCursor === requestedCursor) {
-          nameScanFailure = true;
-          namesReady = false;
-          historyDegraded = degradedPhase();
-          phase = historyDegraded;
-          notify();
-          return;
-        }
-        recordNamePage(result.value);
-        const known = new Set([...hiddenOlder, ...older, ...recent].map(item => item.ref.eventId));
-        hiddenOlder = [...result.value.items.filter(item => !known.has(item.ref.eventId)), ...hiddenOlder];
-        nextCursor = result.value.nextCursor;
-        notify();
-      }
-      if (!disposed) {
-        nameScanFailure = false;
-        nameScanReachedBoundary = true;
-        namesReady = unavailableNameEvents.size === 0;
-        if (!namesReady) phase = degradedPhase();
-        notify();
-      }
-    })();
-    scanInFlight = run.finally(() => { scanInFlight = null; });
-    return scanInFlight;
   }
 
   function setReaderAtLatest(atLatest: boolean): void {
@@ -361,5 +266,5 @@ export function createTimelineController(
     disposeObserve();
   }
 
-  return { getSnapshot, subscribe, loadOlder, loadInitialBacklog, isHydratingBacklog, scanNameHistory, setReaderAtLatest, dispose };
+  return { getSnapshot, subscribe, loadOlder, loadInitialBacklog, isHydratingBacklog, setReaderAtLatest, dispose };
 }

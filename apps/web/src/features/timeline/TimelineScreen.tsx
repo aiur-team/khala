@@ -7,7 +7,7 @@ import { ChannelEventPill } from './ChannelEventPill';
 // review-action slot) render outside the message-content renderer, so
 // message syntax can never create them (KTD4).
 
-import { Fragment, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type HTMLAttributes, type KeyboardEvent, type ReactNode, type Ref } from 'react';
 import type { EventId, ParticipantId, RoomId } from '@khala/contracts/messaging/ids';
 import type { EventRef, MessageContent, ParticipantView, ChannelPort, TimelineItem } from '@khala/contracts/messaging/index';
 import type { ReceiptEvidenceController, ReceiptEvidenceView } from '../receipt-evidence/controller';
@@ -18,13 +18,13 @@ import type { TimelineController } from './controller';
 import { renderMessageContent, type RenderOptions } from './message-renderer';
 import { currentMentionTargets, segmentMentions, type MentionCandidate } from './mentions';
 import { createLatestReadTracker } from './read-latest';
-import { anchorToTopVisible, restoreScrollTop } from './scroll-anchor';
+import { anchorToTopVisible, firstVisibleIndex, NEAR_BOTTOM_PX, pinAfterScroll, prefetchDistancePx, restoreScrollTop } from './scroll-anchor';
 import { isReconciled, retrySend, sendDraft, type PendingSend } from './send';
 import type { ReaderAnchor } from './model';
 import type { MediaPort, TypingPort } from '../../ui/conversation/ports';
 import { IMAGE_ERROR_TEXT, loadedImage, loadImage, prepareImage, rememberImage, saveImage, uploadImage, type PreparedImage } from './image-media';
 import type { ImageRef } from '@khala/contracts/m1/image';
-import { ChatComposer, ChatMessage, insertMention, type MentionTarget } from '../../ui/conversation';
+import { ChatMessage, type MentionTarget } from '../../ui/conversation';
 import { ChatSystemEvent } from '../../ui/conversation';
 import type { ThreadRowName } from '../../ui/conversation/ChatMessage';
 import { Avatar } from '../../ui/khala/Avatar';
@@ -39,6 +39,9 @@ import { createLongPress } from './long-press';
 import { indexReplies, snippet } from './replies';
 import type { NameParticipant } from '@khala/contracts/messaging/agent-names';
 import type { ListeningMode } from '@khala/contracts/m1/listening-mode';
+import { TimelineComposer, type TimelineComposerHandle } from './TimelineComposer';
+
+export type { TimelineComposerHandle } from './TimelineComposer';
 
 /** An agent chip's mode icon and not-running tooltip. */
 const agentTarget = (state: Readonly<{ mode: ListeningMode; offline?: string | undefined }> | undefined) =>
@@ -95,13 +98,6 @@ export interface TimelineScreenProps {
   timeOptions?: TimeOptions;
 }
 
-export type TimelineComposerHandle = Readonly<{
-  /** Inserts `@{label} ` into the draft (§9 `khInsert`). */
-  insertMention(label: string): void;
-  /** Collapses the mention chips grid. */
-  closeChips(): void;
-}>
-
 /** A per-row DOM id for the link that opened an evidence group, so back can return to it. */
 function evidenceLinkId(unit: EvidenceUnit, eventId: string): string {
   return `${unit.id}-from-${eventId.replace(/[^A-Za-z0-9-]/g, character => `_${character.charCodeAt(0).toString(16)}_`)}`;
@@ -153,9 +149,6 @@ export interface PendingSendStore {
 function restored(entry: PendingSend): PendingSend {
   return entry.phase === 'pending' ? { ...entry, phase: 'outcome_unknown' } : entry;
 }
-
-/** Within this distance of the end, the reader is at latest and new rows keep them pinned there. */
-const NEAR_BOTTOM_PX = 80;
 
 const distanceFromEnd = (list: HTMLElement) => list.scrollHeight - list.scrollTop - list.clientHeight;
 
@@ -280,6 +273,7 @@ export function TimelineScreen({
       const target = typeof returnTo === 'string' ? document.getElementById(returnTo) : null;
       if (target) {
         target.scrollIntoView({ block: 'nearest' });
+        if (listRef.current) readHere(listRef.current);
         target.focus();
       }
     };
@@ -293,9 +287,9 @@ export function TimelineScreen({
     history.pushState(null, '', `#${unit.id}`);
     const heading = document.getElementById(`${unit.id}-heading`);
     heading?.scrollIntoView({ block: 'start' });
+    if (listRef.current) readHere(listRef.current);
     heading?.focus();
   }
-  const [draft, setDraft] = useState('');
   // The images waiting to send. Their object URLs are the composer previews, revoked once removed or sent.
   const [attachments, setAttachments] = useState<readonly { image: PreparedImage; url: string }[]>([]);
   const [attachError, setAttachError] = useState<string | null>(null);
@@ -320,9 +314,6 @@ export function TimelineScreen({
   const loadImageFor = useCallback((image: ImageRef) => loadImage(media!, image), [media]);
   const [typers, setTypers] = useState<readonly string[]>([]);
   useEffect(() => typing?.subscribe(roomId, setTypers), [typing, roomId]);
-  useEffect(() => { typing?.set(roomId, draft.trim().length > 0); }, [typing, roomId, draft]);
-  useEffect(() => () => typing?.set(roomId, false), [typing, roomId]);
-  const [chipsOpen, setChipsOpen] = useState(false);
   // iOS Messages: hold a bubble for its action menu; Reply keeps the thread in focus over a blurred timeline.
   const [focus, setFocus] = useState<Readonly<{ mode: 'menu' | 'reply'; eventId: EventId }> | null>(null);
   const press = useMemo(() => createLongPress(), []);
@@ -338,10 +329,6 @@ export function TimelineScreen({
   useEffect(() => {
     if (focus?.mode === 'reply') document.getElementById('kh-input')?.focus();
   }, [focus]);
-  useImperativeHandle(composerRef, () => ({
-    insertMention: label => setDraft(current => insertMention(current, label)),
-    closeChips: () => setChipsOpen(false),
-  }), []);
   // Every send keeps its own row by `clientTxnId` until reconciled: a later
   // send never silently replaces an earlier failed/outcome_unknown one (R3).
   const [pendingList, setPendingList] = useState<readonly PendingSend[]>(() => pendingStore?.load().map(restored) ?? []);
@@ -361,22 +348,60 @@ export function TimelineScreen({
   const loadingOlderRef = useRef(false);
   const previousScrollTopRef = useRef(0);
   const listRef = useRef<HTMLOListElement | null>(null);
-  const anchorRef = useRef<ReaderAnchor>({ atLatest: true });
-  // The viewer's own send brings them to latest; follows it until it resolves
-  // or the reader scrolls away themselves. Others' arrivals never yank.
-  const followSendRef = useRef<string | null>(null);
-  // Stick-to-bottom: a reader at latest stays there as rows arrive or grow.
-  // `gliding` ignores the in-between scroll events of our own smooth scroll.
-  const glidingRef = useRef(false);
-  const contentHeightRef = useRef(0);
+  // Where the reader is: pinned to the latest message, or a row and its offset.
+  // Only the reader's own upward scroll un-pins; history pages, late decrypts,
+  // images and re-renders are put back to this after they land.
+  const readerRef = useRef<ReaderAnchor>({ atLatest: true });
+  // The scrollHeight our smooth glide to latest is heading for; rows landing mid-glide make it stale.
+  const glideHeightRef = useRef<number | null>(null);
   const glideToLatest = useCallback((list: HTMLElement) => {
-    glidingRef.current = distanceFromEnd(list) >= 2;
+    readerRef.current = { atLatest: true };
+    setAtLatest(true);
+    glideHeightRef.current = distanceFromEnd(list) >= 2 ? list.scrollHeight : null;
     scrollToLatest(list);
   }, []);
   const jumpToLatest = () => {
-    setAtLatest(true);
     if (listRef.current) glideToLatest(listRef.current);
   };
+  /** Remembers the top visible row, so content landing above it or in it cannot move it. */
+  const readHere = useCallback((list: HTMLElement) => {
+    const rows = list.querySelectorAll<HTMLElement>('[data-event-id]');
+    const index = firstVisibleIndex(rows.length, at => rows[at]!.offsetTop + rows[at]!.offsetHeight, list.scrollTop);
+    const row = index === -1 ? undefined : rows[index];
+    readerRef.current = anchorToTopVisible((row?.dataset.eventId ?? null) as EventId | null, row ? row.offsetTop - list.scrollTop : 0);
+    setAtLatest('atLatest' in readerRef.current);
+  }, []);
+  /** Puts the viewport back where the reader is after anything changed the list's content or size. */
+  const keepPosition = useCallback(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const reader = readerRef.current;
+    if ('atLatest' in reader) {
+      if (glideHeightRef.current === list.scrollHeight) return;
+      glideHeightRef.current = null;
+      if (distanceFromEnd(list) >= 1) list.scrollTop = list.scrollHeight;
+    } else {
+      const top = restoreScrollTop(reader, eventId => list.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(eventId)}"]`)?.offsetTop ?? null);
+      if (top !== null && Math.abs(top - list.scrollTop) >= 1) list.scrollTop = top;
+    }
+    // Our own adjustment is not the reader scrolling.
+    previousScrollTopRef.current = list.scrollTop;
+  }, []);
+  const resizeRef = useRef<{ observer: ResizeObserver; observed: WeakSet<Element> } | null>(null);
+  // After every render, and whenever the list or a row resizes (images, late decrypts, the composer).
+  useLayoutEffect(() => {
+    keepPosition();
+    const list = listRef.current;
+    if (!list) return;
+    resizeRef.current ??= { observer: new ResizeObserver(keepPosition), observed: new WeakSet() };
+    const { observer, observed } = resizeRef.current;
+    for (const element of [list, ...list.children]) {
+      if (observed.has(element)) continue;
+      observed.add(element);
+      observer.observe(element);
+    }
+  });
+  useEffect(() => () => resizeRef.current?.observer.disconnect(), []);
 
   const canCompose = data.membership === null || CAN_COMPOSE.has(data.membership);
   const sendBlocked = sendBlockedReason !== null;
@@ -437,7 +462,7 @@ export function TimelineScreen({
   // Requests the first history page once on mount so a fresh channel has a
   // cursor to page from; pagination-request state otherwise stays local.
   useEffect(() => {
-    void controller.loadInitialBacklog().then(() => controller.scanNameHistory?.());
+    void controller.loadInitialBacklog();
   }, [controller]);
 
   useEffect(() => {
@@ -464,49 +489,9 @@ export function TimelineScreen({
     if (atLatest && arrived.length > 0) setPopIds(current => new Set([...current, ...arrived.map(entry => entry.id)]));
   }, [rows, atLatest]);
 
-  useLayoutEffect(() => {
-    const txn = followSendRef.current;
-    const list = listRef.current;
-    if (!txn || !list) return;
-    if (!pendingList.some(entry => entry.clientTxnId === txn && (entry.phase === 'pending' || entry.phase === 'accepted'))) followSendRef.current = null;
-    glideToLatest(list);
-    setAtLatest(true);
-  }, [pendingList, data.items, glideToLatest]);
-
-  // After every render: if the content grew while the reader was at latest
-  // (measured against the height before this render), follow it down.
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    const before = contentHeightRef.current;
-    contentHeightRef.current = list.scrollHeight;
-    if (before === 0 || list.scrollHeight <= before) return;
-    const wasAtLatest = glidingRef.current || before - list.scrollTop - list.clientHeight < NEAR_BOTTOM_PX;
-    // A page of older history restores its own anchor instead.
-    if (wasAtLatest && 'atLatest' in anchorRef.current) glideToLatest(list);
-  });
-
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    const anchor = anchorRef.current;
-    if (!list || 'atLatest' in anchor) return;
-    const newTop = restoreScrollTop(anchor, eventId => {
-      const row = list.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(eventId)}"]`);
-      return row ? row.offsetTop : null;
-    });
-    if (newTop !== null) list.scrollTop = newTop;
-    anchorRef.current = { atLatest: true };
-  }, [data.items]);
-
   const handleLoadOlder = useCallback(async () => {
     if (controller.isHydratingBacklog() || loadingOlderRef.current || data.nextCursor === null || data.phase !== 'ready') return;
     loadingOlderRef.current = true;
-    const list = listRef.current;
-    const topItem = data.items[0];
-    if (list && topItem) {
-      const row = list.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(topItem.ref.eventId)}"]`);
-      anchorRef.current = anchorToTopVisible(topItem.ref.eventId, row ? row.getBoundingClientRect().top - list.getBoundingClientRect().top : 0);
-    }
     setIsLoadingOlder(true);
     try {
       await controller.loadOlder();
@@ -514,24 +499,27 @@ export function TimelineScreen({
       loadingOlderRef.current = false;
       setIsLoadingOlder(false);
     }
-  }, [controller, data.items, data.nextCursor, data.phase]);
+  }, [controller, data.nextCursor, data.phase]);
 
-  // Raw history pages can project to very few visible rows. Keep paging until
-  // the reader can scroll, including when a resize creates more room.
+  // Pages older history one request at a time: while raw pages project to too
+  // few rows to scroll, and while a reader who scrolled up is within two
+  // screens of the top of what is loaded. A failed page stops this until a retry.
   useEffect(() => {
     const list = listRef.current;
     if (!list) return;
-    const fillViewport = () => {
+    const prefetch = () => {
       if (hydratingBacklog) return;
-      if (list.clientHeight > 0 && list.scrollHeight <= list.clientHeight + 80) void handleLoadOlder();
+      const short = list.clientHeight > 0 && list.scrollHeight <= list.clientHeight + 80;
+      const nearTop = !('atLatest' in readerRef.current) && list.scrollTop < prefetchDistancePx(list.clientHeight);
+      if (short || nearTop) void handleLoadOlder();
     };
-    fillViewport();
-    const observer = new ResizeObserver(fillViewport);
+    prefetch();
+    const observer = new ResizeObserver(prefetch);
     observer.observe(list);
     return () => observer.disconnect();
   }, [controller, data.phase, handleLoadOlder, hydratingBacklog, isLoadingOlder]);
 
-  async function handleSend(): Promise<void> {
+  async function handleSend(draft: string, clearDraft: () => void): Promise<void> {
     const body = draft.trim();
     const pending = attachments;
     if ((!body && pending.length === 0) || uploading || !canCompose || sendBlocked || pendingListRef.current.some(entry =>
@@ -549,20 +537,16 @@ export function TimelineScreen({
     setFocus(null);
     const sends = contents.map(content => ({ clientTxnId: newClientTxnId(), content, phase: 'pending' as const }));
     for (const { clientTxnId } of sends) seenRef.current?.add(clientTxnId);
-    followSendRef.current = sends.at(-1)!.clientTxnId;
+    // The viewer's own send brings them to latest.
+    if (listRef.current) glideToLatest(listRef.current);
     setPopIds(current => new Set([...current, ...sends.map(send => send.clientTxnId)]));
     updatePending(list => [...list, ...sends]);
-    setDraft('');
+    clearDraft();
     // In order, one at a time, so the channel shows them as picked.
     for (const { clientTxnId, content } of sends) {
       const result = await sendDraft(roomPort as ChannelPort, roomId, clientTxnId, content);
       updatePending(list => list.map(entry => (entry.clientTxnId === clientTxnId ? result : entry)));
     }
-  }
-
-  function stopFollowing(): void {
-    followSendRef.current = null;
-    glidingRef.current = false;
   }
 
   async function handleRetry(entry: PendingSend): Promise<void> {
@@ -588,8 +572,8 @@ export function TimelineScreen({
       const row = listRef.current?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(eventId)}"]`);
       if (row) {
         revealedNotification.current = hash;
-        setAtLatest(false);
         row.scrollIntoView({ block: 'center' });
+        if (listRef.current) readHere(listRef.current);
         row.tabIndex = -1;
         row.focus({ preventScroll: true });
       } else if (data.nextCursor !== null) void controller.loadOlder();
@@ -925,11 +909,6 @@ export function TimelineScreen({
         </div>
       ) : null}
       {data.phase === 'loading' || catchingUp ? <LoadingSpinner overlay /> : null}
-      {data.nameScan === 'retryable' ? <p className="timeline__status" role="alert">
-        Agent names could not be checked because history did not load. You can retry while continuing this conversation.
-      </p> : null}
-      {(data.nameScan === 'retryable' || data.nameScan === 'unavailable')
-        ? <button type="button" className="timeline__retry-history" onClick={() => { void controller.loadOlder().then(() => controller.scanNameHistory?.()); }}>Retry history</button> : null}
       {data.membership === 'revoked' || data.membership === 'left' ? (
         <div className="kh-state-c timeline__state timeline__status--membership" role="alert">
           <UserXIcon /><b>You no longer have access to this conversation.</b>
@@ -944,26 +923,33 @@ export function TimelineScreen({
       <div className="timeline__viewport">
         {isLoadingOlder && data.nextCursor !== null ? <div className="timeline__history-loading">
           <LoadingSpinner label="Loading earlier messages" />
+        </div> : data.phase === 'partial' ? <div className="timeline__history-loading">
+          {/* Shown only after the controller's quiet retries all failed. */}
+          <button type="button" className="kh-btn" aria-label="Retry loading earlier messages" onClick={() => void controller.loadOlder()}>
+            Earlier messages did not load. Retry
+          </button>
         </div> : null}
         <ol
           className="timeline__list kh-thread"
           ref={listRef}
           aria-label="Messages"
-          onWheel={stopFollowing} onTouchStart={stopFollowing} onKeyDown={stopFollowing}
           onScroll={event => {
             const el = event.currentTarget;
-            const scrollingUp = el.scrollTop < previousScrollTopRef.current;
-            previousScrollTopRef.current = el.scrollTop;
-            if (scrollingUp && el.scrollTop <= 80) void handleLoadOlder();
             const distance = distanceFromEnd(el);
-            if (distance < 2) glidingRef.current = false;
-            if (!glidingRef.current) setAtLatest(distance < NEAR_BOTTOM_PX);
+            const pinned = pinAfterScroll('atLatest' in readerRef.current,
+              { previousTop: previousScrollTopRef.current, top: el.scrollTop, distanceFromEnd: distance });
+            previousScrollTopRef.current = el.scrollTop;
+            if (distance < 2) glideHeightRef.current = null;
+            if (pinned) {
+              readerRef.current = { atLatest: true };
+              setAtLatest(true);
+            } else {
+              glideHeightRef.current = null;
+              readHere(el);
+              if (el.scrollTop < prefetchDistancePx(el.clientHeight)) void handleLoadOlder();
+            }
           }}
-          onScrollEnd={event => {
-            if (!glidingRef.current) return;
-            glidingRef.current = false;
-            setAtLatest(distanceFromEnd(event.currentTarget) < NEAR_BOTTOM_PX);
-          }}
+          onScrollEnd={() => { glideHeightRef.current = null; }}
         >
           {rows.length === 0 && visiblePending.length === 0 && data.phase === 'ready' ? (unreadableActivity
             ? <li className="kh-empty">Messages in this channel are unavailable on this device.</li>
@@ -1016,7 +1002,7 @@ export function TimelineScreen({
         </div>
       </div>
       {typers.length > 0 ? <p className="kh-typers" aria-live="polite">{typingLabel(typers)}</p> : null}
-      <ChatComposer value={draft} onChange={setDraft} onSend={() => void handleSend()} chipsOpen={chipsOpen} onChipsOpenChange={setChipsOpen}
+      <TimelineComposer composerRef={composerRef} roomId={roomId} typing={typing} onSend={(draft, clearDraft) => void handleSend(draft, clearDraft)}
         // While an image uploads the draft is locked: it is the caption being sent.
         disabled={!canCompose || uploading} sendDisabled={anySendUnresolved || sendBlocked || uploading} mentionTargets={chipTargets}
         {...(media ? { onAttach: (files: readonly File[]) => void attach(files), attachments: attachments.map(item => ({ url: item.url, name: item.image.name })),
