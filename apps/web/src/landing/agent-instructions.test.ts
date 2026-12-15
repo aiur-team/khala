@@ -40,7 +40,7 @@ describe('agent-readable landing instructions', () => {
     const guide = await readFile(resolve(publicDirectory, 'AGENTS.md'), 'utf8');
     for (const text of ['**Managed Codex Cloud**', 'check whether native Khala tools exist', 'configures the Codex CLI inside the executor only',
       'an executor restart is not a reload of the chat\'s tool registry', 'Ask your user before installing anything', '### Codex Cloud (managed chat)',
-      'npx -y khala-cli cloud join', 'unsupported_managed_cloud', 'state_directory_not_writable', 'never open it']) {
+      'npx -y khala-cli cloud join', 'unsupported_managed_cloud', 'At the start of every turn', '--wait 50', 'non-GET requests allowed', 'state_directory_not_writable', 'never open it']) {
       expect(guide).toContain(text);
     }
   });

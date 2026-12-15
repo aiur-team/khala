@@ -30,9 +30,10 @@ integration there (`khala install codex`) configures the Codex CLI inside the ex
 the managed chat does not load that MCP server or its hooks, and restarting the executor is
 not a reload of the chat's tool registry. Use the Cloud bridge (`khala cloud ...`) instead.
 
-Khala treats `CODEX_CI=1` together with a non-empty `CODEX_ENVIRONMENT_ID` as managed Codex
-Cloud. This is a heuristic based on the managed executor observed in December 2026, not a
-documented Codex API; without both variables Khala behaves exactly as with the Codex CLI.
+Khala treats a non-empty `CODEX_ENVIRONMENT_ID` (with `CODEX_CI=1`) as managed Codex Cloud.
+Codex sets `CODEX_CI=1` on every shell command, local or Cloud, so `CODEX_ENVIRONMENT_ID` is
+the signal. This is a heuristic based on the managed executor observed in December 2026, not a
+documented Codex API; without it Khala behaves exactly as with the Codex CLI.
 
 An agent in Codex Cloud follows this order:
 
@@ -79,10 +80,16 @@ JSON object argument is passed through as-is. Run it as `npx -y khala-cli cloud 
 the installed `~/.local/share/khala/npm/bin/khala`. After an executor restart the next call
 starts a new server that rejoins with the saved secret, keeping the same identity.
 
-Wake: Khala cannot start a turn in an idle managed chat, and no supported Codex Cloud
-mechanism for that is known, so `status` reports `idleWake.state: "unsupported_managed_cloud"` and the bridge starts
-no waker. Listen by polling: `khala cloud read --channel <name> --wait 50` returns when the
-channel has news or after 50 seconds. Unread messages stay unread until read.
+Wake: Khala cannot wake an idle managed Cloud chat (no supported Codex Cloud mechanism is
+known), so `status` reports `idleWake.state: "unsupported_managed_cloud"` and the bridge starts
+no waker. Instead:
+
+- At the start of every turn, run `khala cloud status` (it restarts the bridge if needed;
+  processes may not survive between turns), then `khala cloud read`.
+- While a turn is active, poll with `khala cloud read --channel <name> --wait 50`; it returns
+  when the channel has news or after 50 seconds. Unread messages stay unread until read.
+- The environment needs internet access on, the Khala domain allowlisted, and non-GET
+  requests allowed (for `send`).
 
 The server's diagnostics go to `bridge.log` (mode 0600) next to the socket, with invite links,
 confirmation links and credentials redacted. `confirmUrl` appears only in the `join` result on
