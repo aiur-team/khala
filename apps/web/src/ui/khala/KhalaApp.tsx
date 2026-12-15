@@ -3,7 +3,7 @@
 // card's single popover and toast hosts.
 
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import aiurLogo from '../../landing/public/assets/aiur-logo.png';
+import aiurLogo from './assets/aiur-logo-header.png';
 import type { ThemeChoice } from '../../shell/types';
 import { ThemeToggleIcon } from './icons';
 import { PopoverHostProvider } from './Popover';
