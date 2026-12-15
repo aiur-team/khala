@@ -52,7 +52,14 @@ async function post(url: URL, origin: string, body: unknown, deps: FetchDeps, po
         ...(pollSecret === undefined ? {} : { authorization: `Bearer ${pollSecret}` }), ...extraHeaders },
       body: JSON.stringify(body),
     });
-  } catch { return fail('network'); }
+  } catch (error) { throw networkError(error, origin); }
+}
+/** Only the fixed system code (ECONNREFUSED, ENOTFOUND, ...) leaves; never the raw message. */
+function networkError(error: unknown, origin: string): KhalaClientError {
+  const cause = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+  return new KhalaClientError('network_error', 'network', { detail: 'network',
+    ...(typeof cause === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/u.test(cause) ? { osCode: cause } : {}),
+    remedy: `Check that this machine can reach ${origin}. Behind a proxy, set HTTPS_PROXY (and NO_PROXY) in khala's environment; khala uses them automatically.` });
 }
 
 export async function requestJoin(input: { link: string; harness: HarnessId; label: string; sessionId?: string; rejoinSecret?: string; roomId?: string }, deps: FetchDeps = {}): Promise<AgentJoinCreated & { origin: string }> {

@@ -11,6 +11,7 @@ import { readWakeSettings } from '../wake/shared';
 import { claudeWatchCommand, monitorArmed } from '../watch';
 import type { ClientFactory } from './main';
 import { KhalaClientError } from '../client';
+import { isManagedCodexCloud } from '../codex-cloud';
 import { claimAgent, markReleased, supersededHere } from '../folder-agent';
 
 export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
@@ -24,7 +25,8 @@ export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
     const adapter = adapterFor(harness);
     const drivers = adapter?.wakeLadder;
     const watcherStatus = harness === 'qwen' ? (deps.platform ?? process.platform) === 'win32' : adapter?.watcherStatus;
-    const waker = drivers?.length ? deps.createWaker
+    // Managed Codex Cloud: no wake reaches the chat, so do not attempt one; status says to poll (#1469).
+    const waker = drivers?.length && !(harness === 'codex' && isManagedCodexCloud(env)) ? deps.createWaker
       ? deps.createWaker({ files, threadId: sessionId })
       : createWakeLadder({ files, harness, sessionId, drivers, env,
         warningPrefix: adapter?.wakeWarningName ?? 'wake' }) : undefined;
@@ -113,9 +115,11 @@ export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
         try {
           await Promise.race([
             (async () => {
-              await prepare();
+              // State that could never be prepared (an unwritable root) holds no session to clean up,
+              // so the client's own close cannot record anything there either.
+              const prepared = await prepare().then(() => true, () => false);
               // Closing aborts pending restores; do not wait for them before cancellation.
-              await client.close();
+              await (prepared ? client.close() : client.close().catch(() => {}));
               await initialization?.catch(() => {});
             })(),
             new Promise<never>((_resolve, reject) => {

@@ -53,6 +53,26 @@ it.each([0, 1, 2])('rejects symlinks at depth %s before creating descendants', a
   await expect(openSessionDir('claude', 'session-1', { XDG_STATE_HOME: root })).rejects.toMatchObject({ code: 'unsafe_state_dir' });
   expect(await fs.readdir(target)).toEqual([]);
 });
+it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)('names the unwritable state root, its OS code and a remedy instead of a generic failure', async () => {
+  const locked = path.join(root, 'locked');
+  await fs.mkdir(locked, { mode: 0o500 });
+  try {
+    const error = await openSessionDir('codex', 'thread-1', { XDG_STATE_HOME: locked }).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(StateError);
+    expect(error).toMatchObject({ code: 'state_directory_not_writable',
+      extra: { path: path.join(locked, 'khala'), osCode: 'EACCES', retryWithApproval: true, reason: expect.stringContaining('rejoin secret'), remedy: expect.stringContaining('XDG_STATE_HOME') } });
+    // A writable durable root works with the same session identity.
+    await fs.chmod(locked, 0o700);
+    const opened = await openSessionDir('codex', 'thread-1', { XDG_STATE_HOME: locked });
+    expect(opened.dir).toBe(path.join(locked, 'khala/codex/thread-1'));
+  } finally { await fs.chmod(locked, 0o700); }
+});
+it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)('reports an unwritable existing session directory on write', async () => {
+  await fs.chmod(files.dir, 0o500);
+  try {
+    await expect(writeJsonAtomic(files.status, {})).rejects.toMatchObject({ code: 'state_directory_not_writable', extra: { path: files.dir, osCode: 'EACCES' } });
+  } finally { await fs.chmod(files.dir, 0o700); }
+});
 it('rejects non-directory state paths', async () => {
   await fs.rm(files.dir, { recursive: true });
   await fs.writeFile(files.dir, 'file');

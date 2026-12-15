@@ -12,8 +12,8 @@ beforeEach(async () => { home = await fs.mkdtemp(path.join(os.tmpdir(), 'khala-i
 afterEach(async () => { await fs.rm(home, { recursive: true, force: true }); });
 
 const codex = () => path.join(home, '.codex');
-const run = (argv: string[], ok = true) => runInstall(argv, {
-  env: { HOME: home },
+const run = (argv: string[], ok = true, env: NodeJS.ProcessEnv = {}) => runInstall(argv, {
+  env: { HOME: home, ...env },
   package: { name: 'khala-cli', version: '9.8.7' },
   npmInstall: (prefix, spec) => { installs.push([prefix, spec]); return ok; },
   stdout: line => { lines.push(line); }, stderr: line => { lines.push(line); },
@@ -47,6 +47,21 @@ it('installs the pinned package and points Codex MCP and hooks at its stable bin
   expect(await run(['codex', '--uninstall'])).toBe(0);
   expect(await fs.readFile(path.join(codex(), 'config.toml'), 'utf8')).toBe('model = "x"\n\n[mcp_servers.other]\ncommand = "o"\n');
   expect((await fs.readdir(codex())).sort()).toEqual(['config.toml']);
+});
+
+it('tells a managed Codex Cloud executor that the chat will not load the tools, and points at the bridge', async () => {
+  expect(await run(['codex'])).toBe(0);
+  expect(lines).toContain('restart or resume Codex, then trust the three Khala hooks in "Hooks need review"');
+  lines = [];
+  expect(await run(['codex'], true, { CODEX_CI: '1' })).toBe(0);
+  expect(lines.join('\n')).toMatch(/restart or resume Codex/u);
+  lines = [];
+  expect(await run(['codex'], true, { CODEX_CI: '1', CODEX_ENVIRONMENT_ID: 'env-test' })).toBe(0);
+  const out = lines.join('\n');
+  expect(out).toContain('configured the Codex CLI inside this executor only');
+  expect(out).toContain('will not load these MCP tools');
+  expect(out).toContain('khala cloud status');
+  expect(out).not.toMatch(/restart or resume Codex/u);
 });
 
 it('refuses an unmanaged khala table and malformed hooks without writing or installing', async () => {

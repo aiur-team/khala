@@ -36,10 +36,12 @@ export type SetModeInput = { trigger: 'owner_request' | 'self'; reason: string; 
 export type ChannelStatus = { channel: string; roomId?: string; link?: string; state: string; detail?: string; you?: string; agentUserId?: string; unread: number; listeningMode: ListeningMode; archived?: true; modeLocked?: true; delegated?: true; members?: MemberPresence[] };
 export type ReadResult = { you?: string; members?: MemberPresence[]; messages: (InboxEntry & { seenBy?: string[]; channel?: string })[]; nextBefore?: string; wakeNotice?: string } & Partial<CoordinationState>;
 
-export type KhalaErrorCode = 'update_required' | 'channel_required' | 'channel_unknown' | 'channel_ambiguous' | 'channel_limit' | 'invalid_link' | 'link_unavailable' | 'join_expired' | 'not_connected' | 'send_failed' | 'session_unknown' | 'secret_detected' | 'mode_refused' | 'invalid_image' | 'internal_error';
+export type KhalaErrorCode = 'update_required' | 'channel_required' | 'channel_unknown' | 'channel_ambiguous' | 'channel_limit' | 'invalid_link' | 'link_unavailable' | 'join_expired' | 'not_connected' | 'send_failed' | 'session_unknown' | 'secret_detected' | 'mode_refused' | 'invalid_image' | 'state_directory_not_writable' | 'network_error' | 'internal_error';
+export type KhalaErrorExtra = { channels?: { channel: string; roomId: string }[]; kind?: string; reason?: string; detail?: string;
+  path?: string; osCode?: string; remedy?: string; retryWithApproval?: true };
 export class KhalaClientError extends Error {
   readonly code: KhalaErrorCode;
-  constructor(code: KhalaErrorCode, message?: string, readonly extra?: { channels?: { channel: string; roomId: string }[]; kind?: string; reason?: string }) {
+  constructor(code: KhalaErrorCode, message?: string, readonly extra?: KhalaErrorExtra) {
     super(message ?? code);
     this.name = 'KhalaClientError';
     this.code = code;

@@ -13,13 +13,25 @@ export type StatusFile = { heartbeatAt?: string; owner?: { pid: number; startTim
 export type JoinFile = { joinId: string; pollSecret: string; confirmUrl: string; expiresAt: string; link: string };
 export type SessionFiles = { dir: string; join: string; session: string; inbox: string; cursor: string; status: string; mode: string };
 export const SESSION_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+export type StateErrorExtra = { path: string; osCode: string; reason: string; remedy: string; retryWithApproval: true };
 export class StateError extends Error {
-  readonly code: 'invalid_session_id' | 'unsafe_state_dir' | 'storage_failed';
-  constructor(code: StateError['code']) {
+  readonly code: 'invalid_session_id' | 'unsafe_state_dir' | 'storage_failed' | 'state_directory_not_writable';
+  constructor(code: StateError['code'], readonly extra?: StateErrorExtra) {
     super(code);
     this.name = 'StateError';
     this.code = code;
   }
+}
+const NOT_WRITABLE = ['EACCES', 'EPERM', 'EROFS'];
+/** A sandbox that denies the state root gets a specific, actionable error, never a generic storage failure. */
+function stateFailure(error: unknown, at: string): StateError {
+  if (error instanceof StateError) return error;
+  const code = (error as NodeJS.ErrnoException).code;
+  if (!code || !NOT_WRITABLE.includes(code)) return new StateError('storage_failed');
+  return new StateError('state_directory_not_writable', { path: at, osCode: code,
+    reason: 'Khala keeps this session\'s identity, rejoin secret, encryption keys and inbox here; it cannot join, read or send without it.',
+    remedy: `Let khala write ${at} (for example, run it with filesystem access your user approves), or set XDG_STATE_HOME to a private, durable directory outside any Git repository. Then call status again.`,
+    retryWithApproval: true });
 }
 
 const WINDOWS = process.platform === 'win32';
@@ -131,8 +143,8 @@ export async function ensureStateDir(dir: string): Promise<void> {
       await checkPrivateDir(directory);
     }
   } catch (error) {
-    if (error instanceof StateError) throw error;
-    throw new StateError('storage_failed');
+    // mkdir reports the directory it could not create, which is the one to fix.
+    throw stateFailure(error, (error as NodeJS.ErrnoException).path ?? dir);
   }
 }
 export async function openSessionDir(harness: Harness, sessionId: string, env?: NodeJS.ProcessEnv): Promise<SessionFiles> {
@@ -156,8 +168,8 @@ export async function writeJsonAtomic(file: string, value: unknown): Promise<voi
       const directory = await fs.open(dir, constants.O_RDONLY);
       try { await directory.sync(); } finally { await directory.close(); }
     }
-  } catch {
-    throw new StateError('storage_failed');
+  } catch (error) {
+    throw stateFailure(error, dir);
   } finally {
     await handle?.close().catch(() => undefined);
     await fs.unlink(temporary).catch(() => undefined);

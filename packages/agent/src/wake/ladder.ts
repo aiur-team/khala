@@ -39,11 +39,14 @@ export function createWakeLadder(deps: WakeLadderDeps): WakeLadder & { poll(): P
   let again = false;
   let inFlight: Promise<void> | undefined;
   // Diagnostics must not turn a timer callback into an unhandled rejection.
-  const warn = (warning: string, status?: string) => {
-    try { stderr(JSON.stringify({ ok: false, warning, ...(status ? { status } : {}) }) + '\n'); }
+  const warn = (warning: string, fields: Record<string, string> = {}) => {
+    try { stderr(JSON.stringify({ ok: false, warning, ...fields }) + '\n'); }
     catch { /* A closed diagnostic stream does not stop cleanup. */ }
   };
+  // Which step failed: wake state I/O, probing whether a driver is available, or a configured driver's wake.
+  let stage: 'state' | 'driver_probe' | 'driver_wake' = 'state';
   const evaluate = async () => {
+    stage = 'state';
     try {
       const verificationCtx: WakeDriverContext = { files: deps.files, harness: deps.harness, sessionId: deps.sessionId, env: deps.env ?? process.env, signal: controller.signal, now: now() };
       for (const driver of deps.drivers) await driver.verify?.(verificationCtx);
@@ -113,7 +116,9 @@ export function createWakeLadder(deps: WakeLadderDeps): WakeLadder & { poll(): P
       }
       if (stopped) return;
       const ctx: WakeDriverContext = { files: deps.files, harness: deps.harness, sessionId: deps.sessionId, env: deps.env ?? process.env, signal: controller.signal, now: at };
+      stage = 'driver_probe';
       const driver = await chooseWakeDriver(deps.drivers, ctx, activity);
+      stage = 'state';
       if (!driver || stopped) return;
       const stillEligible = async () => {
         if (stopped) return false;
@@ -139,13 +144,20 @@ export function createWakeLadder(deps: WakeLadderDeps): WakeLadder & { poll(): P
       if (stopped) return;
       pending = { at: attemptAt };
       wakesAtCount.set(budgetKey, wakes + 1);
+      stage = 'driver_wake';
       const result = await driver.wake({ ...ctx, now: attemptAt }, wakeLine(nonce));
+      stage = 'state';
       if (result === 'skipped') {
         if (driver.verification !== 'none') await cancelAttempt(deps.files.dir, nonce);
         pending = undefined;
         wakesAtCount.set(budgetKey, wakes);
       }
-    } catch { warn(`${deps.warningPrefix ?? 'wake'}_waker_error`); }
+    } catch (error) {
+      // Content-free: a fixed stage and a fixed error code, never a message, body or path.
+      const raw = (error as { code?: unknown } | null)?.code;
+      const code = typeof raw === 'string' && /^[A-Za-z][A-Za-z0-9_]{1,63}$/u.test(raw) ? raw : undefined;
+      warn(`${deps.warningPrefix ?? 'wake'}_waker_error`, { stage, ...(code ? { code } : {}) });
+    }
   };
   const notify = () => {
     if (stopped) return;

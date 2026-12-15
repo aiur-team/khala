@@ -165,9 +165,19 @@ it('runs exactly one coalesced reevaluation after an in-flight queue settles', a
 });
 it('reports content-free errors and continues after a storage failure', async () => {
   await fs.mkdir(files.inbox); start(); await vi.waitFor(() => expect(diagnostics.length).toBeGreaterThan(0));
-  expect(diagnostics.every(line => line === '{"ok":false,"warning":"codex_waker_error"}\n')).toBe(true);
+  expect(diagnostics.every(line => line === '{"ok":false,"warning":"codex_waker_error","stage":"state","code":"storage_failed"}\n')).toBe(true);
   expect(diagnostics.length).toBeGreaterThan(0);
   await fs.rmdir(files.inbox); await append('1'); await activity('idle'); await vi.waitFor(() => expect(run).toHaveResolvedTimes(1));
+});
+it('names a failed configured driver separately and leaves the message unread', async () => {
+  const { readCursor, unreadCounts } = await import('../inbox');
+  await append('1'); await activity('idle');
+  const before = await readCursor(files);
+  run.mockRejectedValueOnce(Object.assign(new Error('BODYMARK token'), { code: 'ECONNREFUSED' }));
+  start(); await vi.waitFor(() => expect(diagnostics).toContain('{"ok":false,"warning":"codex_waker_error","stage":"driver_wake","code":"ECONNREFUSED"}\n'));
+  expect(diagnostics.join('')).not.toMatch(/BODYMARK|LABELMARK|token/u);
+  expect(await readCursor(files)).toEqual(before);
+  expect(await unreadCounts(files)).toEqual({ total: 1, messages: 1 });
 });
 it.each([false, true])('disables queue after two unverified wakes; terminal consent=%s', async consent => {
   const env = { XDG_STATE_HOME: root };

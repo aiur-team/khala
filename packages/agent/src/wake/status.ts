@@ -3,6 +3,7 @@ import { nativeWakeInstallation } from './installation';
 import { antigravityRegisterCommand } from './antigravity-registration';
 import { HARNESS_REGISTRY } from '@khala/contracts/m1/harness';
 import { adapterFor } from '../harness';
+import { CODEX_CLOUD_POLL, isManagedCodexCloud } from '../codex-cloud';
 import { filesForDir, readStateFile, stateRoot, type SessionFiles } from '../state';
 import { readWakeSettings, readWakeState } from './shared';
 import type { WakeDriver } from './driver';
@@ -53,6 +54,8 @@ export const WAKE_STATES = {
   disabled_after_failures: { reason: 'Idle wake was disabled after two unverified wakes.', remedy: 'khala wake on --driver <d>' },
   lapsed: { reason: 'The Claude watcher passed its deadline; any prompt re-arms it.', remedy: 'Send any prompt to re-arm the watcher.' },
   none_by_design: { reason: 'The generic tier has no idle wake by design.', remedy: '' },
+  // khala-terminology-allow: names the Codex Cloud chat surface, not a Khala channel
+  unsupported_managed_cloud: { reason: 'Khala cannot start a turn in an idle managed Codex Cloud chat, and the Codex CLI hooks the installer wrote in the executor do not reach it. New messages stay unread until you read them.', remedy: `Poll: ${CODEX_CLOUD_POLL}` },
 } as const;
 export type WakeStateName = keyof typeof WAKE_STATES;
 export type IdleWakeStatus = { driver: string; state: WakeStateName; reason: string; remedy?: string; note?: string };
@@ -78,6 +81,8 @@ function watcherAlive(pid: unknown): boolean {
 }
 export async function wakeStatus(harness: string, options: { env?: NodeJS.ProcessEnv; files?: SessionFiles; sessionId?: string } = {}): Promise<WakeStatusRow[]> {
   const env = options.env ?? process.env;
+  // A queue probe can succeed in the executor while nothing reaches the managed chat (#1469).
+  if (harness === 'codex' && isManagedCodexCloud(env)) return wakeDrivers(harness).map(driver => ({ harness, rung: driver.rung, ...wakeStatusText(driver.id, 'unsupported_managed_cloud') }));
   const settings = await readWakeSettings(stateRoot(env));
   const states = options.files ? await readWakeState(options.files.dir) : {};
   const drivers = wakeDrivers(harness);

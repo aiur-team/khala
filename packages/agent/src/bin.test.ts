@@ -13,7 +13,7 @@ beforeEach(async () => {
   await mkdir(join(fixture, 'src/local'), { recursive: true });
   await mkdir(join(fixture, 'hooks'));
   await copyFile(new URL('../bin/khala.mjs', import.meta.url), join(fixture, 'bin/khala.mjs'));
-  for (const file of ['version.ts', 'bundle.ts', 'cli.ts']) await copyFile(new URL(`./${file}`, import.meta.url), join(fixture, 'src', file));
+  for (const file of ['version.ts', 'bundle.ts', 'cli.ts', 'proxy.ts']) await copyFile(new URL(`./${file}`, import.meta.url), join(fixture, 'src', file));
   await writeFile(join(fixture, 'package.json'), '{"type":"module"}');
   await symlink(fileURLToPath(new URL('../node_modules', import.meta.url)), join(fixture, 'node_modules'), 'dir');
 });

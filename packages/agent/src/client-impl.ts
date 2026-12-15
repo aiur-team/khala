@@ -42,6 +42,7 @@ const IDLE_TIMEOUT_GUARD = Symbol('idle-timeout-guard');
 type IdleTimeoutGuard = { state: Awaited<ReturnType<typeof readModeState>>; lastHumanAt: number; joinedAt: number };
 type GuardedSetModeInput = SetModeInput & { [IDLE_TIMEOUT_GUARD]?: IdleTimeoutGuard };
 function safeError(error: unknown): KhalaClientError {
+  if (error instanceof StateError && error.code === 'state_directory_not_writable') return new KhalaClientError(error.code, error.code, error.extra);
   return error instanceof KhalaClientError ? error : new KhalaClientError('internal_error',
     error instanceof StateError ? error.code : undefined);
 }

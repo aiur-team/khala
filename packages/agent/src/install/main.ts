@@ -17,6 +17,7 @@ import { geminiPaths, installGemini } from './gemini';
 import { opencodePaths, installOpenCode, opencodePluginPublished } from './opencode';
 import { ManagedFiles, formatJson, jsonFormat, readManaged, textFormat } from './managed-file';
 import { stateRoot } from '../state';
+import { CODEX_CLOUD_INSTALL_NOTICE, isManagedCodexCloud } from '../codex-cloud';
 import { installedLauncher } from './launcher';
 
 export const MCP_MARKER = '# Khala MCP server, managed by `khala install codex`';
@@ -376,7 +377,10 @@ export async function runCodexInstall(flags: readonly string[], deps: InstallDep
     stdout(`removed the Khala MCP server and hooks from ${codexHome}; delete ${prefix} to remove the CLI`);
   } else {
     stdout(`configured ${tomlFile} and ${hooksFile}`);
-    stdout('restart or resume Codex, then trust the three Khala hooks in "Hooks need review"');
+    if (isManagedCodexCloud(env)) {
+      // Heuristic detection (see codex-cloud.ts); without the signals this stays the Codex CLI message.
+      for (const line of CODEX_CLOUD_INSTALL_NOTICE) stdout(line);
+    } else stdout('restart or resume Codex, then trust the three Khala hooks in "Hooks need review"');
   }
   return 0;
 }
