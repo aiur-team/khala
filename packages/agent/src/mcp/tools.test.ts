@@ -110,6 +110,16 @@ describe('seven Khala tools through stdio', () => {
     const { responses } = await exchange([call(name, args)], null);
     expect(responses[0].result).toMatchObject({ isError: true, structuredContent: { error: 'session_unknown' } });
   });
+  it('returns state_directory_not_writable and network_error with their guidance, never internal_error', async () => {
+    const { StateError } = await import('../state');
+    const extra = { path: '/home/agent/.local/state/khala', osCode: 'EACCES', reason: 'r', remedy: 'm', retryWithApproval: true as const };
+    const client = fake();
+    client.status = vi.fn(async () => { throw new StateError('state_directory_not_writable', extra); });
+    client.join = vi.fn(async () => { throw new KhalaClientError('network_error', 'network', { detail: 'network', osCode: 'ECONNREFUSED' }); });
+    const { responses } = await exchange([call('status'), call('join', { link })], client);
+    expect(responses.map(response => response.result.structuredContent)).toEqual([
+      { ...extra, error: 'state_directory_not_writable' }, { detail: 'network', osCode: 'ECONNREFUSED', error: 'network_error' }]);
+  });
   it('only exposes allowlisted error codes', () => {
     expect(errorCode({ code: 'send_failed' })).toBe('send_failed');
     for (const error of [null, 'send_failed', { code: 1 }, { code: 'token=abc' }]) expect(errorCode(error)).toBe('internal_error');

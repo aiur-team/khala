@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as proc from '../harness/proc';
@@ -154,6 +154,28 @@ describe('MCP command lifecycle', () => {
       expect(result.stderr).not.toContain('sensitive-private-error');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 10_000);
+  it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)('managed Codex Cloud over one-shot stdio: specific state error, unsupported wake, clean EOF', () => {
+    const home = mkdtempSync(path.join(os.tmpdir(), 'khala-mcp-cloud-'));
+    const locked = path.join(home, 'locked');
+    mkdirSync(locked, { mode: 0o500 });
+    const env = { ...process.env, HOME: home, CODEX_HOME: path.join(home, '.codex'), PATH: '', CODEX_CI: '1', CODEX_ENVIRONMENT_ID: 'env-test', CODEX_THREAD_ID: 'thread-cloud' };
+    const input = [{ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 't', version: '1' } } },
+      { jsonrpc: '2.0', method: 'notifications/initialized' }, { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }, { ...call('status'), id: 2 }]
+      .map(message => JSON.stringify(message) + '\n').join('');
+    try {
+      const denied = spawnSync(process.execPath, ['bin/khala.mjs', 'mcp', '--harness', 'codex'], { env: { ...env, XDG_STATE_HOME: locked }, encoding: 'utf8', input, timeout: 8000 });
+      const responses = denied.stdout.trim().split('\n').map(line => JSON.parse(line));
+      expect(responses.map(response => response.id)).toEqual([0, 1, 2]);
+      expect(responses[1].result.tools).toHaveLength(7);
+      expect(responses[2].result.structuredContent).toMatchObject({ error: 'state_directory_not_writable', path: path.join(locked, 'khala'), osCode: 'EACCES', retryWithApproval: true });
+      expect(denied.stderr).toBe('');
+      expect(denied.status).toBe(0);
+      const ok = spawnSync(process.execPath, ['bin/khala.mjs', 'mcp', '--harness', 'codex'], { env: { ...env, XDG_STATE_HOME: home }, encoding: 'utf8', input, timeout: 8000 });
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(ok.stderr).toBe('');
+      expect(JSON.parse(ok.stdout.trim().split('\n')[2]!).result.structuredContent).toMatchObject({ state: 'idle', channels: [], idleWake: { state: 'unsupported_managed_cloud' } });
+    } finally { chmodSync(locked, 0o700); rmSync(home, { recursive: true, force: true }); }
+  }, 20_000);
   it('exports the C12 entry and serves the real client through the untouched bin', () => {
     expect(typeof main).toBe('function');
     const stateHome = mkdtempSync(path.join(os.tmpdir(), 'khala-mcp-main-'));

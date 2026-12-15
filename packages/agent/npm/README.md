@@ -26,6 +26,10 @@ This installs the CLI under `~/.local/share/khala/npm`, adds `[mcp_servers.khala
 Codex and trust the three Khala hooks under **Hooks need review**. Undo with
 `npx -y khala-cli install codex --uninstall`.
 
+In a managed Codex Cloud chat this configures only the Codex CLI inside the executor; the chat
+does not load those tools. Use `khala cloud` there instead: see
+[Codex Cloud](https://github.com/aiur-team/khala/blob/main/packages/agent/README.md#codex-cloud).
+
 ## Cursor (macOS, Linux, Windows)
 
 ```sh

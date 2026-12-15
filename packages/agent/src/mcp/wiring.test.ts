@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
@@ -53,6 +53,29 @@ describe('real MCP client wiring', () => {
       expect(await client.status()).toEqual({ state: 'idle', unread: 0, listeningMode: 'sync',
         idleWake: { driver: harness === 'codex' ? 'queue' : 'watcher', state: 'unavailable', reason: 'Wake status is unavailable.' } });
     } finally { await client.close(); }
+  });
+
+  it('in managed Codex Cloud, starts no waker and reports unsupported wake with the polling path (#1469)', async () => {
+    const env = { ...await environment(), CODEX_CI: '1', CODEX_ENVIRONMENT_ID: 'env-test' };
+    const createWaker = vi.fn(() => ({ notify: vi.fn(), stop: vi.fn(async () => {}) }));
+    const client = createRealClientFactory(env, { createClient: () => createPlaceholderClient(), createWaker })({ harness: 'codex', sessionId: 'thread-1' });
+    try {
+      expect(createWaker).not.toHaveBeenCalled();
+      const status = await client.status();
+      expect(status).toMatchObject({ state: 'idle', idleWake: { driver: 'queue', state: 'unsupported_managed_cloud', remedy: expect.stringContaining('khala cloud read') } });
+      expect(status.idleWake?.reason).toContain('stay unread');
+    } finally { await client.close(); }
+  });
+
+  it.runIf(process.platform !== 'win32' && process.getuid?.() !== 0)('fails status with state_directory_not_writable and still closes cleanly', async () => {
+    const env = await environment();
+    const locked = path.join(env.XDG_STATE_HOME, 'locked');
+    await mkdir(locked, { mode: 0o500 });
+    const client = createRealClientFactory({ ...env, XDG_STATE_HOME: locked }, { createClient: () => createPlaceholderClient() })({ harness: 'codex', sessionId: 'thread-1' });
+    try {
+      await expect(client.status()).rejects.toMatchObject({ code: 'state_directory_not_writable', extra: { path: path.join(locked, 'khala') } });
+      await expect(client.close()).resolves.toBeUndefined();
+    } finally { await chmod(locked, 0o700); }
   });
 
   it('wires the Claude watcher and terminal ladder to inbox notifications', async () => {

@@ -88,9 +88,12 @@ it.each([
 });
 it('sanitizes network errors on both POSTs without retrying', async () => {
   const requestDeps = fake(new Error('ps_9f syt_x r1'));
-  await rejects(requestJoin(input, requestDeps), 'internal_error', 'network');
+  await rejects(requestJoin(input, requestDeps), 'network_error', 'network');
   const readyDeps = fake(new Error('ps_9f syt_x r1'));
-  await rejects(reportReady(session, readyDeps), 'internal_error', 'network');
+  await rejects(reportReady(session, readyDeps), 'network_error', 'network');
+  const refused = await requestJoin(input, fake(Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED', message: 'ps_9f' } }))).catch(error => error);
+  expect(refused.extra).toMatchObject({ detail: 'network', osCode: 'ECONNREFUSED' });
+  expect(JSON.stringify(refused.extra)).not.toContain('ps_9f');
   expect(requestDeps.calls).toHaveLength(1);
   expect(readyDeps.calls).toHaveLength(1);
 });

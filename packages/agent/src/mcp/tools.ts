@@ -7,18 +7,24 @@ import { LISTENING_MODES, type ListeningMode } from '@khala/contracts/m1/listeni
 import { harnessInfo } from '@khala/contracts/m1/harness';
 import { detectSecret } from '@khala/contracts/m1/secrets';
 import { KhalaClientError, type KhalaAgentClient, type KhalaErrorCode } from '../client';
+import { StateError } from '../state';
 import { failure, hasOnly, success, toolError, type McpTool, type McpToolDefinition } from './tool';
 
 export type ClientLookup = (meta: Readonly<Record<string, unknown>> | undefined) => KhalaAgentClient | null | Promise<KhalaAgentClient | null>;
 
 const ERROR_CODES: readonly KhalaErrorCode[] = [
-  'update_required', 'channel_required', 'channel_unknown', 'channel_ambiguous', 'channel_limit', 'invalid_link', 'link_unavailable', 'join_expired', 'not_connected', 'send_failed', 'session_unknown', 'secret_detected', 'mode_refused', 'invalid_image', 'internal_error',
+  'update_required', 'channel_required', 'channel_unknown', 'channel_ambiguous', 'channel_limit', 'invalid_link', 'link_unavailable', 'join_expired', 'not_connected', 'send_failed', 'session_unknown', 'secret_detected', 'mode_refused', 'invalid_image', 'state_directory_not_writable', 'network_error', 'internal_error',
 ];
 
 export function errorCode(error: unknown): KhalaErrorCode {
   if (typeof error !== 'object' || error === null || !('code' in error)) return 'internal_error';
   const code = error.code;
   return typeof code === 'string' && ERROR_CODES.includes(code as KhalaErrorCode) ? code as KhalaErrorCode : 'internal_error';
+}
+
+function errorExtra(error: unknown, code: KhalaErrorCode): Readonly<Record<string, unknown>> | undefined {
+  if (error instanceof KhalaClientError) return { ...error.extra, ...(code === 'update_required' ? { message: error.message } : {}) };
+  return error instanceof StateError ? error.extra : undefined;
 }
 
 /** E2EE: the server cannot see message bodies, so refuse secrets here before encrypting. */
@@ -55,9 +61,7 @@ export function createKhalaTools(input: { harness: Harness; clientFor: ClientLoo
           return success(context.id, { content: [{ type: 'text', text: render(structuredContent) }], structuredContent });
         } catch (error) {
           const code = errorCode(error);
-          const extra = error instanceof KhalaClientError
-            ? { ...error.extra, ...(code === 'update_required' ? { message: error.message } : {}) } : undefined;
-          return success(context.id, toolError(code, extra));
+          return success(context.id, toolError(code, errorExtra(error, code)));
         }
       },
     };
@@ -174,9 +178,7 @@ export function createKhalaTools(input: { harness: Harness; clientFor: ClientLoo
           return success(context.id, { content: [{ type: 'text', text: `Posted channel event: ${resolved.content.body}` }], structuredContent: sent });
         } catch (error) {
           const code = errorCode(error);
-          const extra = error instanceof KhalaClientError
-            ? { ...error.extra, ...(code === 'update_required' ? { message: error.message } : {}) } : undefined;
-          return success(context.id, toolError(code, extra));
+          return success(context.id, toolError(code, errorExtra(error, code)));
         }
       },
     },

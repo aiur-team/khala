@@ -10,7 +10,8 @@ const found = relative => {
   return existsSync(url) ? () => import(url.href) : undefined;
 };
 const { runCli } = await import('../src/cli.ts');
-process.exitCode = await runCli(process.argv.slice(2), {
+const { applyEnvProxy } = await import('../src/proxy.ts');
+process.exitCode = await applyEnvProxy() ?? await runCli(process.argv.slice(2), {
   mcp: () => found('../src/mcp/main.ts'),
   watch: () => found('../src/watch.ts'),
   local: () => found('../src/local/cli.ts'),

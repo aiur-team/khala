@@ -9,7 +9,7 @@ import { runMcpServer } from './server';
 import { resolveHarness, resolveSession } from './session-id';
 import { createKhalaTools } from './tools';
 import { createRealClientFactory } from './wiring';
-import { readStatus, sessionFiles } from '../state';
+import { readStatus, sessionFiles, StateError } from '../state';
 import { supersededHere } from '../folder-agent';
 import { adapterFor } from '../harness';
 import type { ResolvedSession } from '../harness/session-sources';
@@ -114,10 +114,15 @@ export default async function main(argv: readonly string[]): Promise<number> {
             (async () => {
               await client.close();
               const files = sessionFiles(input.harness, input.sessionId, process.env);
-              const status = await readStatus(files);
+              const status = await readStatus(files).catch((error: unknown) => {
+                if (error instanceof StateError && error.code === 'state_directory_not_writable') return null;
+                throw error;
+              });
+              // No status was ever written: this process never started a session, so stdin EOF is clean.
+              if (status === null) return;
               // A newer session in this folder took the agent over; its status is not ours to check.
               if (input.harness === 'claude' && await supersededHere(files.dir)) return;
-              if (status?.state !== 'disconnected' || status.detail !== 'closed') throw new Error('cleanup_not_closed');
+              if (status.state !== 'disconnected' || status.detail !== 'closed') throw new Error('cleanup_not_closed');
             })(),
             new Promise<never>((_resolve, reject) => {
               timer = setTimeout(() => reject(new Error('cleanup_timeout')), 5000);
