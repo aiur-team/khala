@@ -1125,6 +1125,7 @@ export function createMatrixBrowserPorts(input: Readonly<{
   const runtime = new MatrixRuntime(() => device, input.participants);
   const typingSent = new Map<string, number>();
   const archiveMigrations = new Set<string>();
+  let lastIndex: Readonly<{ active: unknown; key: string; value: readonly ConversationSummary[] }> | null = null;
   /** The viewer's own agents joined to `roomId`, by the control server's mapping; null when it is unavailable. */
   const ownAgents = async (active: ActiveClient, roomId: string): Promise<readonly string[] | null> => {
     const session = participantSession(active);
@@ -1212,7 +1213,13 @@ export function createMatrixBrowserPorts(input: Readonly<{
       const view = device.current();
       if (!active || active.principal.ownerId !== ownerId || view.state !== 'ready' || view.generation !== generation || active.generation !== generation) return null;
       migrateLegacyArchives(active.client, archiveMigrations, roomId => ownAgents(active, roomId));
-      try { return projectJoinedEncryptedRooms(active.client, input.limits); } catch { return null; }
+      try {
+        // Most sync, receipt and timeline events leave every summary unchanged; the same array lets subscribers skip a render.
+        const next = projectJoinedEncryptedRooms(active.client, input.limits);
+        const key = JSON.stringify(next);
+        if (lastIndex?.active !== active || lastIndex.key !== key) lastIndex = { active, key, value: next };
+        return lastIndex.value;
+      } catch { return null; }
     },
     subscribe(ownerId, generation, listener) {
       const active = runtime.active;
