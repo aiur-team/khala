@@ -17,5 +17,6 @@ process.exitCode = await applyEnvProxy() ?? await runCli(process.argv.slice(2), 
   local: () => found('../src/local/cli.ts'),
   install: () => found('../src/install/main.ts'),
   wake: () => found('../src/wake/cli.ts'),
+  cloud: () => found('../src/cloud.ts'),
   hook: name => found(`../hooks/${name}.ts`),
 });

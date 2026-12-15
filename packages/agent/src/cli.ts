@@ -15,12 +15,13 @@ export type CliModules = {
   watch(): Load<Main>;
   install(): Load<Main>;
   wake?(): Load<Main>;
+  cloud?(): Load<Main>;
   hook(name: string): Load<Hook>;
 };
 
 const HOOK_NAME = /^[a-z][a-z0-9-]{0,31}$/;
 const STDIN_CAP = 1024 * 1024;
-export const USAGE = 'usage: khala mcp | khala watch [--harness <id>] [--session <id>] | khala hook <name> | khala local <command> | khala install codex | khala install cursor | khala wake on|off|status [--driver <d>] [--harness <id>] [--json] | khala install copilot | khala install opencode | khala install gemini [--trust-tools] [--wake|--no-wake] [--uninstall] | khala install muse | khala install mcp --print [--harness <id>] | khala --version';
+export const USAGE = 'usage: khala mcp | khala watch [--harness <id>] [--session <id>] | khala hook <name> | khala local <command> | khala cloud status|join|read|send|event|leave|set-mode|stop | khala install codex | khala install cursor | khala wake on|off|status [--driver <d>] [--harness <id>] [--json] | khala install copilot | khala install opencode | khala install gemini [--trust-tools] [--wake|--no-wake] [--uninstall] | khala install muse | khala install mcp --print [--harness <id>] | khala --version';
 
 async function readStdin(): Promise<string> {
   if (process.stdin.isTTY) return '';
@@ -52,8 +53,8 @@ export async function runCli(argv: readonly string[], modules: CliModules): Prom
     try { return exitCode(await (await load()).default(rest)); }
     catch { console.error('khala: internal_error'); return 1; }
   }
-  if (cmd === 'local') {
-    const load = modules.local();
+  if (cmd === 'local' || cmd === 'cloud') {
+    const load = cmd === 'local' ? modules.local() : modules.cloud?.();
     if (!load) { console.log('{"error":"internal_error"}'); return 1; }
     try { return exitCode(await (await load()).default(rest)); }
     catch { console.log('{"error":"internal_error"}'); return 1; }

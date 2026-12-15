@@ -15,5 +15,6 @@ process.exitCode = await applyEnvProxy() ?? await runCli(process.argv.slice(2), 
   local: () => () => import('./local/cli'),
   install: () => () => import('./install/main'),
   wake: () => () => import('./wake/cli'),
+  cloud: () => () => import('./cloud'),
   hook: name => Object.hasOwn(hooks, name) ? hooks[name] : undefined,
 });
