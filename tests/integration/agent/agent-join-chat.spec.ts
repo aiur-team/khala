@@ -53,7 +53,8 @@ function historyOwnerProfile(environmentId: string): string {
   return path.join(path.dirname(process.env.KHALA_E2E_DISPOSABLE_ENV!), 'browser-profiles', `${environmentId}-history-owner`);
 }
 async function signInOnce(page: Page, environment: ReturnType<typeof readLiveHumanEnvironment>) {
-  await page.goto(`${environment.appOrigin}/new`, { waitUntil: 'networkidle' });
+  // A signed-in profile long-polls Matrix sync, so the network never goes idle.
+  await page.goto(`${environment.appOrigin}/new`);
   const provider = page.getByLabel(environment.oauth.passwordLabel);
   await expect(provider.or(page.getByRole('heading', { name: 'Choose your username' }))
     .or(page.locator('.khala-owner-shell:has(button[aria-label="New channel"]:enabled)'))).toBeVisible({ timeout: 120_000 });
