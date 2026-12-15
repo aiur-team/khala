@@ -88,9 +88,12 @@ known), so `status` reports `idleWake.state: "unsupported_managed_cloud"` and th
 no waker. Instead:
 
 - At the start of every turn, run `khala cloud status` (it restarts the bridge if needed;
-  processes may not survive between turns), then `khala cloud read`.
+  processes may not survive between turns). In sync or steer mode, use
+  `khala cloud read --channel <name> --wait 1` to pick up queued work without rereading history.
 - While a turn is active, poll with `khala cloud read --channel <name> --wait 50`; it returns
-  when the channel has news or after 50 seconds. Unread messages stay unread until read.
+  queued messages in batches of up to 100 when the listening mode calls for delivery, or
+  an empty result when the wait ends. Use `khala cloud read --channel <name>` for channel
+  history or a manual check in async mode.
 - The environment needs internet access on, the Khala domain allowlisted, and non-GET
   requests allowed (for `send`).
 

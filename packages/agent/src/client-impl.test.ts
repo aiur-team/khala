@@ -1004,7 +1004,7 @@ it('wait returns when its channel has news, consumes it, and delegates the chann
   await vi.waitFor(async () => expect(await readListeningMode(b)).toBe('mute'));
   f.controls[0]!.receive({ ...message('$for-A'), roomId: '!A:local' });
   f.controls[1]!.receive({ ...message('$for-B'), roomId: '!B:local' });
-  await expect(waiting).resolves.toMatchObject({ you: 'owner-Codex-1' });
+  await expect(waiting).resolves.toMatchObject({ you: 'owner-Codex-1', messages: [{ eventId: '$for-B' }] });
   expect((await unread(b)).entries).toEqual([]);
   expect((await unread(channelFiles(f.files, '!A:local'))).entries.map(entry => entry.eventId)).toEqual(['$for-A']);
   expect((await client.status()).channels).toEqual([
@@ -1027,6 +1027,25 @@ it('wait times out empty and never wakes for an async channel', async () => {
   expect(await client.read(10, undefined, 'A', { wait: 1 })).toEqual({ you: 'owner-Codex-0', messages: [] });
   expect((await unread(a)).entries).toHaveLength(1);
   await expect(client.read(10, undefined, undefined, { wait: 1 })).rejects.toMatchObject({ code: 'channel_required' });
+});
+
+it('wait drains queued messages in order without depending on a history request', async () => {
+  const f = await multiClient();
+  await f.join(0);
+  const a = channelFiles(f.files, '!A:local');
+  const control = f.controls[0]!;
+  control.session.history = vi.fn(async () => { throw new Error('history unavailable'); });
+  const ids = Array.from({ length: 101 }, (_, index) => `$queued-${index}`);
+  for (const id of ids) control.receive({ ...message(id), roomId: '!A:local' });
+  await vi.waitFor(async () => expect((await unread(a)).entries).toHaveLength(101));
+
+  const first = await client.read(30, undefined, 'A', { wait: 1 });
+  expect(first.messages.map(entry => entry.eventId)).toEqual(ids.slice(0, 100));
+  expect((await unread(a)).entries.map(entry => entry.eventId)).toEqual(ids.slice(100));
+  const second = await client.read(30, undefined, 'A', { wait: 1 });
+  expect(second.messages.map(entry => entry.eventId)).toEqual(ids.slice(100));
+  expect((await unread(a)).entries).toEqual([]);
+  expect(control.session.history).not.toHaveBeenCalled();
 });
 
 it('leaves only the selected channel and rejects stale callbacks and credentials', async () => {
