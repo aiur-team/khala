@@ -5,7 +5,7 @@ import type { ToolRegistry } from './registry';
 import { JSON_RPC_VERSION, failure, hasOnly, plainObject, success, toolError, type JsonRpcId, type JsonRpcResponse } from './tool';
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
-const MAX_FRAME_BYTES = 81_920;
+export const MAX_FRAME_BYTES = 81_920;
 
 export type McpServerOptions = Readonly<{
   input: Readable;
@@ -15,9 +15,17 @@ export type McpServerOptions = Readonly<{
   serverInfo?: Readonly<{ name: string; version: string }>;
 }>;
 
+export type McpMessageContext = Readonly<{
+  tools: ToolRegistry;
+  serverInfo?: Readonly<{ name: string; version: string }> | undefined;
+  /** Ignore unknown `initialize` params keys. HTTP only; stdio stays strict. */
+  lenientInitialize?: boolean | undefined;
+}>;
+
 type ServerContext = Readonly<{
   tools: ToolRegistry;
   serverInfo: Readonly<{ name: string; version: string }>;
+  lenientInitialize: boolean;
 }>;
 
 /**
@@ -26,7 +34,7 @@ type ServerContext = Readonly<{
  */
 export async function runMcpServer(options: McpServerOptions): Promise<void> {
   const { input, output, signal } = options;
-  const context: ServerContext = { tools: options.tools, serverInfo: options.serverInfo ?? { name: 'khala', version: KHALA_AGENT_VERSION } };
+  const context: McpMessageContext = { tools: options.tools, serverInfo: options.serverInfo };
   const decoder = new StringDecoder('utf8');
   let buffered = '';
   let discarding = false;
@@ -89,7 +97,7 @@ function waitCall(line: string): boolean {
 async function processLine(
   line: string,
   output: Writable,
-  context: ServerContext,
+  context: McpMessageContext,
   signal: AbortSignal | undefined,
 ): Promise<void> {
   let message: unknown;
@@ -100,9 +108,22 @@ async function processLine(
     return;
   }
 
+  const response = await handleMcpMessage(message, context);
+  if (response !== undefined) await writeResponse(output, response, signal);
+}
+
+/**
+ * Dispatches one parsed JSON-RPC message for any transport. Returns the
+ * response, or `undefined` for a notification (its tool call still runs).
+ */
+export async function handleMcpMessage(message: unknown, context: McpMessageContext): Promise<JsonRpcResponse | undefined> {
   const notification = plainObject(message) && !Object.hasOwn(message, 'id');
-  const response = await handleMessage(message, context, notification);
-  if (!notification) await writeResponse(output, response, signal);
+  const response = await handleMessage(message, {
+    tools: context.tools,
+    serverInfo: context.serverInfo ?? { name: 'khala', version: KHALA_AGENT_VERSION },
+    lenientInitialize: context.lenientInitialize === true,
+  }, notification);
+  return notification ? undefined : response;
 }
 
 async function handleMessage(
@@ -123,7 +144,7 @@ async function handleMessage(
 
   switch (message.method) {
     case 'initialize':
-      if (!validInitializeParams(params)) return failure(id, -32602, 'Invalid params');
+      if (!validInitializeParams(params, context.lenientInitialize)) return failure(id, -32602, 'Invalid params');
       return success(id, {
         protocolVersion: MCP_PROTOCOL_VERSION,
         capabilities: { tools: { listChanged: false } },
@@ -162,9 +183,9 @@ async function callTool(
   }
 }
 
-function validInitializeParams(value: unknown): value is { protocolVersion?: string } {
+function validInitializeParams(value: unknown, lenient: boolean): value is { protocolVersion?: string } {
   if (value === undefined) return true;
-  if (!plainObject(value) || !hasOnly(value, ['protocolVersion', 'capabilities', 'clientInfo'])) return false;
+  if (!plainObject(value) || (!lenient && !hasOnly(value, ['protocolVersion', 'capabilities', 'clientInfo']))) return false;
   if (Object.hasOwn(value, 'protocolVersion') && typeof value.protocolVersion !== 'string') return false;
   if (Object.hasOwn(value, 'capabilities') && !plainObject(value.capabilities)) return false;
   return !Object.hasOwn(value, 'clientInfo') || plainObject(value.clientInfo);
