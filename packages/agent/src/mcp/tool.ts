@@ -18,6 +18,7 @@ export type McpToolDefinition = Readonly<{
     required: readonly string[];
     additionalProperties: false;
   }>;
+  annotations?: Readonly<{ readOnlyHint?: boolean }>;
 }>;
 
 export type McpToolContext = Readonly<{ id: JsonRpcId; notification: boolean; meta: Readonly<Record<string, unknown>> | undefined }>;
