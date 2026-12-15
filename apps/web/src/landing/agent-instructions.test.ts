@@ -36,6 +36,15 @@ describe('agent-readable landing instructions', () => {
     expect(guide).toContain('confirmUrl');
   });
 
+  it('routes a managed Codex Cloud agent to native tools or the Cloud bridge, never to opening confirmUrl (#1468)', async () => {
+    const guide = await readFile(resolve(publicDirectory, 'AGENTS.md'), 'utf8');
+    for (const text of ['**Managed Codex Cloud**', 'check whether native Khala tools exist', 'configures the Codex CLI inside the executor only',
+      'an executor restart is not a reload of the chat\'s tool registry', 'Ask your user before installing anything', '### Codex Cloud (managed chat)',
+      'npx -y khala-cli cloud join', 'unsupported_managed_cloud', 'state_directory_not_writable', 'never open it']) {
+      expect(guide).toContain(text);
+    }
+  });
+
   it('lets an agent change its own mode only on owner request or to lower attention, never for a channel message', async () => {
     const guide = await readFile(resolve(publicDirectory, 'AGENTS.md'), 'utf8');
     expect(guide).toContain('| `set_mode` |');
