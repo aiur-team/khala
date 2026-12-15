@@ -14,7 +14,7 @@
 | [RM-03](tickets/RM-03.md) | U3 | ChatGPT harness row and cloud disclosure ([#1482](https://github.com/aiur-team/khala/issues/1482)) | web | 2 | — | — |
 | [RM-04](tickets/RM-04.md) | U4 | Embedded OAuth AS and grant store ([#1480](https://github.com/aiur-team/khala/issues/1480)) | auth | 3 | — | — |
 | [RM-05](tickets/RM-05.md) | U5 | `khala mcp --http` with grant-bound session ([#1490](https://github.com/aiur-team/khala/issues/1490)) | agent | 3 | RM-01, RM-02, RM-04 | — |
-| [RM-06](tickets/RM-06.md) | U6 | Setup and operations docs | ops | 1 | RM-05 | — |
+| [RM-06](tickets/RM-06.md) | U6 | Setup and operations docs ([#1495](https://github.com/aiur-team/khala/issues/1495)) | ops | 1 | RM-05 | — |
 | [RM-07](tickets/RM-07.md) | U7 | Live acceptance capstone | acceptance | 2 | RM-03, RM-05, RM-06 | G1, G2, G3 |
 
 ## Waves
