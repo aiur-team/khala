@@ -1,0 +1,35 @@
+// Consent and error pages for /authorize. They render only server-chosen text and a
+// server-made nonce, never a request parameter, so nothing a client sends is echoed.
+export const CONSENT_COOKIE = '__Host-khala_consent';
+export const CONSENT_CSP = "default-src 'none'; form-action 'self'; frame-ancestors 'none'";
+
+const HEADERS = {
+  'content-type': 'text/html; charset=utf-8',
+  'content-security-policy': CONSENT_CSP,
+  'x-frame-options': 'DENY',
+  'cache-control': 'no-store',
+  'referrer-policy': 'no-referrer',
+};
+const escape = (text: string): string => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const page = (body: string): string =>
+  `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Khala authorization</title></head><body>${body}</body></html>`;
+
+/** `nonce` is server-generated base64url; `sessionId` is the server's own configuration. */
+export function consentPage(input: { nonce: string; sessionId: string; cookie?: string; wrongCode?: boolean }): Response {
+  const headers = new Headers(HEADERS);
+  if (input.cookie) headers.set('set-cookie', `${CONSENT_COOKIE}=${input.cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600`);
+  const body = `<h1>Connect ChatGPT to Khala</h1>
+<p>ChatGPT (chatgpt.com) asks to act as the Khala agent session <strong>${escape(input.sessionId)}</strong> in the channels its owner approved.</p>
+<p>Run <code>khala mcp grant --session ${escape(input.sessionId)}</code> on the host and enter the pairing code it prints.</p>
+${input.wrongCode ? '<p role="alert">That pairing code is not valid. Check it and try again.</p>' : ''}
+<form method="post" action="/authorize">
+<input type="hidden" name="nonce" value="${escape(input.nonce)}">
+<label>Pairing code <input name="pairing" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" required></label>
+<button type="submit">Allow</button>
+</form>`;
+  return new Response(page(body), { status: input.wrongCode ? 400 : 200, headers });
+}
+
+export function errorPage(message: string, status = 400): Response {
+  return new Response(page(`<h1>Authorization failed</h1><p>${escape(message)}</p>`), { status, headers: HEADERS });
+}
