@@ -49,7 +49,7 @@ it('installs the pinned package and points Codex MCP and hooks at its stable bin
   expect((await fs.readdir(codex())).sort()).toEqual(['config.toml']);
 });
 
-it('tells a managed Codex Cloud executor that the chat will not load the tools, and points at the bridge', async () => {
+it('treats CODEX_CI=1 alone as a Codex CLI shell; tells a managed Codex Cloud executor (CODEX_ENVIRONMENT_ID) that the chat will not load the tools, and points at the bridge', async () => {
   expect(await run(['codex'])).toBe(0);
   expect(lines).toContain('restart or resume Codex, then trust the three Khala hooks in "Hooks need review"');
   lines = [];
