@@ -49,7 +49,7 @@ test('every signed-in device of one human reads new human and agent messages', a
     if (joined.structuredContent.state !== 'connected' && joined.structuredContent.autoConfirmed !== true) {
       await page.goto(joined.structuredContent.confirmUrl as string, { waitUntil: 'commit' });
       // The owner's own agent may confirm without a button.
-      await page.getByRole('button', { name: 'Confirm', exact: true }).click({ timeout: 15_000 }).catch(() => undefined);
+      await page.getByRole('button', { name: 'Approve', exact: true }).click({ timeout: 15_000 }).catch(() => undefined);
     }
     await expect.poll(async () => (await mcp.call('status', {})).structuredContent.state,
       { timeout: 120_000, intervals: [2000] }).toBe('connected');

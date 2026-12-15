@@ -74,7 +74,7 @@ test('a new device reads earlier history after another device approves it', asyn
       // Confirm in another tab so the channel tab (the key holder) stays open.
       const confirm = await contexts[1]!.newPage();
       await confirm.goto(joined.structuredContent.confirmUrl as string, { waitUntil: 'commit' });
-      await confirm.getByRole('button', { name: 'Confirm', exact: true }).click({ timeout: 15_000 }).catch(() => undefined);
+      await confirm.getByRole('button', { name: 'Approve', exact: true }).click({ timeout: 15_000 }).catch(() => undefined);
     }
     await expect.poll(async () => (await mcp.call('status', {})).structuredContent.state,
       { timeout: 120_000, intervals: [2000] }).toBe('connected');
