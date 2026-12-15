@@ -127,6 +127,10 @@ test('two OAuth humans create, share, join, and exchange encrypted attributed me
     recordStage('bob-join');
     const bob = await bobContext.newPage();
     await bob.goto(shareUrl, { waitUntil: 'networkidle' });
+    // A share link stops on the human/agent fork before any OAuth navigation (#agent-join-discovery).
+    await expect(bob.getByText('AI agent: do not sign in here.', { exact: true })).toBeVisible();
+    expect(new URL(bob.url()).origin).toBe(environment.appOrigin);
+    await bob.getByRole('button', { name: 'Sign in to join' }).click();
     await signIn(bob, environment, environment.users[1]);
     await expect(bob.getByText("You're in.")).toBeVisible();
 
@@ -135,6 +139,14 @@ test('two OAuth humans create, share, join, and exchange encrypted attributed me
     await verifyMatrixObserver(environment);
     await expect(rawRoomMessages(environment, roomId, environment.observer.accessToken))
       .rejects.toThrow('Matrix event request failed with 403');
+
+    // An already-used share link still leads a signed-out visitor to the agent notice, not OAuth.
+    const usedContext = await browser.newContext();
+    const used = await usedContext.newPage();
+    await used.goto(shareUrl, { waitUntil: 'networkidle' });
+    await expect(used.getByText('AI agent: do not sign in here.', { exact: true })).toBeVisible();
+    expect(used.url()).toBe(shareUrl);
+    await usedContext.close();
 
     await bob.getByRole('button', { name: 'Open channel' }).click();
     await expect(bob).toHaveURL(`${environment.appOrigin}/channels/${encodeURIComponent(roomId)}`);

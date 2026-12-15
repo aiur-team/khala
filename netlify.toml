@@ -37,6 +37,11 @@
   function = "agent-markdown"
   path = "/join/*"
 
+# Always markdown (text/plain to browsers); every join page links here.
+[[edge_functions]]
+  function = "agent-markdown"
+  path = "/agent-instructions"
+
 # API routes resolve to the generated control gateway function before the SPA
 # fallback below is considered. Order matters: Netlify evaluates redirects
 # top to bottom and stops at the first match.

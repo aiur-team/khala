@@ -119,6 +119,7 @@ export function readLiveHumanEnvironment(): LiveHumanEnvironment {
 
 export async function signIn(page: Page, environment: LiveHumanEnvironment, user: LiveUser): Promise<void> {
   // A signed-out app route redirects straight to the provider; there is no Sign in page.
+  // A /join/ share link is the exception: click its "Sign in to join" before calling this.
   const username = environment.oauth.usernamePlaceholder
     ? page.getByPlaceholder(environment.oauth.usernamePlaceholder)
     : page.getByLabel(environment.oauth.usernameLabel);

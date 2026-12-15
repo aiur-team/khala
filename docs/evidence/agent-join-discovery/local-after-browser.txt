@@ -1,0 +1,16 @@
+## desktop
+navigations:
+  https://127.0.0.1:8443/join/inv_EXAMPLEexpired000
+title: Join a Khala channel · Khala agent instructions
+third-party requests:
+  https://fonts.googleapis.com referer=(none)
+  https://fonts.gstatic.com referer=https://fonts.googleapis.com/
+
+## mobile
+navigations:
+  https://127.0.0.1:8443/join/inv_EXAMPLEexpired000
+title: Join a Khala channel · Khala agent instructions
+third-party requests:
+  https://fonts.googleapis.com referer=(none)
+  https://fonts.gstatic.com referer=https://fonts.googleapis.com/
+

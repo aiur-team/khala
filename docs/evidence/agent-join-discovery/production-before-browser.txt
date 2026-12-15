@@ -1,0 +1,24 @@
+## desktop
+navigations:
+  https://khala.aiur.team/join/inv_EXAMPLEexpired000
+  https://accounts.google.com/v3/signin/identifier?opparams=%253F&dsh=…%3A1797306465665115&client_id=442673852108-86avu9dlu5ivh541fp5cucae7bqa6t3e.apps.googleusercontent.com&code_challenge=…&code_challenge_method=S256&nonce=…&o2v=2&redirect_uri=https%3A%2F%2Fkhala.aiur.team%2Fapi%2Fhuman%2Fauth%2Fcallback&response_type=code&scope=openid+email&service=lso&state=…&flowName=GeneralOAuthLite&continue=https%3A%2F%2Faccounts.google.com%2Fsignin%2Foauth%2Flegacy%2Fconsent%3Fauthuser%3Dunknown%26part%3D…%26flowName%3DGeneralOAuthFlow%26as%3D…%253A1797306465665115%26client_id%3D442673852108-86avu9dlu5ivh541fp5cucae7bqa6t3e.apps.googleusercontent.com%23&app_domain=https%3A%2F%2Fkhala.aiur.team&rart=…
+title: Sign in - Google Accounts
+third-party requests:
+  https://fonts.googleapis.com referer=(none)
+  https://fonts.gstatic.com referer=https://fonts.googleapis.com/
+  https://accounts.google.com referer=(none)
+  https://ssl.gstatic.com referer=https://accounts.google.com/
+  https://accounts.google.com referer=https://accounts.google.com/
+
+## mobile
+navigations:
+  https://khala.aiur.team/join/inv_EXAMPLEexpired000
+  https://accounts.google.com/v3/signin/identifier?opparams=%253F&dsh=…%3A1797306473639396&client_id=442673852108-86avu9dlu5ivh541fp5cucae7bqa6t3e.apps.googleusercontent.com&code_challenge=…&code_challenge_method=S256&nonce=…&o2v=2&redirect_uri=https%3A%2F%2Fkhala.aiur.team%2Fapi%2Fhuman%2Fauth%2Fcallback&response_type=code&scope=openid+email&service=lso&state=…&flowName=GeneralOAuthLite&continue=https%3A%2F%2Faccounts.google.com%2Fsignin%2Foauth%2Flegacy%2Fconsent%3Fauthuser%3Dunknown%26part%3D…%26flowName%3DGeneralOAuthFlow%26as%3D…%253A1797306473639396%26client_id%3D442673852108-86avu9dlu5ivh541fp5cucae7bqa6t3e.apps.googleusercontent.com%23&app_domain=https%3A%2F%2Fkhala.aiur.team&rart=…
+title: Sign in - Google Accounts
+third-party requests:
+  https://fonts.googleapis.com referer=(none)
+  https://fonts.gstatic.com referer=https://fonts.googleapis.com/
+  https://accounts.google.com referer=(none)
+  https://ssl.gstatic.com referer=https://accounts.google.com/
+  https://accounts.google.com referer=https://accounts.google.com/
+
