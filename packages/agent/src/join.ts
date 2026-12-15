@@ -62,6 +62,21 @@ function networkError(error: unknown, origin: string): KhalaClientError {
     remedy: `Check that this machine can reach ${origin}. Behind a proxy, set HTTPS_PROXY (and NO_PROXY) in khala's environment; khala uses them automatically.` });
 }
 
+/** Same shape for the Matrix homeserver: only its origin and a fixed system code, found on a nested cause. */
+export function homeserverUnreachable(homeserver: string, error: unknown): KhalaClientError {
+  let origin = homeserver;
+  try { origin = new URL(homeserver).origin; } catch { /* keep as given */ }
+  let osCode: string | undefined;
+  // matrix-js-sdk wraps fetch's TypeError in a ConnectionError, so walk a few causes.
+  for (let cause = error, depth = 0; cause && depth < 4 && osCode === undefined; cause = (cause as { cause?: unknown }).cause, depth++) {
+    const code = (cause as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[A-Z][A-Z0-9_]{1,63}$/u.test(code)) osCode = code;
+  }
+  return new KhalaClientError('homeserver_unreachable', 'homeserver_unreachable', { detail: origin, ...(osCode ? { osCode } : {}),
+    // khala-terminology-allow: "chats" names ChatGPT's own conversations, not a Khala channel.
+    remedy: `This environment cannot reach ${origin}. Allow that host in the sandbox's network policy. ChatGPT chats cannot connect this way; use the remote Khala MCP (packages/agent/docs/install-chatgpt.md).` });
+}
+
 export async function requestJoin(input: { link: string; harness: HarnessId; label: string; sessionId?: string; rejoinSecret?: string; roomId?: string }, deps: FetchDeps = {}): Promise<AgentJoinCreated & { origin: string }> {
   const parsed = parseChannelLink(input.link);
   if (!parsed) throw new KhalaClientError('invalid_link', 'invalid_link');

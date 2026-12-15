@@ -176,14 +176,32 @@ async function serve(env: NodeJS.ProcessEnv): Promise<number> {
   process.stderr.write = ((chunk: string | Uint8Array) => { log(String(chunk)); return true; }) as typeof process.stderr.write;
   const socket = socketPath(thread.dir);
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.once(signal, () => { void request(socket, { tool: 'stop' }).catch(() => {}); });
-  await runCloudServer({ socket, log, start: () => {
-    const client = createRealClientFactory(env)({ harness: 'codex', sessionId: thread.sessionId, rejoinable: thread.rejoinable });
-    return { client, tools: createKhalaTools({ harness: 'codex', clientFor: () => client }) };
-  } });
+  let code = 0;
+  try {
+    await runCloudServer({ socket, log, start: () => {
+      const client = createRealClientFactory(env)({ harness: 'codex', sessionId: thread.sessionId, rejoinable: thread.rejoinable });
+      return { client, tools: createKhalaTools({ harness: 'codex', clientFor: () => client }) };
+    } });
+  } catch (error) {
+    log(JSON.stringify(bridgeFailure(error, socket)) + '\n');
+    code = 1;
+  }
   await new Promise(resolve => logFile.end(resolve));
   // SDK timers may linger after close; the session is already recorded closed.
-  setImmediate(() => process.exit(0));
-  return 0;
+  setImmediate(() => process.exit(code));
+  return code;
+}
+
+/** One fixed-shape log line: only a system code, never the message (it could carry an invite or token). */
+export function bridgeFailure(error: unknown, socket: string): Record<string, unknown> {
+  const raw = (error as { code?: unknown } | null)?.code;
+  const code = typeof raw === 'string' && /^[A-Z][A-Z0-9_]+$/u.test(raw) ? raw : undefined;
+  const length = Buffer.byteLength(socket);
+  if (length > (process.platform === 'darwin' ? 103 : 107)) {
+    return { ok: false, error: 'socket_path_too_long', ...(code ? { code } : {}), length,
+      hint: 'The bridge socket path exceeds the unix socket limit. Set XDG_STATE_HOME to a shorter private directory.' };
+  }
+  return { ok: false, error: 'bridge_failed', ...(code ? { code } : {}) };
 }
 
 export default async function main(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
@@ -203,8 +221,12 @@ export default async function main(argv: readonly string[], env: NodeJS.ProcessE
     const reply = await connect(socket, parsed, env, true);
     print(reply!.result);
     return reply!.isError ? 1 : 0;
-  } catch {
-    print({ error: 'bridge_unavailable', hint: `The Khala Cloud bridge did not start; see ${path.join(thread.dir, 'bridge.log')}.` });
+  } catch (error) {
+    // The client may hit the socket limit itself (EINVAL on connect) before any server writes a log.
+    const failure = bridgeFailure(error, socket);
+    const last = (await fs.readFile(path.join(thread.dir, 'bridge.log'), 'utf8').catch(() => '')).trim().split('\n').at(-1);
+    print({ error: 'bridge_unavailable', hint: `The Khala Cloud bridge did not start; see ${path.join(thread.dir, 'bridge.log')}.`,
+      ...(failure.error === 'socket_path_too_long' ? { reason: failure.error, remedy: failure.hint } : {}), ...(last ? { lastLog: redact(last) } : {}) });
     return 1;
   }
 }

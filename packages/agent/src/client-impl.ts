@@ -616,7 +616,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         const inviteTimeout = error instanceof Error && error.message === 'invite_timeout';
         const detail = failure.code === 'join_expired' ? 'join_expired' : inviteTimeout ? 'invite_timeout' : errorDetail(localStatus === undefined ? error : failure, failure.code);
         console.error(`khala: join_failed ${detail}${error instanceof Error ? ` (${error.name})` : ''}`);
-        attempt.failure = new KhalaClientError(failure.code, detail);
+        attempt.failure = new KhalaClientError(failure.code, detail, failure.extra);
         await cleanup(attempt, terminal.includes(failure.message));
         await setStatus(attempt, failure.code === 'join_expired' ? 'idle' : 'disconnected', detail);
         attempt.controller.abort();
