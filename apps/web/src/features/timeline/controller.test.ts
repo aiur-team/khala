@@ -425,6 +425,28 @@ describe('unavailable transcript entries', () => {
 });
 
 
+it('keeps unchanged items, rows and snapshots across republishes so memoized rows skip them', () => {
+  const fake = fakeChannelPort();
+  let emit!: (view: ChannelEntriesView) => void;
+  const controller = createTimelineController({ ...fake.port,
+    observeEntries: (_roomId, listener) => { emit = listener; return () => {}; },
+  }, roomId, { generation: 1 });
+  const publish = (entries: ChannelEntriesView['entries']) => emit({ roomId, room, generation: 1, snapshotRevision: 'r', entries });
+  publish([{ kind: 'message', item: item('$a', 'alice', 'one') }, { kind: 'message', item: item('$b', 'bob', 'two') }]);
+  const first = controller.getSnapshot();
+  // Equal content in fresh objects, as a Matrix republish or a receipt sync delivers it.
+  publish([{ kind: 'message', item: item('$a', 'alice', 'one') }, { kind: 'message', item: item('$b', 'bob', 'two') }]);
+  expect(controller.getSnapshot()).toBe(first);
+  publish([{ kind: 'message', item: item('$a', 'alice', 'one') }, { kind: 'message', item: item('$b', 'bob', 'edited') }]);
+  const edited = controller.getSnapshot();
+  expect(edited).not.toBe(first);
+  expect(edited.items[0]).toBe(first.items[0]);
+  expect(edited.rows?.[0]).toBe(first.rows?.[0]);
+  expect(edited.items[1]).not.toBe(first.items[1]);
+  expect(edited.items[1]?.content).toEqual({ v: 1, kind: 'text', body: 'edited' });
+  controller.dispose();
+});
+
 it('does not label encrypted history discovered by pagination as new messages', async () => {
   const fake = fakeChannelPort();
   let emit!: (view: ChannelEntriesView) => void;

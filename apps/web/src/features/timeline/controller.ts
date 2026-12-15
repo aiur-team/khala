@@ -10,6 +10,7 @@ import type { EventId, RoomId } from '@khala/contracts/messaging/ids';
 import type { ChannelMembership, ChannelSummary, ChannelPort, ChannelRejection, ChannelSnapshot, TimelineItem, TimelinePage } from '@khala/contracts/messaging/index';
 import { isCurrentGeneration, type OperationResult } from '@khala/contracts/messaging/outcomes';
 import type { TimelinePhase } from './model';
+import { sameList, sameValue } from './same-value';
 
 /** Opening a channel loads this many recent rows; older history pages in as the reader scrolls up. */
 export const HISTORY_PAGE_SIZE = 50;
@@ -42,6 +43,8 @@ export type TimelineData = Readonly<{
   newMessageCount: number;
   /** `null` until the first channel snapshot arrives. `revoked`/`left` means the viewer can no longer read or send live. */
   membership: ChannelMembership | null;
+  /** True until the first history page has settled; part of the snapshot so its end re-renders the screen. */
+  hydratingBacklog?: boolean;
 }>;
 
 export interface TimelineController {
@@ -103,18 +106,49 @@ export function createTimelineController(
     return cachedItems;
   }
 
+  // Structural sharing: an item or row equal to the one last published keeps its
+  // object, so memoized rows skip it and unchanged lists keep their identity.
+  let sharedItems = new Map<EventId, TimelineItem>();
+  let sharedRows = new Map<EventId, TimelineRow>();
+  function shareItems(items: readonly TimelineItem[]): TimelineItem[] {
+    const next = new Map<EventId, TimelineItem>();
+    const shared = items.map(item => {
+      const previous = sharedItems.get(item.ref.eventId);
+      const kept = previous !== undefined && sameValue(previous, item) ? previous : item;
+      next.set(item.ref.eventId, kept);
+      return kept;
+    });
+    sharedItems = next;
+    return shared;
+  }
+  function shareRows(rows: readonly TimelineRow[]): TimelineRow[] {
+    const next = new Map<EventId, TimelineRow>();
+    const shared = rows.map(row => {
+      const item = row.kind === 'message' ? sharedItems.get(row.item.ref.eventId) ?? row.item : null;
+      const previous = sharedRows.get(rowId(row));
+      const kept = previous !== undefined && (item ? previous.kind === 'message' && previous.item === item : sameValue(previous, row)) ? previous
+        : item ? { kind: 'message' as const, item } : row;
+      next.set(rowId(row), kept);
+      return kept;
+    });
+    sharedRows = next;
+    return shared;
+  }
+
   function getSnapshot(): TimelineData {
     if (!dataDirty && cachedData) return cachedData;
-    const items = mergedItems();
+    const items = sameList(cachedData?.items, shareItems(mergedItems()));
     const liveRows = recentRows;
     const liveIds = new Set(liveRows?.map(rowId));
     const olderById = new Map(older.map(item => [item.ref.eventId, item]));
-    const rows = liveRows === null ? items.map(item => ({ kind: 'message' as const, item }))
+    const rows = sameList(cachedData?.rows, shareRows(liveRows === null ? items.map(item => ({ kind: 'message' as const, item }))
       : [...older.filter(item => !liveIds.has(item.ref.eventId)).map(item => ({ kind: 'message' as const, item })), ...liveRows.map(row => {
         const decoded = row.kind === 'unavailable' ? olderById.get(row.eventId) : undefined;
         return decoded ? { kind: 'message' as const, item: decoded } : row;
-      })];
-    cachedData = { phase, items, rows, nextCursor, newMessageCount, membership };
+      })]));
+    const next = { phase, items, rows, nextCursor, newMessageCount, membership, hydratingBacklog };
+    // A republish that changed nothing (a receipt or presence sync) keeps the snapshot, so nothing renders.
+    if (!cachedData || !sameValue(cachedData, next, 1)) cachedData = next;
 
     dataDirty = false;
     return cachedData;

@@ -44,6 +44,88 @@ const rowOffset = (page: Page, id: string) => page.locator('.timeline__list').ev
   return row.getBoundingClientRect().top - list.getBoundingClientRect().top;
 }, id);
 
+/** Row renders, by event ID, while `action` and its background work run. */
+async function rowRendersDuring(page: Page, action: () => Promise<unknown>): Promise<Readonly<{ total: number; rows: Record<string, number>; commits: number; ms: number }>> {
+  const before = await page.evaluate(() => ({ rows: window.__timelineHarness.rowRenders(), commits: window.__timelineHarness.commits(), ms: window.__timelineHarness.renderMs() }));
+  await action();
+  await settle(page, 400);
+  const after = await page.evaluate(() => ({ rows: window.__timelineHarness.rowRenders(), commits: window.__timelineHarness.commits(), ms: window.__timelineHarness.renderMs() }));
+  const rows = Object.fromEntries(Object.entries(after.rows).flatMap(([id, count]) => count > (before.rows[id] ?? 0) ? [[id, count - (before.rows[id] ?? 0)]] : []));
+  return { total: Object.values(rows).reduce((sum, count) => sum + count, 0), rows, commits: after.commits - before.commits, ms: Math.round((after.ms - before.ms) * 10) / 10 };
+}
+
+async function withHarness(query: string, run: (page: Page) => Promise<void>): Promise<void> {
+  const outDir = await mkdtemp(join(tmpdir(), 'khala-timeline-renders-dist-'));
+  const chromiumProfileRoot = await mkdtemp(join('/tmp', 'khala-timeline-renders-profile-'));
+  let server: PreviewServer | undefined;
+  let browser: Browser | undefined;
+  try {
+    // The profiling build keeps `<Profiler>` counting commits in production mode.
+    await build({ root: harnessRoot, build: { outDir, emptyOutDir: true }, resolve: { alias: { 'react-dom/client': 'react-dom/profiling' } }, logLevel: 'error' });
+    server = await preview({ root: harnessRoot, build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
+    browser = await chromium.launch({
+      executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium',
+      headless: true,
+      args: ['--no-sandbox'],
+      env: { ...process.env, TMPDIR: chromiumProfileRoot },
+    });
+    const page = await browser.newPage({ viewport: { width: 1024, height: 500 } });
+    await page.goto(`${server.resolvedUrls!.local[0]!}${query}`);
+    await run(page);
+  } finally {
+    await browser?.close();
+    await server?.close();
+    await rm(outDir, { recursive: true, force: true });
+    await rm(chromiumProfileRoot, { recursive: true, force: true });
+  }
+}
+
+// A row renders only when its own data changes: opening draws each row about
+// once, and updates that do not touch a row (typing, receipts, presence,
+// scrolling) render none.
+test('Timeline rows render only when their own data changes', { timeout: 120_000 }, async () => {
+  await withHarness('?busy&matrix', async page => {
+    const opened = Date.now();
+    await page.locator('[data-event-id="busy_live"]').waitFor();
+    await page.waitForFunction(() => !window.__timelineHarness.hydratingBacklog());
+    await page.waitForTimeout(Math.max(0, 10_000 - (Date.now() - opened)));
+    const first10s = await page.evaluate(() => ({ renders: window.__timelineHarness.reviewRenderCalls(), commits: window.__timelineHarness.commits(), ms: Math.round(window.__timelineHarness.renderMs()) }));
+    const visible = await page.locator('[data-event-id^="busy_"]').count();
+    console.log(`first 10 s: ${first10s.renders} row renders for ${visible} rows, ${first10s.commits} commits, ${first10s.ms} ms rendering`);
+    // Each row once, plus a re-render when a late decrypt or a neighbour's run changes it.
+    // Before rows were memoized this was 1,123: every row on each of ~22 decrypt publishes.
+    assert.ok(first10s.renders <= visible * 1.5, `opening rendered rows ${first10s.renders} times for ${visible} rows`);
+
+    const edit = await rowRendersDuring(page, () => page.evaluate(() => window.__timelineHarness.editMessage('busy_live', 'Edited busy message.')));
+    console.log(`edit one row: ${edit.total} row renders, ${edit.commits} commits, ${edit.ms} ms`);
+    assert.deepEqual(Object.keys(edit.rows), ['busy_live'], 'an edit renders only the edited row');
+    assert.ok(edit.total <= 2);
+
+    // A new row renders, then pops in and settles; no other row renders.
+    const live = await rowRendersDuring(page, () => page.evaluate(() => window.__timelineHarness.pushLiveMessage('One more.')));
+    console.log(`live arrival: ${live.total} row renders, ${live.commits} commits, ${live.ms} ms`);
+    assert.deepEqual(Object.keys(live.rows).filter(id => !id.startsWith('live_')), [], `a live arrival rendered ${JSON.stringify(live.rows)}`);
+    assert.ok(live.total <= 3, `a live arrival rendered ${live.total} rows`);
+
+    const unrelated: Record<string, () => Promise<unknown>> = {
+      typing: () => page.evaluate(() => window.__timelineHarness.setTypers(['Bob'])),
+      'typing stops': () => page.evaluate(() => window.__timelineHarness.setTypers([])),
+      'receipts or presence': () => page.evaluate(() => window.__timelineHarness.rerenderParent()),
+      'unchanged republish': () => page.evaluate(() => window.__timelineHarness.emitUnchanged()),
+      composer: () => page.locator('textarea').pressSequentially('A draft'),
+      scroll: async () => {
+        await page.locator('.timeline__list').hover();
+        await page.mouse.wheel(0, -300);
+      },
+    };
+    for (const [name, action] of Object.entries(unrelated)) {
+      const result = await rowRendersDuring(page, action);
+      console.log(`${name}: ${result.total} row renders, ${result.commits} commits, ${result.ms} ms`);
+      assert.equal(result.total, 0, `${name} rendered rows ${JSON.stringify(result.rows)}`);
+    }
+  });
+});
+
 // A 500-message channel whose history pages, like Matrix, land in the live
 // timeline in batches and decrypt late. Run with the other browser specs.
 test('Long channels load a bounded window, stay pinned to latest and keep the reader in place', { timeout: 150_000 }, async () => {
