@@ -7,7 +7,7 @@
     { "id": "RM-02", "unit": "U2", "title": "Remote tool profile", "lane": "agent", "complexity": 2,
       "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
     { "id": "RM-03", "unit": "U3", "title": "ChatGPT harness row and cloud disclosure", "lane": "web", "complexity": 2,
-      "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
+      "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": 1482 },
     { "id": "RM-04", "unit": "U4", "title": "Embedded OAuth authorization server and grant store", "lane": "auth", "complexity": 3,
       "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
     { "id": "RM-05", "unit": "U5", "title": "khala mcp --http server with grant-bound session", "lane": "agent", "complexity": 3,

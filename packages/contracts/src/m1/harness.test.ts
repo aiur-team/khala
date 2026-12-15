@@ -16,9 +16,9 @@ describe('harness ids', () => {
 });
 
 describe('harness registry', () => {
-  it('contains the eleven planned rows with unique valid ids', () => {
+  it('contains the twelve planned rows with unique valid ids', () => {
     const ids = HARNESS_REGISTRY.map(row => row.id);
-    expect(ids).toEqual(['claude', 'codex', 'cursor', 'opencode', 'copilot', 'vscode', 'gemini', 'antigravity', 'qwen', 'muse', 'generic']);
+    expect(ids).toEqual(['claude', 'codex', 'cursor', 'opencode', 'copilot', 'vscode', 'gemini', 'antigravity', 'qwen', 'muse', 'chatgpt', 'generic']);
     expect(new Set(ids).size).toBe(ids.length);
     for (const id of ids) expect(HARNESS_ID.test(id)).toBe(true);
   });
@@ -29,7 +29,13 @@ describe('harness registry', () => {
   it('declares the spike-backed Antigravity hook and consent-gated wake capabilities', () => {
     expect(harnessInfo('antigravity')).toMatchObject({ steer: true, sync: true, idleWake: 'opt-in', registered: true });
   });
-  it.each(['generic'])('starts %s with capabilities off', id => {
+  it('returns the async-only ChatGPT row, the only cloud harness', () => {
+    expect(harnessInfo('chatgpt')).toEqual({ id: 'chatgpt', displayName: 'ChatGPT', modelName: 'ChatGPT', logoKey: null,
+      steer: false, sync: false, idleWake: 'none', registered: true, cloud: true });
+    expect(HARNESS_REGISTRY.filter(row => 'cloud' in row).map(row => row.id)).toEqual(['chatgpt']);
+    expect('cloud' in harnessInfo('cline')).toBe(false);
+  });
+  it.each(['generic', 'chatgpt'])('starts %s with capabilities off', id => {
     expect(harnessInfo(id)).toMatchObject({ steer: false, sync: false, idleWake: 'none', registered: true });
   });
   it('falls back safely for unregistered ids, including object property names', () => {

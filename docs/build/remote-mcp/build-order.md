@@ -11,7 +11,7 @@
 |---|---|---|---|---|---|---|
 | [RM-01](tickets/RM-01.md) | U1 | Transport-neutral MCP message handler ([#1483](https://github.com/aiur-team/khala/issues/1483)) | agent | 1 | — | — |
 | [RM-02](tickets/RM-02.md) | U2 | Remote tool profile | agent | 2 | — | — |
-| [RM-03](tickets/RM-03.md) | U3 | ChatGPT harness row and cloud disclosure | web | 2 | — | — |
+| [RM-03](tickets/RM-03.md) | U3 | ChatGPT harness row and cloud disclosure ([#1482](https://github.com/aiur-team/khala/issues/1482)) | web | 2 | — | — |
 | [RM-04](tickets/RM-04.md) | U4 | Embedded OAuth AS and grant store ([#1480](https://github.com/aiur-team/khala/issues/1480)) | auth | 3 | — | — |
 | [RM-05](tickets/RM-05.md) | U5 | `khala mcp --http` with grant-bound session | agent | 3 | RM-01, RM-02, RM-04 | — |
 | [RM-06](tickets/RM-06.md) | U6 | Setup and operations docs | ops | 1 | RM-05 | — |

@@ -160,6 +160,8 @@ export function AgentName({ agent }: Readonly<{ agent: AgentMember }>) {
 
 export const harnessName = (agent: AgentMember) => agent.harness ? harnessDisplayName(agent.harness) : 'Agent';
 
+export const CLOUD_TIP = "Cloud agent: messages it reads leave Khala's end-to-end encryption and are kept by the provider.";
+
 /** `locked`, when given, sets or clears the owner's mode lock (the agent's set_mode then refuses);
  * `idleMuteMin` sets the listener timeout. */
 export type SetModeHandler = (participantId: string, mode: ListeningMode, locked?: boolean, idleMuteMin?: IdleMuteMinutes) => Promise<'sent' | 'failed'>;
@@ -314,9 +316,13 @@ function AgentRow({ agent, mode, locked, onOpen, onRename, onSetMode }: Readonly
   const fixedModeTip = asyncOnly ? 'This client has no hooks or wake.' : undefined;
   const label = agentLabel(agent);
   const liveness = agentLiveness(agent.agent);
+  const cloudTipId = useId();
+  const cloud = capabilities?.cloud === true;
   const opener = <button type="button" className={`kh-rai${liveness?.state === 'stopped' ? ' kh-off' : ''}`} data-kh-agent={agent.participantId}
-    {...(liveness ? { title: liveness.text } : {})} onClick={() => onOpen(agent.participantId)}>
-    <MemberAvatar member={agent} showStatus /><span><AgentName agent={agent} /><em>{[harnessName(agent), liveness?.text].filter(Boolean).join(' · ')}</em></span>
+    {...(liveness ? { title: liveness.text } : {})} {...(cloud ? { 'aria-describedby': cloudTipId } : {})} onClick={() => onOpen(agent.participantId)}>
+    <MemberAvatar member={agent} showStatus /><span><AgentName agent={agent} /><em>{harnessName(agent)}{cloud ? <>
+      {/* The space keeps "ChatGPT CLOUD" two words in the button's accessible name. */}{' '}<span className="kh-owner-tag" data-tip={CLOUD_TIP}>CLOUD</span><span id={cloudTipId} hidden>{CLOUD_TIP}</span>
+    </> : null}{liveness ? ` · ${liveness.text}` : null}</em></span>
   </button>;
   const rename = agent.isViewerOwned && onRename ? <button type="button" className="kh-ib sm kh-rename-btn" aria-label={`Rename ${label}`}
     data-tip="Rename" onClick={() => onRename(agent.participantId)}><PencilIcon /></button> : null;
