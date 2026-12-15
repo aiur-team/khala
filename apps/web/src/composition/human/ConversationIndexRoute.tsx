@@ -10,7 +10,11 @@ export function useConversationIndex(context: HumanRouteContext) {
   useEffect(() => {
     const port = context.conversations;
     if (!port) return undefined;
-    const update = () => setStored({ scope, port, items: port.snapshot(ownerId, generation) });
+    const update = () => {
+      const items = port.snapshot(ownerId, generation);
+      // The port returns the same array while nothing changed: keep the state so the shell does not re-render.
+      setStored(current => current?.scope === scope && current.port === port && current.items === items ? current : { scope, port, items });
+    };
     const dispose = port.subscribe(ownerId, generation, update);
     update();
     return dispose;

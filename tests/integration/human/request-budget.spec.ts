@@ -77,7 +77,7 @@ test('an open channel stays within its request and render budget', async ({ brow
   // Budgets: an idle open channel makes no control-function calls beyond a slow roster refresh, and does not re-render
   // on a timer. Matrix /sync long-polls are expected (about two a minute) and are not counted here.
   expect(perMinute(count(idled, 'api '))).toBeLessThanOrEqual(2);
-  expect(perMinute(idleCommits)).toBeLessThanOrEqual(4);
+  expect(perMinute(idleCommits)).toBeLessThanOrEqual(2);
   expect(count(opened, 'api /api/human/messaging/participants')).toBeLessThanOrEqual(3);
   await context.close();
 });
