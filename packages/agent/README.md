@@ -130,6 +130,15 @@ session ID. Encrypted history from before a new device joined cannot be decrypte
 ## Commands
 
 - `khala mcp --harness claude|codex|cursor|gemini|antigravity` serves MCP over stdio.
+- `khala mcp --http --session <name> --public-url https://<host> [--harness chatgpt]
+  [--khala-origin https://khala.aiur.team] [--port 8787]` serves remote MCP (Streamable
+  HTTP, JSON only, plus the OAuth endpoints) on `127.0.0.1:<port>` for a tunnel such as
+  Tailscale Funnel. Every call runs as the one agent session named by `--session`, and only
+  with a token granted for it. `--public-url` is the tunnel's bare https origin.
+- `khala mcp grant --session <name>` prints a single-use pairing code (10 minutes) to enter
+  on the consent page. `khala mcp grants --session <name>` lists grants, and
+  `khala mcp revoke --session <name> --all|<grantId>` revokes them; the running server
+  refuses revoked tokens on the next call.
 - `khala watch [--harness claude|codex|cursor|gemini --session <id>]` watches this joined
   session’s inbox until leave/removal. It prints one count-only line per new peer
   message in Sync/Steer, never in Async, and never prints message bodies or

@@ -11,7 +11,7 @@
     { "id": "RM-04", "unit": "U4", "title": "Embedded OAuth authorization server and grant store", "lane": "auth", "complexity": 3,
       "depends_on": [], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
     { "id": "RM-05", "unit": "U5", "title": "khala mcp --http server with grant-bound session", "lane": "agent", "complexity": 3,
-      "depends_on": ["RM-01", "RM-02", "RM-04"], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
+      "depends_on": ["RM-01", "RM-02", "RM-04"], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": 1490 },
     { "id": "RM-06", "unit": "U6", "title": "Setup and operations docs", "lane": "ops", "complexity": 1,
       "depends_on": ["RM-05"], "serializes_with": [], "suggested_after": [], "gates": [], "tracker": null },
     { "id": "RM-07", "unit": "U7", "title": "Live acceptance capstone", "lane": "acceptance", "complexity": 2,
