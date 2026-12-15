@@ -57,6 +57,7 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
   const emitted = new Set<string>();
   // Only events originating in a live timeline may later be emitted by Decrypted.
   const liveEvents = new Set<MatrixEvent>();
+  const joinTimes = new Map<string, number>();
   const undecryptableIds = new Map((persistent?.undecryptableEventIds ?? []).map(entry => [entry.id, entry]));
   let retrySave = Promise.resolve();
   const saveRetries = () => {
@@ -67,11 +68,18 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
     const id = event.getId();
     if (stopped || !persistent || !id) return;
     const failed = event.getType() === 'm.room.encrypted' || event.isDecryptionFailure();
-    if (failed) { if (undecryptableIds.has(id)) return; undecryptableIds.set(id, { id, firstSeen: Date.now() }); } else if (!undecryptableIds.delete(id)) return;
+    if (failed) {
+      // Explicit reads can show old ciphertext, but only events at or after admission
+      // are eligible for restore. Live events buffered before join are rechecked there.
+      const roomId = event.getRoomId();
+      const joinedAt = roomId ? joinTimes.get(roomId) : undefined;
+      const ts = event.getTs();
+      if (joinedAt === undefined || !Number.isFinite(ts) || ts < joinedAt || undecryptableIds.has(id)) return;
+      undecryptableIds.set(id, { id, firstSeen: Date.now() });
+    } else if (!undecryptableIds.delete(id)) return;
     if (undecryptableIds.size > 100) undecryptableIds.delete(undecryptableIds.keys().next().value!);
     saveRetries();
   };
-  const joinTimes = new Map<string, number>();
   const cancellations = new Set<() => void>();
   let joinedRoom: string | undefined;
   let stopped = false;
