@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { HARNESS_REGISTRY } from '@khala/contracts/m1/harness';
 import type { OwnerId, ParticipantId } from '@khala/contracts/messaging/ids';
 import { KhalaApp } from '../../ui/khala/KhalaApp';
-import { ChannelRoster, ListenerTimeout, MemberAvatar, RemoveAgent, RenameAgent, submitRename, type RenameAgentHandler, type RenameAgentResult } from './AgentPresencePanel';
+import { CLOUD_TIP, ChannelRoster, ListenerTimeout, MemberAvatar, RemoveAgent, RenameAgent, submitRename, type RenameAgentHandler, type RenameAgentResult } from './AgentPresencePanel';
 import type { ChannelAgentView } from './controller';
 import { resolveMembers } from './members';
 
@@ -50,7 +50,21 @@ describe('ChannelRoster', () => {
     expect(html).not.toContain('undefined');
     if (harness === 'claude-code') expect(html).not.toContain('Claude Code');
   });
-  it.each(['generic', 'cline', 'claude-code'])('locks Async-only %s even with a mode handler and stale mode', harness => {
+  it('badges a ChatGPT agent as cloud inside its roster button, described by the E2E disclosure', () => {
+    const roster = (harness: string) => {
+      const resolved = members([scout]);
+      return renderToStaticMarkup(<ChannelRoster phase="ready" onOpen={() => {}} members={{ ...resolved, agents: resolved.agents.map(agent => ({ ...agent, harness })) }} />);
+    };
+    const html = roster('chatgpt');
+    const button = /<button[^>]*data-kh-agent="agent_scout"[^>]*>.*?<\/button>/.exec(html)?.[0];
+    expect(button).toContain(`<em>ChatGPT <span class="kh-owner-tag" data-tip="${CLOUD_TIP.replace(/'/g, '&#x27;')}">CLOUD</span>`);
+    const describedBy = /aria-describedby="([^"]+)"/.exec(button!)?.[1];
+    expect(describedBy).toBeTruthy();
+    expect(button).toContain(`<span id="${describedBy}" hidden="">Cloud agent: messages it reads leave Khala&#x27;s end-to-end encryption and are kept by the provider.</span>`);
+    expect(roster('claude')).not.toContain('CLOUD');
+    expect(roster('claude')).not.toContain('aria-describedby');
+  });
+  it.each(['generic', 'cline', 'claude-code', 'chatgpt'])('locks Async-only %s even with a mode handler and stale mode', harness => {
     const resolved = members([scout]);
     const roster = { ...resolved, agents: resolved.agents.map(agent => ({ ...agent, harness })) };
     const html = renderToStaticMarkup(<KhalaApp theme="dark" main={<ChannelRoster phase="ready" onOpen={() => {}} members={roster}
