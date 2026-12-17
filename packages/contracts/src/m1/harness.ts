@@ -32,6 +32,7 @@ export const HARNESS_REGISTRY: readonly HarnessInfo[] = [
   { id: 'qwen', displayName: 'Qwen Code', modelName: 'Qwen', logoKey: 'qwen', steer: true, sync: true, idleWake: 'default', registered: true },
   { id: 'muse', displayName: 'Muse Code', modelName: 'Muse', logoKey: null, steer: true, sync: true, idleWake: 'default', registered: true },
   { id: 'chatgpt', displayName: 'ChatGPT', modelName: 'ChatGPT', logoKey: null, steer: false, sync: false, idleWake: 'none', registered: true, cloud: true },
+  { id: 'claude-ai', displayName: 'Claude (claude.ai)', modelName: 'Claude', logoKey: 'claude', steer: false, sync: false, idleWake: 'none', registered: true, cloud: true },
   { id: 'generic', displayName: 'MCP agent', modelName: 'Agent', logoKey: null, steer: false, sync: false, idleWake: 'none', registered: true },
 ];
 

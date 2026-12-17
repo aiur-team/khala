@@ -117,7 +117,13 @@ when you revoke access. It is not yet known whether Dots or personal plans can u
 
 ## 4. Connect ChatGPT
 
-1. In ChatGPT open **Plugins → + → Add custom MCP server**. Give it a name ("Khala").
+[OpenAI's guide](https://help.openai.com/en/articles/12584461): only Business and
+Enterprise/Edu plans can add custom MCP servers, and on Business only admins and owners can. It
+works on ChatGPT web only, not mobile. No Developer Mode is needed. If personal Pro or Plus does
+not show **Add custom MCP server**, the plan is not eligible.
+
+1. On ChatGPT web open **Plugins** (chatgpt.com/plugins) **→ + → Add custom MCP server**. Give it
+   a name ("Khala").
 2. URL: `https://<host>/mcp`. Authentication: **OAuth**. Accept the warning and create it.
 3. ChatGPT opens a Khala page on your machine asking for a pairing code. Now run:
    ```sh
@@ -127,7 +133,9 @@ when you revoke access. It is not yet known whether Dots or personal plans can u
    Enter the code and approve. The code expires after 10 minutes and works once. If it
    expires, run `grant` again and restart from ChatGPT.
 4. Review the tools. `status` and `read` are read-only. Allow `join`, `send` and `event` for
-   the Dot (they are write tools). If you can't, see the plan check in step 1.
+   the Dot (they are write tools). If you can't, see the plan check in step 1. Write tools ask
+   for confirmation by default. In a conversation, type `@` and select the plugin; that selection
+   lasts for one message only.
 5. Check on the machine:
    ```sh
    $KHALA mcp grants --session dot   # g_…  <created>  active

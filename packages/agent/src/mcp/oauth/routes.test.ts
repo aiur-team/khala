@@ -1,9 +1,9 @@
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sessionFiles } from '../../state';
-import { CHATGPT_CLIENT_ID, CHATGPT_REDIRECT_URI, createOAuth, type OAuth } from './routes';
+import { CHATGPT_CLIENT_ID, CHATGPT_REDIRECT_URI, CLAUDE_REDIRECT_URI, createOAuth, type OAuth } from './routes';
 import { openGrantStore, type GrantStore } from './store';
 
 const PUBLIC = 'https://nook.example.ts.net';
@@ -239,6 +239,71 @@ it('refuses tokens bound to another session or resource', async () => {
   const otherHost = createOAuth({ store, publicUrl: 'https://other.example.ts.net', session: SESSION });
   expect(await otherHost.verify(tokens.access_token)).toBeNull();
   expect(() => createOAuth({ store, publicUrl: 'http://nook.local', session: SESSION })).toThrow();
+});
+
+describe('Claude (claude.ai CIMD client)', () => {
+  const CLAUDE_ID = 'https://claude.ai/oauth/mcp-client-metadata';
+  let doc: Record<string, unknown>;
+  let fetchDoc: ReturnType<typeof vi.fn>;
+  beforeEach(() => {
+    doc = { client_id: CLAUDE_ID, client_name: 'Claude', redirect_uris: [CLAUDE_REDIRECT_URI], token_endpoint_auth_method: 'none' };
+    fetchDoc = vi.fn(async () => new Response(JSON.stringify(doc), { headers: { 'content-type': 'application/json' } }));
+    oauth = createOAuth({ store, publicUrl: PUBLIC, session: SESSION, fetch: fetchDoc as typeof fetch });
+  });
+  const claude = (overrides: Record<string, string | null> = {}) => get(authorizeQuery({ client_id: CLAUDE_ID, redirect_uri: CLAUDE_REDIRECT_URI, ...overrides }));
+
+  it('runs authorize, consent, token and refresh end to end', async () => {
+    const pairing = await store.createPairingCode();
+    const page = await claude();
+    expect(page.status).toBe(200);
+    const html = await page.clone().text();
+    expect(html).toContain('Connect Claude to Khala');
+    expect(fetchDoc).toHaveBeenCalledWith(CLAUDE_ID, expect.objectContaining({ redirect: 'error' }));
+    const nonce = /name="nonce" value="([^"]+)"/.exec(html)?.[1] ?? '';
+    const cookie = (page.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    const redirect = await oauth.routes.authorize(form(`${PUBLIC}/authorize`, { nonce, pairing }, cookie));
+    const location = new URL(redirect.headers.get('location') ?? '');
+    expect(`${location.origin}${location.pathname}`).toBe(CLAUDE_REDIRECT_URI);
+    const code = location.searchParams.get('code') ?? '';
+    // A code issued to Claude cannot be redeemed as ChatGPT.
+    expect(await (await exchange(code, { client_id: CHATGPT_CLIENT_ID })).json()).toEqual({ error: 'invalid_grant' });
+    const tokens = await (await exchange(code, { client_id: CLAUDE_ID, redirect_uri: CLAUDE_REDIRECT_URI })).json() as Tokens;
+    expect(await oauth.verify(tokens.access_token)).not.toBeNull();
+    const rotated = await token({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: CLAUDE_ID });
+    const next = await rotated.json() as Tokens;
+    expect(next.refresh_token).not.toBe(tokens.refresh_token);
+    const dead = await token({ grant_type: 'refresh_token', refresh_token: tokens.refresh_token, client_id: CLAUDE_ID });
+    expect(await dead.json()).toEqual({ error: 'invalid_grant' });
+    expect(await store.listGrants()).toEqual([expect.objectContaining({ clientId: CLAUDE_ID })]);
+  });
+
+  it.each([
+    ['another host', { client_id: 'https://claude.ai.evil.example/oauth/mcp-client-metadata' }],
+    ['http', { client_id: 'http://claude.ai/oauth/mcp-client-metadata' }],
+    ['userinfo', { client_id: 'https://x@claude.ai/oauth/mcp-client-metadata' }],
+    ['another redirect', { redirect_uri: 'https://claude.ai/other' }],
+    ['ChatGPT redirect', { redirect_uri: CHATGPT_REDIRECT_URI }],
+  ])('refuses %s', async (_name, overrides) => {
+    expect((await claude(overrides)).status).toBe(400);
+  });
+
+  it.each([
+    ['a mismatched document client_id', () => { doc.client_id = 'https://claude.ai/other'; }],
+    ['a document without the redirect', () => { doc.redirect_uris = ['https://claude.ai/other']; }],
+    ['a failed fetch', () => { fetchDoc.mockRejectedValue(new TypeError('redirect')); }],
+    ['an oversized document', () => { doc.padding = 'x'.repeat(20_000); }],
+  ])('refuses %s', async (_name, change) => {
+    change();
+    const response = await claude();
+    expect(response.status).toBe(400);
+    expect(response.headers.get('set-cookie')).toBeNull();
+  });
+
+  it('refuses a Claude-shaped client at /token unless it holds the code', async () => {
+    const code = await getCode(); // a ChatGPT code
+    expect(await (await exchange(code, { client_id: CLAUDE_ID, redirect_uri: CLAUDE_REDIRECT_URI })).json()).toEqual({ error: 'invalid_grant' });
+    expect((await exchange(code)).status).toBe(200);
+  });
 });
 
 it('rate-limits /token per client within a fixed window', async () => {

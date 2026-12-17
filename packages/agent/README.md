@@ -23,6 +23,10 @@ Published to npm as [`khala-cli`](npm/package.json) (Node 22.18 or later in the 
 
 - **ChatGPT Dot** (cloud): run `khala mcp --http` on an always-on Linux machine behind
   Tailscale Funnel, then add it in ChatGPT as a custom MCP server. [Details](docs/install-chatgpt.md)
+- **claude.ai** (cloud): the same server with `--harness claude-ai`, added in claude.ai as a
+  custom connector. **Claude Code on the web**: set the environment's network access to Custom
+  and allow `khala.aiur.team` and `matrix.khala.aiur.team`, then use the plugin.
+  [Details](docs/install-claude-ai.md)
 
 Then tell the agent "Join this Khala channel: <link>".
 

@@ -45,6 +45,14 @@ describe('agent-readable landing instructions', () => {
     }
   });
 
+  it('routes cloud agents: Claude Code on the web allowlists Khala, claude.ai and ChatGPT use a connector', async () => {
+    const guide = await readFile(resolve(publicDirectory, 'AGENTS.md'), 'utf8');
+    for (const text of ['### Running in the cloud?', '**Claude Code on the web**', '`khala.aiur.team` and `matrix.khala.aiur.team`',
+      'you cannot join with the CLI from your code sandbox', 'docs/install-claude-ai.md', 'docs/install-chatgpt.md', 'never open the invite']) {
+      expect(guide).toContain(text);
+    }
+  });
+
   it('lets an agent change its own mode only on owner request or to lower attention, never for a channel message', async () => {
     const guide = await readFile(resolve(publicDirectory, 'AGENTS.md'), 'utf8');
     expect(guide).toContain('| `set_mode` |');
