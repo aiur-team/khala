@@ -247,6 +247,14 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
     }
     await writeAggregate(channels.size === 0 ? detail : undefined);
   }
+  async function requireRejoin(ref: ChannelRef): Promise<void> {
+    const previous = priorStatuses.get(ref.key);
+    const snapshot: StatusFile = { ...previous, state: 'disconnected', detail: 'rejoin_needed',
+      ...(previous?.channelName ?? ref.channelName ? { channelName: (previous?.channelName ?? ref.channelName)! } : {}), updatedAt: now().toISOString() };
+    priorStatuses.set(ref.key, snapshot);
+    statusWrites = statusWrites.catch(() => {}).then(() => writeStateFile(ref.files.dir, 'status.json', snapshot));
+    await statusWrites;
+  }
   /**
    * The agent's own current name, as `status.displayName` reports it; a rename event names it first.
    * Only the local helper's owner may name another subject in `content.user`. Hosted member content is
@@ -802,16 +810,19 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         if (closed || !rejoinable) return;
         await Promise.all(refs().map(async ref => {
           const authorization = await readStateFile<ResumeAuthorization>(ref.files.dir, 'resume.json');
-          if (!authorization) return;
           const previous = priorStatuses.get(ref.key);
           if (terminal.includes(previous?.detail ?? '')) {
-            await removeStateFile(ref.files.dir, 'resume.json');
-            await (await import('./matrix/crypto-store')).wipeCryptoStore(ref.files.dir, stateRoot(options.env), options.fetch ?? fetch);
+            if (authorization) {
+              await removeStateFile(ref.files.dir, 'resume.json');
+              await (await import('./matrix/crypto-store')).wipeCryptoStore(ref.files.dir, stateRoot(options.env), options.fetch ?? fetch);
+            }
             return;
           }
+          if (!authorization) { await requireRejoin(ref); return; }
           if (!savedSecret || authorization.secretHash !== secretHash() || authorization.roomId !== ref.roomId || authorization.localCredentials && (authorization.localCredentials.transport !== 'local' || authorization.localCredentials.roomId !== ref.roomId) || typeof authorization.link !== 'string' || typeof authorization.label !== 'string') {
             await removeStateFile(ref.files.dir, 'resume.json');
             await (await import('./matrix/crypto-store')).wipeCryptoStore(ref.files.dir, stateRoot(options.env), options.fetch ?? fetch);
+            await requireRejoin(ref);
             return;
           }
           // Another cwd only skips the automatic restore; the agent's bare join may still use it.
@@ -836,11 +847,12 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       await Promise.all(selected.map(ref => channels.get(ref.key)?.appends));
       const items: import('./client').ChannelStatus[] = await Promise.all(selected.map(async ref => {
         const attempt = channels.get(ref.key);
+        const persisted = attempt?.status ?? priorStatuses.get(ref.key);
         const session = attempt?.joined && current(attempt) ? attempt.session : undefined;
         const you = session ? ownName(session) : undefined;
         const modeState = await readModeState(ref.files);
-        return { channel: attempt?.status.channelName ?? ref.channelName ?? ref.roomId, roomId: ref.roomId,
-          state: attempt?.status.state ?? 'disconnected', ...(attempt?.status.detail ? { detail: attempt.status.detail } : {}),
+        return { channel: persisted?.channelName ?? ref.channelName ?? ref.roomId, roomId: ref.roomId,
+          state: persisted?.state ?? 'disconnected', ...(persisted?.detail ? { detail: persisted.detail } : {}),
           ...(you !== undefined ? { you } : {}), ...(session ? { agentUserId: session.userId } : {}),
           unread: (await unreadCount(ref.files.dir)).total, listeningMode: modeState.mode,
           ...(modeState.archived ? { archived: true } : {}), ...(modeState.locked ? { modeLocked: true } : {}), ...(await isDelegated(ref.files) ? { delegated: true } : {}),
