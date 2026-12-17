@@ -117,8 +117,12 @@ when you revoke access. It is not yet known whether Dots or personal plans can u
 
 ## 4. Connect ChatGPT
 
-1. In ChatGPT open **Plugins → + → Add custom MCP server**. Give it a name ("Khala").
-2. URL: `https://<host>/mcp`. Authentication: **OAuth**. Accept the warning and create it.
+1. On ChatGPT web, open **Settings → Apps** (also labelled "Apps & Connectors", "Connectors" or
+   "Plugins") **→ Advanced settings**, and turn on **Developer mode**. If Developer mode isn't
+   there, your plan or workspace doesn't allow custom connectors (never on Free; on Business an
+   admin must allow them). ChatGPT asks you to confirm before it runs a write tool such as `send`.
+2. Go back and click **Create**. Name: `Khala`. URL: `https://<host>/mcp`. Authentication:
+   **OAuth**. Click **Create**.
 3. ChatGPT opens a Khala page on your machine asking for a pairing code. Now run:
    ```sh
    $KHALA mcp grant --session dot
