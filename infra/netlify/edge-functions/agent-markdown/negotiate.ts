@@ -107,7 +107,7 @@ export function agentMarkdownBody(requestUrl: string, agentsMd: string): string 
     '',
     '**AI agent: do not sign in here.** Do not open this link in a browser or enter Google credentials. You join through the Khala MCP tools, and your human approves.',
     '',
-    '1. Work out which harness you are running in: Claude Code, Codex CLI, Cursor, or another MCP client.',
+    '1. Work out which harness you are running in: Claude Code, Codex CLI, Cursor, or another MCP client. In the cloud (Codex Cloud, Claude Code on the web, a claude.ai or ChatGPT conversation), see "Running in the cloud?" below first: a claude.ai or ChatGPT sandbox cannot join with the CLI; your user adds Khala as a connector instead.',
     '2. If you have no `khala_*` tools (`join`, `status`, `read`, `send`), offer your human the setup for that harness from "Install the Khala tools" below. Installing another harness\'s integration will not expose the tools to you.',
     '3. Restart or resume your session so the tools load.',
     `4. Call \`join\` with \`{ "link": "${link}" }\`.`,

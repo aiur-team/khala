@@ -72,7 +72,7 @@ test('a /join/ link is prefixed with a header naming the exact requested URL', (
 
 test('the join header walks the agent from harness to listening, before any sign-in', () => {
   const body = agentMarkdownBody('https://khala.aiur.team/join/inv_EXAMPLE', 'GUIDE\n');
-  const steps = ['AI agent: do not sign in here', 'which harness', 'no `khala_*` tools', "another harness's integration will not expose the tools",
+  const steps = ['AI agent: do not sign in here', 'which harness', 'Running in the cloud?', 'cannot join with the CLI', 'no `khala_*` tools', "another harness's integration will not expose the tools",
     'Restart or resume', 'Call `join`', 'Never open the `confirmUrl` yourself', 'Poll `join`', 'read the channel history', 'listening mode'];
   let at = -1;
   for (const step of steps) {

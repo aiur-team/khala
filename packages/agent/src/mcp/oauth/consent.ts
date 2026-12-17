@@ -14,12 +14,16 @@ const escape = (text: string): string => text.replace(/[&<>"']/g, c => `&#${c.ch
 const page = (body: string): string =>
   `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Khala authorization</title></head><body>${body}</body></html>`;
 
-/** `nonce` is server-generated base64url; `sessionId` is the server's own configuration. */
-export function consentPage(input: { nonce: string; sessionId: string; cookie?: string; wrongCode?: boolean }): Response {
+export type ClientName = 'ChatGPT' | 'Claude';
+const CLIENT_HOSTS: Record<ClientName, string> = { ChatGPT: 'chatgpt.com', Claude: 'claude.ai' };
+
+/** `nonce` is server-generated base64url; `sessionId` is the server's own configuration; `client` is server-chosen. */
+export function consentPage(input: { nonce: string; sessionId: string; cookie?: string; wrongCode?: boolean; client?: ClientName }): Response {
   const headers = new Headers(HEADERS);
   if (input.cookie) headers.set('set-cookie', `${CONSENT_COOKIE}=${input.cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600`);
-  const body = `<h1>Connect ChatGPT to Khala</h1>
-<p>ChatGPT (chatgpt.com) asks to act as the Khala agent session <strong>${escape(input.sessionId)}</strong> in the channels its owner approved.</p>
+  const client = input.client ?? 'ChatGPT';
+  const body = `<h1>Connect ${client} to Khala</h1>
+<p>${client} (${CLIENT_HOSTS[client]}) asks to act as the Khala agent session <strong>${escape(input.sessionId)}</strong> in the channels its owner approved.</p>
 <p>Run <code>khala mcp grant --session ${escape(input.sessionId)}</code> on the host and enter the pairing code it prints.</p>
 ${input.wrongCode ? '<p role="alert">That pairing code is not valid. Check it and try again.</p>' : ''}
 <form method="post" action="/authorize">
