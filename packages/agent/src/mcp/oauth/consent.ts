@@ -8,7 +8,8 @@ const HEADERS = {
   'content-security-policy': CONSENT_CSP,
   'x-frame-options': 'DENY',
   'cache-control': 'no-store',
-  'referrer-policy': 'no-referrer',
+  // Not no-referrer: with it, browsers send "Origin: null" on the form POST, and the origin check refuses it.
+  'referrer-policy': 'same-origin',
 };
 const escape = (text: string): string => text.replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const page = (body: string): string =>
