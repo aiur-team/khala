@@ -46,6 +46,8 @@ export type DeviceLinkOptions = Readonly<{
   signals: LinkSignals;
   /** Makes new account keys on this device, for when no device that has them takes part. */
   replaceAccountKeys(): Promise<void>;
+  /** Makes sure that this page receives, called while it waits for an answer (`live-sync.ts`). */
+  refresh?(): void;
   store?: SettledStorage | null;
 }>;
 
@@ -121,7 +123,7 @@ function settledRequests(store: SettledStorage | null, userId: string) {
   };
 }
 
-export async function createDeviceLink({ client, crypto, crossSigning, signals, replaceAccountKeys, store = settledStorage() }: DeviceLinkOptions): Promise<DeviceLink> {
+export async function createDeviceLink({ client, crypto, crossSigning, signals, replaceAccountKeys, refresh, store = settledStorage() }: DeviceLinkOptions): Promise<DeviceLink> {
   const userId = client.getUserId()!, deviceId = client.getDeviceId()!;
   const settled = settledRequests(store, userId);
   let state: DeviceLinkState = { kind: 'idle' };
@@ -305,9 +307,10 @@ export async function createDeviceLink({ client, crypto, crossSigning, signals, 
         void last.catch(() => undefined).then(() => signals.send({ kind: 'stop', id })).catch(() => undefined);
       },
     };
-    const again = setInterval(mine.repeat, ASK_AGAIN_MS);
+    const again = setInterval(() => { refresh?.(); mine.repeat(); }, ASK_AGAIN_MS);
     const expiry = setTimeout(() => fail('no_answer'), ASK_TTL_MS);
     set({ kind: 'waiting' });
+    refresh?.();
     void send().catch(() => fail('error'));
   }
 
