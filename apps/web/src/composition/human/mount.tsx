@@ -18,7 +18,7 @@ import { KhalaApp } from '../../ui/khala/KhalaApp';
 import { CopyIcon, LogOutIcon, PlusIcon } from '../../ui/khala/icons';
 import { NewChannelPopover } from '../../ui/khala/NewChannelPopover';
 import { SettingsMenu } from '../../ui/khala/SettingsMenu';
-import { ActiveDeviceLinkPrompt, requestDeviceSync } from './device-link';
+import { ActiveDeviceLinkPrompt, linkDevice, useDeviceLinked } from './device-link';
 import { useToast } from '../../ui/khala/Toast';
 import { copyShareLink } from '../../ui/share-link';
 import { ProfileProvider, useProfile } from '../../features/profile/ProfileProvider';
@@ -316,6 +316,7 @@ function OwnerShell({ application, routes, chrome, context, navigateRoute, local
   const [editingProfile, setEditingProfile] = useState(false);
   const closeProfile = useCallback(() => setEditingProfile(false), []);
   const { signOut, signingOut, failed } = useSignOut(application, routes, chrome.mode);
+  const deviceLinked = useDeviceLinked();
   const inThread = route.kind === 'channel' || route.kind === 'join' || route.kind === 'archived';
   const setArchived = context.setArchived;
   const openArchived = setArchived ? () => navigateRoute(routes.archivedPath()) : undefined;
@@ -337,7 +338,7 @@ function OwnerShell({ application, routes, chrome, context, navigateRoute, local
     list={<ConversationList conversations={withHarnesses(conversations ?? [], context.describeMatrixUser)} selectedId={route.kind === 'channel' ? route.roomId : null}
       query={query} onQueryChange={setQuery} viewerOwnerId={context.principal.ownerId} viewerInitials={viewerInitials}
       {...(setArchived && openArchived ? { onArchive: (id: string) => { setArchiveFailed(false); void archiveChannel(setArchived, id, true).then(ok => setArchiveFailed(!ok)); }, onOpenArchived: openArchived } : {})}
-      onSyncDevices={requestDeviceSync}
+      {...(local ? {} : { onLinkDevice: linkDevice, deviceLinked })}
       status={!context.conversations || conversations === null ? 'error' : conversations === undefined ? 'loading' : 'ready'}
       action={<>
         <button ref={createButton} type="button" className="kh-ib sm" data-tip="New channel" aria-label="New channel" aria-expanded="false"

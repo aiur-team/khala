@@ -15,7 +15,7 @@ import {
 } from '../../auth/index';
 import { type AdmissionService, inviteLifetimeError } from '../../invitations/index';
 import type { RouteRegistration } from '../../runtime/handler';
-import type { MatrixSessionIssuer, MatrixChannelAdministration } from './matrix';
+import type { MatrixSessionIssuer, MatrixChannelAdministration, SigningKeys } from './matrix';
 import type { BrowserSenderVerifier } from './browser-sender';
 import { createProductionHumanServiceLoader } from './production';
 
@@ -26,6 +26,7 @@ export const INSPECT_PATH = '/api/human/invitations/inspect';
 export const ADMIT_PATH = '/api/human/invitations/admit';
 export const MATRIX_SESSION_PATH = '/api/human/messaging/session';
 export const MATRIX_PARTICIPANTS_PATH = '/api/human/messaging/participants';
+export const SIGNING_KEYS_PATH = '/api/human/messaging/signing-keys';
 
 export type HumanHandlerServices = Readonly<{
   /** Request-scoped authentication service backed by the validated runtime configuration. */
@@ -149,6 +150,12 @@ function admissionPolicy(value: unknown): AdmissionPolicy | null {
     return { v: 1, kind: 'named_email', email: value.email, history: 'none' };
   }
   return null;
+}
+
+/** Only the shape: Matrix itself checks whose keys they are and that the first one signed the other two. */
+function signingKeys(value: Record<string, unknown> | null): SigningKeys | null {
+  return value !== null && hasExactKeys(value, ['master_key', 'self_signing_key', 'user_signing_key'])
+    && Object.values(value).every(isPlainObject) ? value as SigningKeys : null;
 }
 
 function responseForOperationFailure(
@@ -419,6 +426,21 @@ export function createHumanHandlers(
         if (!deviceId.ok) return json(400, { code: 'invalid_request' });
         const result = await messaging.issue(authority, deviceId.value);
         return result.kind === 'ok' ? json(200, { session: result.session }) : unavailable();
+      }),
+    },
+    {
+      // A human linking two devices, neither of which holds the account's keys any more, approves on one of them.
+      // That browser makes new keys and publishes the public halves here.
+      path: SIGNING_KEYS_PATH,
+      methods: post,
+      handle: request => withServices(request, async ({ auth, messaging }) => {
+        if (!messaging) return unavailable('feature_unavailable');
+        const authority = await authorized(auth, request);
+        if (isResponse(authority)) return authority;
+        const keys = signingKeys(await readJsonObject(request));
+        if (keys === null) return json(400, { code: 'invalid_request' });
+        const result = await messaging.replaceSigningKeys(authority, keys);
+        return result.kind === 'ok' ? json(200, { kind: 'ok' }) : unavailable();
       }),
     },
     {

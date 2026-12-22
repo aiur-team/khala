@@ -1,10 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { IdentityPort } from '@khala/contracts/messaging/index';
-import { EventEmitter } from 'node:events';
-import { CryptoEvent, VerificationPhase, type VerificationRequest } from 'matrix-js-sdk/lib/crypto-api';
 import { createHumanRouteCodec } from './routes';
-import { startDeviceLink, type LinkCrypto } from './device-link';
+import { showDeviceLink } from './device-link';
 import { HumanApplicationScreen, LogoutAction, redirectToSignIn } from './mount';
 import type { HumanApplicationHandle, HumanApplicationSnapshot, HumanRouteContext } from './application';
 
@@ -275,20 +273,19 @@ describe('HumanApplicationScreen', () => {
     expect(html).not.toContain('aria-label="All channels"');
   });
 
-  it('renders the device approval prompt inside the themed app root (#1442)', async () => {
-    const client = Object.assign(new EventEmitter(), { getUserId: () => '@me:test', getDeviceId: () => 'OLD' });
-    const crypto = { getKeyBackupInfo: async () => ({ version: '1' }) } as unknown as LinkCrypto;
-    const stop = await startDeviceLink(client as never, crypto, 'present');
+  it('renders the device link prompt inside the themed app root (#1442)', () => {
+    const state = { kind: 'incoming', from: 'iphone', unlinksOthers: false } as const;
+    const stop = showDeviceLink({ state: () => state, linked: () => false, subscribe: () => () => undefined,
+      start: vi.fn(), approve: vi.fn(), confirm: vi.fn(), dismiss: vi.fn(), dispose: vi.fn() });
     try {
-      const incoming = Object.assign(new EventEmitter(), { isSelfVerification: true, initiatedByMe: false, phase: VerificationPhase.Requested });
-      client.emit(CryptoEvent.VerificationRequestReceived, incoming as unknown as VerificationRequest);
       const context = readyContext('/conversations');
       const html = renderToStaticMarkup(<HumanApplicationScreen
         application={application({ phase: 'ready', path: context.path, context } as HumanApplicationSnapshot)}
         identity={identity} routes={routes} renderRoom={renderRoom} />);
       // `.khala-app` scopes --surface, --line-strong and .kh-btn; outside it the card has no background.
       expect(html).toMatch(/<div class="khala-app[^"]*" data-theme="dark"><section class="section-card kh-card" id="kh-card">.*<section class="kh-devlink".*<\/section><\/section><\/div>$/u);
-      expect(html).toMatch(/<section class="kh-devlink" role="dialog" aria-label="Device approval"><p class="kh-devlink-p">A new device signed in as you/u);
+      expect(html).toMatch(/<section class="kh-devlink" role="dialog" aria-label="Link devices"><p class="kh-devlink-p">An iPhone signed in as you/u);
+      expect(html).toContain('>Link this device</button>');
       expect(html.match(/class="kh-devlink"/gu)).toHaveLength(1);
     } finally {
       stop();

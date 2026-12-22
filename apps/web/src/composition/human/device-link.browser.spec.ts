@@ -45,7 +45,7 @@ test('a load with several pending prompts shows one at a time, and dismissed pro
   }
 });
 
-test('locked history has no notice and Sync devices starts approval at desktop or mobile widths', { timeout: 90_000 }, async () => {
+test('links from the channel list with one card that fits the screen at desktop and phone widths', { timeout: 90_000 }, async () => {
   const scratch = await mkdtemp(join(process.env.TMPDIR ?? '/tmp', 'khala-device-link-'));
   const profile = await mkdtemp(join('/tmp', 'khala-dl-'));
   let server: PreviewServer | null = null;
@@ -58,35 +58,43 @@ test('locked history has no notice and Sync devices starts approval at desktop o
       build: { outDir: join(scratch, 'dist') }, preview: { host: '127.0.0.1', port: 0 } });
     browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium',
       headless: true, args: ['--no-sandbox'], env: { ...process.env, TMPDIR: profile } });
-    const page = await browser.newPage();
     const shots = process.env.KHALA_DEVICE_LINK_SHOTS;
+    const url = server.resolvedUrls!.local[0]! + 'device-link.html';
     for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-      await page.setViewportSize(viewport);
-      const width = viewport.width;
-      await page.goto(server.resolvedUrls!.local[0]! + 'device-link.html?thread');
-      const prompt = page.locator('.kh-devlink');
-      const text = page.locator('.message-text').first();
-      const textBox = await text.boundingBox();
-      assert.ok(textBox, `timeline text should render at ${viewport.width}px`);
-      assert.equal(await prompt.count(), 0, `locked-history notice must be absent at ${viewport.width}px`);
-      assert.equal(await page.getByText('Earlier messages are locked on this device.', { exact: true }).count(), 0);
-      assert.equal(await page.getByRole('button', { name: 'Unlock with another device' }).count(), 0);
-      if (shots) await page.screenshot({ path: join(shots, `locked-chat-no-notice-${width}.png`), fullPage: true });
+      const page = await browser.newPage({ viewport, deviceScaleFactor: shots ? 2 : 1 });
+      const card = page.locator('.kh-devlink');
+      const tap = (name: string) => page.getByRole('button', { name, exact: true }).click();
+      const step = async (name: string, text: string) => {
+        await card.getByText(text).waitFor();
+        const box = (await card.boundingBox())!;
+        assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width && box.y + box.height <= viewport.height, `${name} fits at ${viewport.width}px`);
+        assert.equal(await card.evaluate(element => element.scrollWidth <= element.clientWidth), true, `${name} is not cut off at ${viewport.width}px`);
+        if (shots) await page.screenshot({ path: join(shots, `${name}-${viewport.width}.png`) });
+      };
 
-      await page.goto(server.resolvedUrls!.local[0]! + 'device-link.html');
-      const sync = page.getByRole('button', { name: 'Sync devices' });
-      assert.equal(await sync.isVisible(), true, `channel footer action should be visible at ${viewport.width}px`);
-      if (shots) await page.screenshot({ path: join(shots, `channels-menu-${width}.png`), fullPage: true });
-      await sync.click();
-      await page.waitForTimeout(100);
-      assert.equal(await page.locator('.kh-devlink').count(), 1, `Sync devices should start verification at ${width}px`);
-      if (shots) await page.screenshot({ path: join(shots, `sync-flow-${width}.png`), fullPage: true });
+      await page.goto(`${url}?thread`);
+      await page.locator('.message-text').first().waitFor();
+      assert.equal(await card.count(), 0, 'an unlinked device shows no card over the messages');
 
-      await page.goto(server.resolvedUrls!.local[0]! + 'device-link.html?incoming');
-      assert.equal(await page.locator('.kh-devlink').count(), 1, `incoming approval prompt should appear at ${width}px`);
-      assert.ok((await page.locator('.kh-devlink').innerText()).includes('A new device signed in as you wants to read your earlier messages'));
-      assert.equal(await page.getByRole('button', { name: 'Approve' }).isVisible(), true);
-      if (shots) await page.screenshot({ path: join(shots, `incoming-approval-${width}.png`), fullPage: true });
+      await page.goto(url);
+      await tap('Link this device');
+      await step('waiting', 'Open Khala on your other device and tap Approve.');
+      await tap('Cancel');
+      assert.equal(await card.count(), 0);
+
+      await page.goto(`${url}?asked`);
+      await step('asked', 'An iPhone signed in as you wants to link with this device.');
+      await tap('Approve');
+      await step('compare', 'Check that both devices show these emoji, in this order.');
+      assert.equal(await card.getByRole('listitem').count(), 7);
+      await tap("They don't match");
+      await step('mismatch', "The emoji didn't match, so nothing was linked.");
+
+      await page.goto(`${url}?asked`);
+      await tap('Approve');
+      await tap('They match');
+      await step('confirmed', 'Now tap “They match” on your other device.');
+      await page.close();
     }
   } finally {
     await browser?.close();

@@ -2,12 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AuthPrincipal, DeviceId, OwnerId, ParticipantId, RoomId } from '@khala/contracts/messaging/index';
 import type { AuthService } from '../../auth/index';
 import type { AdmissionService } from '../../invitations/index';
+import type { MatrixSessionIssuer } from './matrix';
 import {
   ADMIT_PATH,
   INSPECT_PATH,
   LOGOUT_PATH,
   ME_PATH,
   MATRIX_SESSION_PATH,
+  SIGNING_KEYS_PATH,
   MATRIX_PARTICIPANTS_PATH,
   SHARE_PATH,
   createHumanHandlers,
@@ -16,7 +18,7 @@ import {
 } from './handlers';
 
 const ORIGIN = 'https://khala.aiur.team';
-const FLOW_ROUTE_COUNT = 13;
+const FLOW_ROUTE_COUNT = 14;
 const flowRoutes = () => registerHumanHandlers().slice(0, FLOW_ROUTE_COUNT);
 const principal: AuthPrincipal = {
   v: 1,
@@ -27,10 +29,12 @@ const principal: AuthPrincipal = {
   sessionExpiresAt: '2030-01-01T00:00:00Z',
 };
 
+const unavailable = async () => ({ kind: 'unavailable' as const });
+
 function services(overrides: {
   auth?: Partial<AuthService>;
   admission?: Partial<AdmissionService>;
-  messaging?: HumanHandlerServices['messaging'];
+  messaging?: Partial<NonNullable<HumanHandlerServices['messaging']>>;
   verifyBrowserSender?: HumanHandlerServices['verifyBrowserSender'];
 } = {}): HumanHandlerServices {
   return {
@@ -60,7 +64,9 @@ function services(overrides: {
       revoke: vi.fn(async () => ({ kind: 'ok' as const, value: null })),
       ...overrides.admission,
     } as AdmissionService,
-    ...(overrides.messaging ? { messaging: overrides.messaging } : {}),
+    ...(overrides.messaging ? { messaging: {
+      issue: unavailable, replaceSigningKeys: unavailable, resolveParticipants: unavailable, resolveRoomParticipants: unavailable, ...overrides.messaging,
+    } } : {}),
     ...(overrides.verifyBrowserSender ? { verifyBrowserSender: overrides.verifyBrowserSender } : {}),
   };
 }
@@ -102,6 +108,7 @@ describe('human handler registration', () => {
       ['/api/human/channels/remove-human', ['POST']],
       ['/api/human/channels/remove-agent', ['POST']],
       [MATRIX_SESSION_PATH, ['POST']],
+      [SIGNING_KEYS_PATH, ['POST']],
       [MATRIX_PARTICIPANTS_PATH, ['POST']],
     ]);
     expect(new Set(shape.map(([path]) => path)).size).toBe(shape.length);
@@ -317,6 +324,27 @@ describe('admission route handlers', () => {
     expect(await body(response)).toMatchObject({ session: { accessToken: 'device-token', deviceId: 'device_1' } });
   });
 
+  it('publishes the account keys a human just made: three public keys and nothing else', async () => {
+    const replaceSigningKeys = vi.fn<MatrixSessionIssuer['replaceSigningKeys']>(async () => ({ kind: 'ok' }));
+    const keys = { master_key: { usage: ['master'] }, self_signing_key: { usage: ['self_signing'] }, user_signing_key: { usage: ['user_signing'] } };
+    const publish = (state: HumanHandlerServices, value: unknown) => route(createHumanHandlers(async () => state), SIGNING_KEYS_PATH)
+      .handle(request(SIGNING_KEYS_PATH, { method: 'POST', body: JSON.stringify(value) }));
+    const state = services({ messaging: { replaceSigningKeys } });
+
+    expect((await publish(state, keys)).status).toBe(200);
+    expect(replaceSigningKeys).toHaveBeenCalledExactlyOnceWith(principal, keys);
+    replaceSigningKeys.mockClear();
+    for (const invalid of [null, { master_key: keys.master_key }, { ...keys, auth: { type: 'm.login.password' } }, { ...keys, user_signing_key: 'key' }]) {
+      expect((await publish(state, invalid)).status).toBe(400);
+    }
+    const signedOut = services({ messaging: { replaceSigningKeys }, auth: { requireHumanMutation: vi.fn(async () => ({ kind: 'rejected' as const, code: 'csrf_mismatch' as const })) } });
+    expect((await publish(signedOut, keys)).status).toBe(403);
+    expect(replaceSigningKeys).not.toHaveBeenCalled();
+
+    replaceSigningKeys.mockResolvedValueOnce({ kind: 'unavailable' });
+    expect((await publish(state, keys)).status).toBe(503);
+  });
+
   it('returns only server-resolved Matrix participant identities', async () => {
     const userId = '@khala_owner:matrix.example.test';
     const resolveParticipants = vi.fn(async () => ({
@@ -421,16 +449,16 @@ describe('admission route handlers', () => {
 });
 
 describe('registerHumanHandlers', () => {
-  it('registers exactly the thirteen human flow routes', () => {
+  it('registers exactly the fourteen human flow routes', () => {
     const registrations = registerHumanHandlers();
-    expect(registrations).toHaveLength(13);
+    expect(registrations).toHaveLength(FLOW_ROUTE_COUNT);
     expect(Object.isFrozen(registrations)).toBe(true);
   });
 
   it('appends the supplied channel-link route', () => {
     const r = { path: '/api/human/channel-link/resolve', methods: ['POST'], handle: async () => new Response() };
     const registrations = registerHumanHandlers({ channelLink: () => [r] });
-    expect(registrations.slice(0, 13).map(({ path, methods }) => ({ path, methods })))
+    expect(registrations.slice(0, FLOW_ROUTE_COUNT).map(({ path, methods }) => ({ path, methods })))
       .toEqual(registerHumanHandlers().map(({ path, methods }) => ({ path, methods })));
     expect(registrations.at(-1)).toBe(r);
   });

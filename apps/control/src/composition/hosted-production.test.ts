@@ -60,6 +60,7 @@ const keptRoutes = [
   ['/api/human/channels/remove-human', ['POST']],
   ['/api/human/channels/remove-agent', ['POST']],
   ['/api/human/messaging/session', ['POST']],
+  ['/api/human/messaging/signing-keys', ['POST']],
   ['/api/human/messaging/participants', ['POST']],
   ['/api/human/channel-link/resolve', ['POST']],
   ['/api/human/channel-link/personal', ['POST']],

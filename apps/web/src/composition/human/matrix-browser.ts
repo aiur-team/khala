@@ -70,7 +70,10 @@ import {
   type SubstrateUpdate,
 } from '@khala/messaging/rooms/index';
 import { createBrowserRoomJournal } from './room-journal';
+import { accountKeyReplacement, type PublishSigningKeys } from './account-keys';
 import type { BrowserParticipantSession } from './browser-api';
+import { createDeviceLink, type LinkCrypto } from './device-link-flow';
+import { listenForLinkSignals } from './device-link-signals';
 import { sortConversations, type ConversationIndexPort } from './conversations';
 import type { SyncStatusPort } from './sync-status';
 import type { ConversationSummary } from '../../ui/conversation';
@@ -541,25 +544,30 @@ export async function waitForEncryptedRoom(client: MatrixClient, roomId: string,
 class MatrixRuntime {
   active: ActiveClient | null = null;
 
-  constructor(private readonly device: () => DevicePort, private readonly participants: ParticipantResolver) {}
+  constructor(private readonly device: () => DevicePort, private readonly participants: ParticipantResolver,
+    private readonly publishSigningKeys: PublishSigningKeys) {}
 
   engineFactory(): DeviceEngineFactory {
     const device = this.device;
     const principals = this.principalByOwner;
     const participants = this.participants;
+    const publishSigningKeys = this.publishSigningKeys;
     const setActive = (active: ActiveClient | null) => { this.active = active; };
     const activeClient = () => this.active;
     return {
       open: async (input: EngineOpenInput) => {
         const session = credentials(input.session.credentials);
         if (session === null) throw new Error('Matrix credentials unavailable');
+        const accountKeys = accountKeyReplacement(publishSigningKeys);
         const client = createClient({
           baseUrl: session.homeserverOrigin,
           userId: session.userId,
           accessToken: session.accessToken,
           deviceId: input.session.deviceId,
           localTimeoutMs: 30_000,
+          fetchFn: accountKeys.fetch,
         });
+        const linkSignals = listenForLinkSignals(client);
         await client.initRustCrypto({ useIndexedDB: true, cryptoDatabasePrefix: input.store.name });
         const crypto = client.getCrypto();
         if (!crypto) throw new Error('Matrix crypto unavailable');
@@ -603,8 +611,9 @@ class MatrixRuntime {
                   if (crossSigningAbort.signal.aborted) return;
                   const stop = shareHistoryWithAddedAgents(client, crypto as CryptoApi & HistorySharer, Date.now, setUnsharedHistory);
                   crossSigningAbort.signal.addEventListener('abort', () => { stop(); setUnsharedHistory([]); }, { once: true });
-                  const { startDeviceLink } = await import('./device-link');
-                  const stopLink = await startDeviceLink(client, crypto as CryptoApi & Parameters<typeof startDeviceLink>[1], result);
+                  const { showDeviceLink } = await import('./device-link');
+                  const stopLink = showDeviceLink(await createDeviceLink({ client, crypto: crypto as CryptoApi & LinkCrypto, crossSigning: result,
+                    signals: linkSignals, replaceAccountKeys: () => accountKeys.replace(crypto, session.userId) }));
                   if (crossSigningAbort.signal.aborted) stopLink();
                   else crossSigningAbort.signal.addEventListener('abort', stopLink, { once: true });
                 }).catch(() => undefined);
@@ -617,6 +626,7 @@ class MatrixRuntime {
           },
           async close() {
             crossSigningAbort.abort();
+            linkSignals.stop();
             if (activeClient()?.client === client) setActive(null);
             // stopClient also closes the crypto store that initRustCrypto opened, so a
             // generation ended before start does not keep its IndexedDB connection.
@@ -1205,8 +1215,9 @@ export function createMatrixBrowserPorts(input: Readonly<{
   credentials: CredentialSource;
   limits: ContentLimits;
   participants: ParticipantResolver;
+  publishSigningKeys: PublishSigningKeys;
 }>): MatrixBrowserPorts {
-  const runtime = new MatrixRuntime(() => device, input.participants);
+  const runtime = new MatrixRuntime(() => device, input.participants, input.publishSigningKeys);
   const typingSent = new Map<string, number>();
   const archiveMigrations = new Set<string>();
   const index = createSharedConversationIndex<ActiveClient>(active => {

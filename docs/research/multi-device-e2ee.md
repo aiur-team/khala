@@ -95,13 +95,29 @@ Limits: the SDK sends nothing from a device that is not cross-signed (closed by 
 **(b) New-device history, #1420.**
 
 1. **Backup.** A device that holds the cross-signing private keys creates a key backup if the server has none (`getKeyBackupInfo()`, then `resetKeyBackup()`). The SDK then uploads every room key it has, encrypted.
-2. **Approve.** A device whose own identity is not verified offers "Read earlier messages on this device", which calls `requestOwnUserVerification()`. Every other signed-in device of that user shows the request. Both devices show the same emoji, and the user confirms on each. The verifying device cross-signs the new one and pushes the backup key (`pushSecretToVerifiedDevices('m.megolm_backup.v1')`).
-3. **Restore.** The new device enables the backup when the secret arrives and runs `restoreKeyBackup()`. Earlier messages decrypt where they are displayed. The device is now cross-signed, so (a) works from it too.
+2. **Link** (rewritten 2026-12-21, next section). Either device asks and the other one approves. Both show the same emoji, and the user confirms on each. The device with the account's keys cross-signs the other one and pushes it the backup key and the cross-signing keys, so a linked device can link the next one.
+3. **Restore.** The new device enables the backup when its key arrives and runs `restoreKeyBackup()`, and once more when the other device reports that its own upload is done. Earlier messages decrypt where they are displayed. The device is now cross-signed, so (a) works from it too.
 
-Ceremony: one tap on the new device, then a comparison of seven emoji on both devices. The user sees no recovery key.
+Ceremony: one tap on each device, then a comparison of seven emoji on both. It is done once per device, not per channel. The user sees no recovery key.
+
+### Linking when no linked device is at hand (2026-12-21)
+
+Kevin: "I have 2 primary phones, and I want to be able to seamlessly use both of them. I want to register a connection between them once and not have to do that per conversation or anything like that." Each phone said to approve it on a device already in use, and neither ever showed an Approve button.
+
+**Cause.** The first browser that signs in makes the account's cross-signing keys (C13), and that was neither phone. `requestOwnUserVerification()` reaches only devices that are already cross-signed, so two unlinked devices never see each other's request.
+
+**Now any two signed-in devices of one person can link each other** (`apps/web/src/composition/human/device-link-flow.ts`):
+
+1. **Ask.** "Link this device" sends a to-device message to all other devices of the account (`com.khala.device_link.v1`, `device-link-signals.ts`), every 15 seconds for at most 10 minutes. The other device shows one prompt with Approve. The message only shows or hides that prompt; trust comes from the emoji. A Matrix verification request can't ask the question itself, because the SDK cancels two that cross.
+2. **Approve.** The approving device sends the one verification request. If neither device has the account's keys, it makes new ones first (`account-keys.ts`). Matrix wants the account's password for that, which only the control server can derive. So the browser gives the three public keys to `POST /api/human/messaging/signing-keys`, and the server uploads them. It gets no private key, so it still can't vouch for a device.
+3. **Warn.** New account keys unlink the devices that the old ones linked. The prompt says so before Approve, and a linked device that is open can answer instead. An unlinked device keeps its messages and is linked again the same way.
+
+**Trade-off.** Someone who can sign in as this person on two browsers can link those two and unlink the rest. It shows them no earlier message, because those keys come only from a device that has them. New messages already reach every signed-in device.
+
+**Limits.** One device alone can't be linked. On a phone, a browser and the Home Screen app are two devices.
 
 ### Verification
 
 - (a) Live: `tests/integration/agent/agent-history.spec.ts`. On a freshly wiped stack (C13: the owner's first device), three messages are sent, then an agent joins and `read` returns all three. The agent log shows `m.room_key_bundle` received and imported. The spec fails without the sharer: the agent marks the bundle pending, and "No key bundle found" is logged.
-- (b) Live: `tests/integration/human/device-history.spec.ts`, on a freshly wiped stack. Device 1 sends three messages. Device 2 signs in and shows none of them, plus "Earlier messages are locked on this device". It asks for approval, device 1 approves, and both show the same emoji and confirm. Device 2 then shows all three messages. Device 1 is then closed, and an agent added from device 2 alone reads the three messages (#1419 from an approved later device). The prompt is `apps/web/src/composition/human/device-link.tsx`.
-- Not verified live: whether the pushed cross-signing private keys are imported, which would let an approved device approve further devices. The backup key push is verified by the restore.
+- (b) Live: `tests/integration/human/device-history.spec.ts`, on a freshly wiped stack. Device 1 sends three messages. Device 2 signs in and shows none of them. It asks, device 1 approves, and both show the same emoji and confirm. Device 2 then shows all three messages. Device 1 is then closed; device 2 alone links device 3, and an agent added from device 2 reads the three messages (#1419 from a linked later device).
+- Without a linked device, live, in the same file: the first browser is closed, two later devices link each other, and the second one shows a message that only the first one could read. The agent that joined before the account's keys were replaced goes on reading and sending, and a new agent added from the second device reads the messages that device was given.

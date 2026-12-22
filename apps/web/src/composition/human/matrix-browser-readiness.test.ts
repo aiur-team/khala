@@ -27,7 +27,7 @@ it('opens locally and completes device start while cross-signing bootstrap never
   const sendEvent = vi.fn(async () => ({ event_id: '$mode' }));
   const client = {
     initRustCrypto: vi.fn(async () => {}), getCrypto: () => crypto,
-    getUserId: () => '@bob:test', stopClient: vi.fn(),
+    getUserId: () => '@bob:test', getDeviceId: () => 'BOB', stopClient: vi.fn(),
     getRoom: (id: string) => id === roomId ? { getMyMembership: () => membership, hasEncryptionStateEvent: () => true } : null,
     sendEvent,
     on: vi.fn((event, listener) => { if (event === ClientEvent.Sync) synced = listener; }),
@@ -37,7 +37,7 @@ it('opens locally and completes device start while cross-signing bootstrap never
   const principal = { ownerId: 'bob', verifiedEmail: 'bob@test' } as never;
   const ports = createMatrixBrowserPorts({ identity: {} as never, credentials: {
     resolve: vi.fn(async () => ({ kind: 'unavailable' as const })),
-  }, limits: {} as never, participants: {
+  }, limits: {} as never, publishSigningKeys: async () => false, participants: {
     resolve: vi.fn(async () => new Map([['@bob:test', { participantId: 'bob', kind: 'human', ownerId: 'bob', displayName: 'Bob', deviceIds: [] } as never]])),
   } });
   expect(ports.isJoined(roomId)).toBe(false);
@@ -84,7 +84,7 @@ it('reports the Live sync state from client sync events, scoped to the active ow
   let catchingUp = false;
   const emit = (next: SyncState) => { state = next; for (const listener of [...listeners]) listener(next); };
   const client = {
-    initRustCrypto: vi.fn(async () => {}), stopClient: vi.fn(), getUserId: () => '@bob:test',
+    initRustCrypto: vi.fn(async () => {}), stopClient: vi.fn(), getUserId: () => '@bob:test', getDeviceId: () => 'BOB',
     getCrypto: () => ({ getOwnDeviceKeys: vi.fn(async () => ({ ed25519: 'fingerprint' })),
       getCrossSigningStatus: vi.fn(async () => ({ privateKeysCachedLocally: { masterKey: true } })),
       userHasCrossSigningKeys: vi.fn(async () => true) }),
@@ -96,7 +96,7 @@ it('reports the Live sync state from client sync events, scoped to the active ow
   vi.mocked(createClient).mockReturnValue(client);
   const ports = createMatrixBrowserPorts({ identity: {} as never, credentials: {
     resolve: vi.fn(async () => ({ kind: 'unavailable' as const })),
-  }, limits: {} as never, participants: {
+  }, limits: {} as never, publishSigningKeys: async () => false, participants: {
     resolve: vi.fn(async () => new Map([['@bob:test', { participantId: 'bob', kind: 'human', ownerId: 'bob', displayName: 'Bob', deviceIds: [] } as never]])),
   } });
   const bob = 'bob' as never;
