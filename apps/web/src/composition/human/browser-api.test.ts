@@ -25,7 +25,7 @@ describe('createHumanBrowserApi', () => {
   it('exposes only the human admission and messaging adapters', () => {
     const fetch = vi.fn<typeof globalThis.fetch>();
     const api = createHumanBrowserApi({ origin, homeserverOrigin, limits, fetch });
-    expect(Object.keys(api).sort()).toEqual(['administration', 'admission', 'agentJoin', 'agentNames', 'channelLinks', 'credentials', 'identity', 'participants', 'profile']);
+    expect(Object.keys(api).sort()).toEqual(['administration', 'admission', 'agentJoin', 'agentNames', 'channelLinks', 'credentials', 'identity', 'participants', 'profile', 'publishSigningKeys']);
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -337,6 +337,17 @@ describe('createHumanBrowserApi', () => {
     const api = createHumanBrowserApi({ origin, homeserverOrigin, limits, fetch });
     expect(await api.participants.resolve(['@bot:hs'])).toBeNull();
     expect(api.participants.describe(entry.participantId)).toBeUndefined();
+  });
+
+  it('publishes new account keys with the current CSRF proof, and says whether they were taken', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(json(200, { principal, csrfToken: 'csrf-proof' }))
+      .mockResolvedValueOnce(json(200, { kind: 'ok' })).mockResolvedValueOnce(json(503, { code: 'unavailable' }));
+    const api = createHumanBrowserApi({ origin, homeserverOrigin, limits, fetch });
+    const keys = { master_key: {}, self_signing_key: {}, user_signing_key: {} };
+    expect([await api.publishSigningKeys(keys), await api.publishSigningKeys(keys)]).toEqual([true, false]);
+    const [url, init] = fetch.mock.calls[1]!;
+    expect([url, new Headers(init?.headers).get('x-khala-csrf'), JSON.parse(String(init?.body))]).toEqual([`${origin}/api/human/messaging/signing-keys`, 'csrf-proof', keys]);
   });
 
   it('decodes server-authoritative Matrix participant mappings', async () => {

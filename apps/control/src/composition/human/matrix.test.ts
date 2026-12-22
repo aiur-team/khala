@@ -410,6 +410,31 @@ describe('createMatrixHumanServices', () => {
     });
   });
 
+  it('replaces the account keys with the password that only this server can derive', async () => {
+    let status = 200, password: unknown;
+    const uploads: unknown[] = [];
+    const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const path = new URL(input instanceof Request ? input.url : input.toString()).pathname;
+      const value = JSON.parse(String(init?.body)) as { identifier: { user: string }; device_id: string; password: string };
+      if (path.endsWith('/login')) {
+        password = value.password;
+        return json(200, { user_id: value.identifier.user, device_id: value.device_id, access_token: 'control-token' });
+      }
+      expect([path, new Headers(init?.headers).get('authorization')]).toEqual(['/_matrix/client/v3/keys/device_signing/upload', 'Bearer control-token']);
+      uploads.push(value);
+      return json(status, {});
+    });
+    const { sessions } = services(fetch);
+    const keys = { master_key: { usage: ['master'] }, self_signing_key: { usage: ['self_signing'] }, user_signing_key: { usage: ['user_signing'] } };
+
+    expect(await sessions.replaceSigningKeys(principal, keys)).toEqual({ kind: 'ok' });
+    expect(password).toEqual(expect.any(String));
+    expect(uploads).toEqual([{ ...keys, auth: { type: 'm.login.password', password,
+      identifier: { type: 'm.id.user', user: ownerMatrixUserId(principal.ownerId, 'matrix.example.test') } } }]);
+    status = 400;
+    expect(await sessions.replaceSigningKeys(principal, keys)).toEqual({ kind: 'unavailable' });
+  });
+
   it.each(['none', 'full'] as const)('joins an admitted %s-history participant', async (history) => {
     const roomId = '!room:matrix.example.test' as RoomId;
     let joined = false;

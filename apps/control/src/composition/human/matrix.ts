@@ -71,7 +71,15 @@ export interface MatrixSessionIssuer {
     Readonly<{ kind: 'ok'; participants: readonly MatrixParticipant[] }>
     | Readonly<{ kind: 'forbidden' | 'unavailable'; localDiagnostic?: Readonly<{ stage: 'membership' | 'control_login' | 'joined_members'; status: number }> }>
   >;
+  /**
+   * Publishes the public account keys that the human's browser just made in place of older ones. Matrix asks for
+   * the account's password to replace them, and only this server can derive it. It never sees a private key.
+   */
+  replaceSigningKeys(principal: AuthPrincipal, keys: SigningKeys, options?: CallOptions): Promise<Readonly<{ kind: 'ok' | 'unavailable' }>>;
 }
+
+/** The body of Matrix's cross-signing key upload: public keys and their signatures. */
+export type SigningKeys = Readonly<Record<'master_key' | 'self_signing_key' | 'user_signing_key', Readonly<Record<string, unknown>>>>;
 
 export type MatrixParticipant = Participant;
 
@@ -434,6 +442,28 @@ export function createMatrixHumanServices(options: MatrixHumanOptions): MatrixHu
           publishedFingerprint: await publishedFingerprint(session, call),
         },
       };
+    },
+    async replaceSigningKeys(principal, keys, call) {
+      const session = await controlLogin(principal.ownerId, call);
+      if (session === null) return { kind: 'unavailable' };
+      try {
+        const response = await request('/_matrix/client/v3/keys/device_signing/upload', {
+          method: 'POST',
+          headers: {
+            accept: 'application/json',
+            authorization: `Bearer ${session.accessToken}`,
+            'content-type': 'application/json',
+          },
+          body: JSON.stringify({ ...keys, auth: {
+            type: 'm.login.password',
+            identifier: { type: 'm.id.user', user: session.userId },
+            password: password(principal.ownerId),
+          } }),
+        }, call);
+        return { kind: response.status === 200 ? 'ok' : 'unavailable' };
+      } catch {
+        return { kind: 'unavailable' };
+      }
     },
     async resolveParticipants(userIds) {
       if (userIds.length > 100 || new Set(userIds).size !== userIds.length) return { kind: 'unavailable' };

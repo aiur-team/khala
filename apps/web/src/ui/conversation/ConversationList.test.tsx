@@ -117,9 +117,11 @@ describe('ConversationList', () => {
       .toContain('<span>3 unread</span><button type="button" class="kh-ib sm" aria-label="New channel"></button></div>');
   });
 
-  it('places Sync devices after the scrollable channel rows', () => {
-    const html = render([release], { onSyncDevices: vi.fn() });
-    expect(html).toMatch(/<div class="kh-convos">.*Release 0\.9 go \/ no-go.*<\/div><div class="kh-list-foot"><button type="button" class="kh-sync-devices">Sync devices<\/button><\/div>$/su);
+  it('offers to link a device after the scrollable channel rows', () => {
+    const html = render([release], { onLinkDevice: vi.fn(), deviceLinked: false });
+    expect(html).toMatch(/<div class="kh-convos">.*Release 0\.9 go \/ no-go.*<\/div><div class="kh-list-foot"><button type="button" class="kh-link-device">Link this device<\/button><\/div>$/su);
+    for (const deviceLinked of [true, null]) expect(render([release], { onLinkDevice: vi.fn(), deviceLinked })).toContain('>Link another device</button>');
+    expect(render([release])).not.toContain('kh-list-foot');
   });
 
   it('searches the preview text as well as the title', () => {

@@ -1,9 +1,9 @@
-// An agent this owner added gets earlier messages only from a verified device (#1474). Until device
-// approval verifies this one, the channel says so and offers the approval flow; the notice clears once shared.
+// An agent this owner added gets earlier messages only from a linked device (#1474). Until this one is
+// linked, the channel says so and offers to link it; the notice clears once shared.
 
 import { useSyncExternalStore } from 'react';
 import type { UnsharedHistory } from './matrix-browser';
-import { requestDeviceSync } from './device-link';
+import { linkDevice } from './device-link';
 
 let unshared: readonly UnsharedHistory[] = [];
 const listeners = new Set<() => void>();
@@ -23,9 +23,9 @@ export function HistoryShareNotice({ roomId }: Readonly<{ roomId: string }>) {
   if (names.length === 0) return null;
   return <div className="kh-cname-banner">
     <div className="kh-cname" role="status">
-      <p className="kh-cname-note">Earlier messages weren't shared with {names.join(', ')}: this device isn't verified.</p>
+      <p className="kh-cname-note">{names.join(', ')} can't read earlier messages until you link this device. You do this once, not per channel.</p>
       <div className="kh-cname-actions">
-        <button type="button" className="kh-btn pri" onClick={requestDeviceSync}>Verify this device</button>
+        <button type="button" className="kh-btn pri" onClick={linkDevice}>Link this device</button>
       </div>
     </div>
   </div>;

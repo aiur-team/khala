@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { appendEntries, readCursor, unread } from './inbox';
-import { channelFiles, channelsDir, ensureStateDir, filesForDir, readJson, type StatusFile, removeStateFile, stateKey, StateError, writeStateFile, type SessionFiles } from './state';
+import { channelFiles, channelsDir, ensureStateDir, filesForDir, privateDirExists, readJson, type StatusFile, removeStateFile, stateKey, StateError, writeStateFile, type SessionFiles } from './state';
 
 export type ChannelRef = { key: string; roomId: string; channelName?: string; files: SessionFiles; legacy: boolean };
 type ChannelMetadata = { roomId: string; channelName?: string; joinedAt: string };
@@ -38,7 +38,7 @@ export async function listChannels(files: SessionFiles): Promise<ChannelRef[]> {
     for (const key of await fs.readdir(dir)) {
       if (!/^[a-f0-9]{24}$/.test(key)) continue;
       const nested = filesForDir(path.join(dir, key));
-      await ensureStateDir(nested.dir);
+      if (!await privateDirExists(nested.dir)) continue; // Removed since the folder was read.
       const metadata = await readJson<ChannelMetadata | null>(path.join(nested.dir, 'channel.json'));
       const id = roomId(metadata);
       if (!id || channelKey(id) !== key) continue;

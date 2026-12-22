@@ -51,6 +51,7 @@ function startHostedApplication(target: Element, appOrigin: string, homeserverOr
     credentials: api.credentials,
     participants: api.participants,
     limits: decodedLimits.value,
+    publishSigningKeys: api.publishSigningKeys,
   });
   const application = createHumanApplication({
     describeParticipant: api.participants.describe,

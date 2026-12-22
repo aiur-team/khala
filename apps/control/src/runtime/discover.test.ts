@@ -189,6 +189,7 @@ describe('renderRouteManifest', () => {
       { path: '/api/human/channels/remove-human', methods: ['POST'], domain: 'human' },
       { path: '/api/human/channels/remove-agent', methods: ['POST'], domain: 'human' },
       { path: '/api/human/messaging/session', methods: ['POST'], domain: 'human' },
+      { path: '/api/human/messaging/signing-keys', methods: ['POST'], domain: 'human' },
       { path: '/api/human/messaging/participants', methods: ['POST'], domain: 'human' },
     ]);
     expect(JSON.stringify(manifest)).not.toContain('pairing/redeem');

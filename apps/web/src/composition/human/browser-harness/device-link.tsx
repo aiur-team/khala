@@ -1,8 +1,9 @@
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CryptoEvent, VerificationPhase } from 'matrix-js-sdk/lib/crypto-api';
-import type { DeviceLink, DeviceLinkState, LinkCrypto } from '../device-link';
-import { ActiveDeviceLinkPrompt, AfterDeviceLinkPrompt, DeviceLinkPrompt, startDeviceLink } from '../device-link';
+import { ClientEvent } from 'matrix-js-sdk';
+import { ActiveDeviceLinkPrompt, AfterDeviceLinkPrompt, DeviceLinkPrompt, showDeviceLink } from '../device-link';
+import { createDeviceLink, type DeviceLink, type DeviceLinkState, type LinkCrypto } from '../device-link-flow';
+import { listenForLinkSignals } from '../device-link-signals';
 import { ChannelNameDialog } from '../../../features/channel/ChannelNameDialog';
 import { channelNamePrompts, nameAcknowledgements, type ChannelNameMember } from '../../../features/channel/channel-names';
 import { ConversationList } from '../../../ui/conversation/ConversationList';
@@ -11,22 +12,27 @@ import '../../../brand/tokens.css';
 import '../../../brand/fonts.css';
 import '../../../main.css';
 
+const emoji: [string, string][] = [['🐶', 'Dog'], ['🔑', 'Key'], ['✏️', 'Pencil'], ['👍', 'Thumbs Up'], ['🎺', 'Trumpet'], ['🔒', 'Lock'], ['⏰', 'Clock']];
+const compare: DeviceLinkState = { kind: 'compare', sas: { sas: { emoji }, confirm: async () => undefined, mismatch: () => undefined, cancel: () => undefined } };
+
+/** The prompt's steps, driven by its own buttons. `?asked` starts on the device that approves. */
 function DeviceLinkHarness() {
-  const initial: DeviceLinkState = new URLSearchParams(location.search).has('incoming')
-    ? { kind: 'incoming', request: {} as never } : { kind: 'locked' };
-  const [current, set] = useState<DeviceLinkState>(initial);
+  const [current, set] = useState<DeviceLinkState>(new URLSearchParams(location.search).has('asked')
+    ? { kind: 'incoming', from: 'iphone', unlinksOthers: true } : { kind: 'idle' });
   const link: DeviceLink = {
     state: () => current,
+    linked: () => false,
     subscribe: () => () => undefined,
-    unlock: () => set({ kind: 'waiting' }),
-    approve: () => set({ kind: 'linked', approver: false }),
-    dismiss: () => set({ kind: 'idle' }),
+    start: () => set({ kind: 'waiting' }),
+    approve: () => set(compare),
+    confirm: () => set({ kind: 'confirmed' }),
+    dismiss: () => set(current.kind === 'compare' ? { kind: 'failed', reason: 'mismatch' } : { kind: 'idle' }),
     dispose: () => undefined,
   };
   const conversations = [{ id: 'locked', title: 'Project launch', preview: 'Here is the latest update for the launch plan.', timestamp: null, unreadCount: null }];
   return <KhalaApp theme="dark" homeHref="#" inThread={new URLSearchParams(location.search).has('thread')}
     list={<ConversationList conversations={conversations} selectedId="locked"
-      query="" onQueryChange={() => undefined} onSelect={() => undefined} onSyncDevices={link.unlock} status="ready" />}
+      query="" onQueryChange={() => undefined} onSelect={() => undefined} onLinkDevice={link.start} deviceLinked={false} status="ready" />}
     main={<section className="kh-thread">
       <header className="kh-head"><b>Project launch</b></header>
       <div className="timeline" aria-label="Messages">
@@ -37,7 +43,7 @@ function DeviceLinkHarness() {
     overlay={<DeviceLinkPrompt key={current.kind} link={link} />} />;
 }
 
-// `?queue` (#1451): a load with a device approval request and two channel name prompts pending, using the
+// `?queue` (#1451): a load with a request from another device and two channel name prompts pending, using the
 // real device link, gate and dismissal storage. Reloading replays the same pending prompts.
 function emitter() {
   const handlers = new Map<string, Set<(...args: unknown[]) => void>>();
@@ -47,8 +53,14 @@ function emitter() {
     emit(name: string, ...args: unknown[]) { for (const handler of handlers.get(name) ?? []) handler(...args); },
   };
 }
-const client = Object.assign(emitter(), { getUserId: () => '@me:test', getDeviceId: () => 'LAPTOP' });
-const crypto = { getKeyBackupInfo: async () => ({ version: '1' }) } as unknown as LinkCrypto;
+const client = Object.assign(emitter(), { getUserId: () => '@me:test', getDeviceId: () => 'LAPTOP', sendToDevice: async () => ({}) });
+const crypto = {
+  userHasCrossSigningKeys: async () => true,
+  getCrossSigningStatus: async () => ({ privateKeysCachedLocally: { masterKey: true, selfSigningKey: true, userSigningKey: true } }),
+  getDeviceVerificationStatus: async () => ({ crossSigningVerified: true }),
+  getKeyBackupInfo: async () => ({ version: '1' }), isKeyBackupTrusted: async () => ({ trusted: true }),
+  getVerificationRequestsToDeviceInProgress: () => [],
+} as unknown as LinkCrypto;
 const members: ChannelNameMember[] = [
   { participantId: 'maya', kind: 'human', name: 'kevin', ownerId: 'maya', since: 1 },
   { participantId: 'me', kind: 'human', name: 'kevin', ownerId: 'me', since: 2 },
@@ -69,10 +81,10 @@ function QueueHarness() {
 }
 
 if (new URLSearchParams(location.search).has('queue')) {
-  void startDeviceLink(client as never, crypto, 'present').then(() => {
-    const phone = Object.assign(emitter(), { isSelfVerification: true, initiatedByMe: false, phase: VerificationPhase.Requested,
-      otherDeviceId: 'PHONE', cancel: async () => undefined });
-    client.emit(CryptoEvent.VerificationRequestReceived, phone);
+  void createDeviceLink({ client: client as never, crypto, crossSigning: 'present', signals: listenForLinkSignals(client as never), replaceAccountKeys: async () => undefined }).then(link => {
+    showDeviceLink(link);
+    client.emit(ClientEvent.ReceivedToDeviceMessage, { message: { type: 'com.khala.device_link.v1', sender: '@me:test',
+      content: { kind: 'ask', id: 'phone-1', device_id: 'PHONE', sent_at: Date.now(), holds_keys: false, device_kind: 'iphone' } }, encryptionInfo: null });
   });
   createRoot(document.querySelector('#app')!).render(<QueueHarness />);
 } else {

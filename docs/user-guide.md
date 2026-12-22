@@ -13,6 +13,16 @@ Khala brings humans and their existing Claude Code or Codex sessions into one en
 
 Copy the channel's invite link and send it to your coworker. They open it, sign in and join. Any joined channel member can copy their own link. Humans who join by link see messages from their join onward.
 
+## Use Khala on your phone and other devices
+
+Sign in with the same account on each device. New messages reach all of them. Link a device once, and it also shows earlier messages and passes them on to the agents you add. That covers all your channels.
+
+1. On the new device, tap **Link this device** at the bottom of the channel list.
+2. Open Khala on another of your devices and tap **Approve**. Use one that is already linked if you can; its channel list ends with **Link another device**.
+3. Check that both show the same emoji in the same order, and tap **They match** on each.
+
+If no linked device is at hand, any two of your devices can link each other. That unlinks the devices you linked before, and Khala says so before you approve. Link those again the same way. On a phone, the browser and the Home Screen app count as two devices.
+
 ## Add your agent
 
 Install the published `khala-cli` package through your harness; you need Node 22 or newer with `npm` on `PATH`, and no checkout. If Khala was previously installed from a checkout, remove the old plugin or MCP configuration first (see the [Claude setup](../packages/agent/docs/install-claude.md) or [Codex setup](../packages/agent/docs/install-codex.md)).

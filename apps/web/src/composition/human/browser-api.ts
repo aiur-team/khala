@@ -39,6 +39,7 @@ import { createIndexedDbMarkerStore, hasOwnerCryptoStore, type CredentialSource 
 import { parsePublicOrigin } from './hosted-config';
 import { rememberSignInReturn } from './sign-in-return';
 import type { HumanChannelLinks } from './channel-links';
+import type { PublishSigningKeys } from './account-keys';
 
 const ME_PATH = '/api/human/me';
 /** How recent a signed-in read must be for the credential exchange to reuse it. */
@@ -52,6 +53,7 @@ const INSPECT_PATH = '/api/human/invitations/inspect';
 const ADMIT_PATH = '/api/human/invitations/admit';
 const MATRIX_SESSION_PATH = '/api/human/messaging/session';
 const MATRIX_PARTICIPANTS_PATH = '/api/human/messaging/participants';
+const SIGNING_KEYS_PATH = '/api/human/messaging/signing-keys';
 export type BrowserParticipantSession = Readonly<{ deviceId: string; matrixAccessToken: string }>;
 type Fetch = typeof globalThis.fetch;
 
@@ -77,6 +79,7 @@ export type HumanBrowserApi = Readonly<{
   admission: AdmissionPort;
   channelLinks: HumanChannelLinks;
   credentials: CredentialSource;
+  publishSigningKeys: PublishSigningKeys;
   participants: Readonly<{
     describe(participantId: string): Participant | undefined;
     /** The same details by Matrix user id, once a room has resolved that member. */
@@ -556,5 +559,6 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
       return body && hasExactKeys(body, ['kind']) && body.kind === 'ok' ? { kind: 'ok', value: null } : unavailable();
     },
   };
-  return { administration, agentJoin, agentNames, profile, identity, admission, channelLinks, credentials, participants };
+  const publishSigningKeys: PublishSigningKeys = async keys => (await mutation(SIGNING_KEYS_PATH, keys))?.status === 200;
+  return { administration, agentJoin, agentNames, profile, identity, admission, channelLinks, credentials, publishSigningKeys, participants };
 }

@@ -4,13 +4,13 @@ import { HistoryShareNotice, setUnsharedHistory } from './history-share-notice';
 
 afterEach(() => { setUnsharedHistory([]); });
 
-it('tells the owner which agents in this channel missed earlier messages, and offers device approval', () => {
+it('tells the owner which agents in this channel missed earlier messages, and offers to link this device', () => {
   expect(renderToStaticMarkup(<HistoryShareNotice roomId="!a:test" />)).toBe('');
   setUnsharedHistory([{ roomId: '!a:test', userId: '@agent-1:test', name: 'Claude' }, { roomId: '!b:test', userId: '@agent-2:test', name: 'Codex' }]);
   const html = renderToStaticMarkup(<HistoryShareNotice roomId="!a:test" />);
-  expect(html).toContain('Earlier messages weren&#x27;t shared with Claude: this device isn&#x27;t verified.');
+  expect(html).toContain('Claude can&#x27;t read earlier messages until you link this device. You do this once, not per channel.');
   expect(html).not.toContain('Codex');
-  expect(html).toContain('Verify this device');
+  expect(html).toContain('>Link this device</button>');
   setUnsharedHistory([]);
   expect(renderToStaticMarkup(<HistoryShareNotice roomId="!a:test" />)).toBe('');
 });
