@@ -115,6 +115,13 @@ it('reports claimed and ready as they are, even after expiry', async () => {
     expect(f.deps.provisioner.provision).not.toHaveBeenCalled();
   }
 });
+it('passes on why the agent gave up', async () => {
+  const f = await fixture(); const read = await f.joins.read(f.joinId); if (read.kind !== 'found') throw Error();
+  await f.joins.replace(f.joinId, read.revision, { ...read.record, state: 'claimed', ownerId: 'owner', agentUserId: credentials.userId, failure: 'homeserver_unreachable' }, 'test');
+  for (const handler of [f.handlers.status, f.handlers.view]) {
+    expect(await (await handler(f.request())).json()).toMatchObject({ state: 'claimed', failure: 'homeserver_unreachable' });
+  }
+});
 it('fails closed on store and thrown membership failures', async () => {
   const f = await fixture(); vi.spyOn(f.deps.joins, 'read').mockResolvedValue({ kind: 'unavailable' });
   expect((await f.handlers.view(f.request())).status).toBe(503);
@@ -361,7 +368,7 @@ it('auto-confirms a saved hosted session after one human approval, even after jo
     v: 1, roomId: credentials.roomId, creatorOwnerId: 'owner', inviteRefDigest: digests.inviteRef(ref), policyRevision: 1,
     policy: { v: 1, kind: 'link', history: 'none' }, status: 'active', expiresAt: null, lastAuthorizedOperationDigest: null,
   }, expiresAt: null } });
-  const agents = () => createAgentJoinAgentHandlers({ ...f.deps, origin: 'https://khala.test', secret,
+  const agents = () => createAgentJoinAgentHandlers({ ...f.deps, origin: 'https://khala.test', homeserver: credentials.homeserver, secret,
     roomName: async () => 'Channel', inviteAgent: async () => true, announceRejoin: async () => true, autoConfirm: createAgentJoinHumanHandlers(f.deps).autoConfirm });
   const create = async (overrides = {}) => {
     const response = await agents().create(new Request('https://khala.test/api/agent/join', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({

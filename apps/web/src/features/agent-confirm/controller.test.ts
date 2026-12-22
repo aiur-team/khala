@@ -67,6 +67,25 @@ describe('agent confirmation controller', () => {
     }
   });
 
+  it('stops waiting as soon as the agent says that it gave up, also after a reload', async () => {
+    for (const [failure, code] of [['homeserver_unreachable', 'agent_blocked'], ['other', 'not_finished']] as const) {
+      const failed: AgentJoinView = { ...confirmed, state: 'claimed', failure };
+      const { port, controller } = fixture();
+      controller.start(); await flush(); await controller.confirm();
+      port.status.mockResolvedValue(ok(failed));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(controller.getSnapshot()).toEqual({ state: 'error', code, view: failed });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(port.status).toHaveBeenCalledTimes(1);
+      controller.dispose();
+      const reloaded = fixture(failed);
+      reloaded.controller.start(); await flush();
+      expect(reloaded.controller.getSnapshot()).toEqual({ state: 'error', code, view: failed });
+      expect(reloaded.port.status).not.toHaveBeenCalled();
+      reloaded.controller.dispose();
+    }
+  });
+
   it('confirms with no click when Approve joins is off and the viewer issued the link, and waits for a click otherwise', async () => {
     const auto = fixture({ ...pending, access: 'auto' });
     auto.controller.start(); await flush();

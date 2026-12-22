@@ -1,7 +1,7 @@
 import { isHarnessId } from '@khala/contracts/m1/harness';
 import { inviteRemovalState } from '../invitations/removals';
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from 'node:crypto';
-import { decodeAgentCredentials, validAgentSessionId, type AgentCredentials, type Harness } from '@khala/contracts/m1/agent-join';
+import { decodeAgentCredentials, isAgentJoinFailure, validAgentSessionId, type AgentCredentials, type AgentJoinFailure, type Harness } from '@khala/contracts/m1/agent-join';
 import { nameKey } from '@khala/contracts/m1/names';
 import { decodeNameReservation } from '@khala/contracts/m1/profile';
 import { validateAgentName } from '@khala/contracts/messaging/agent-names';
@@ -24,6 +24,8 @@ export type JoinRecord = {
   sealedInvite?: string;
   /** Who issued the link the agent used. With Approve joins off, that member confirms without a click. */
   issuerOwnerId?: string;
+  /** Why the agent gave up after it took its credentials (`claimed`). */
+  failure?: AgentJoinFailure;
 };
 export const joinKey = (joinId: string): string => `agent-join/${joinId}`;
 export const isJoinId = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{22}$/u.test(value);
@@ -46,7 +48,8 @@ export function decodeJoinRecord(value: unknown): JoinRecord | null {
       || !Number.isSafeInteger(approval.generation) || approval.generation < 0
       || Object.keys(approval).some(key => !['ownerLabel', 'generation'].includes(key))) return null;
   }
-  const optional = ['rejoinSecretHash', 'sessionId', 'ownerId', 'agentUserId', 'sealedCredentials', 'sealedInvite', 'issuerOwnerId'];
+  if (Object.hasOwn(r, 'failure') && (r.state !== 'claimed' || !isAgentJoinFailure(r.failure))) return null;
+  const optional = ['failure', 'rejoinSecretHash', 'sessionId', 'ownerId', 'agentUserId', 'sealedCredentials', 'sealedInvite', 'issuerOwnerId'];
   if (Object.keys(r).some(key => !required.includes(key) && !optional.includes(key) && key !== 'rejoin' && key !== 'rejoinApproval')
     || required.some(key => typeof r[key] !== 'string')
     || optional.some(key => Object.hasOwn(r, key) && (typeof r[key] !== 'string' || !r[key]))) return null;

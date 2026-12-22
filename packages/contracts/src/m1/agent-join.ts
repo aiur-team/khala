@@ -13,7 +13,8 @@ export type AgentRejoinRequest = { roomId: string; harness: Harness; sessionId: 
 // rotated secret, so without the header the secret stays as it is. A header, not a body field: control
 // planes released before rotation reject unknown body fields but ignore unknown headers.
 export const AGENT_REJOIN_ROTATION_HEADER = 'x-khala-rejoin-rotation';
-export type AgentJoinCreated = { joinId: string; pollSecret: string; confirmUrl: string; expiresAt: string; autoConfirmed?: true; rejoinSecret?: string }; // 201
+/** `homeserver`: where the agent will connect once approved, so it can check that before it asks anyone. Hosted channels only. */
+export type AgentJoinCreated = { joinId: string; pollSecret: string; confirmUrl: string; expiresAt: string; autoConfirmed?: true; rejoinSecret?: string; homeserver?: string }; // 201
 // errors: 400 invalid_link | invalid_label | invalid_harness ; 404 link_unavailable ; 429 rate_limited
 
 // GET /api/agent/join/poll?joinId=<joinId>      header: Authorization: Bearer <pollSecret>
@@ -36,9 +37,19 @@ export type AgentCredentials = {
 // POST /api/agent/join/ready?joinId=<joinId>   header: Authorization: Bearer <pollSecret>
 // body: {}  → 204 ; 404 not_found ; 409 not_confirmed
 
+// POST /api/agent/join/failed?joinId=<joinId>  header: Authorization: Bearer <pollSecret>
+// The approved agent took its credentials but could not join, so the approval page can stop waiting.
+// body: { reason: AgentJoinFailure } → 204 (also once ready, which stays) ; 400 invalid_reason ; 404 not_found ; 409 not_confirmed
+/** A fixed set, because the page shows its own words for each and never text from the agent. */
+export const AGENT_JOIN_FAILURES = ['homeserver_unreachable', 'other'] as const;
+export type AgentJoinFailure = typeof AGENT_JOIN_FAILURES[number];
+export const isAgentJoinFailure = (value: unknown): value is AgentJoinFailure => (AGENT_JOIN_FAILURES as readonly unknown[]).includes(value);
+
 // GET  /api/human/agent-join?joinId=<joinId>          (human session cookie)
 export type AgentJoinView = { joinId: string; label: string; harness: Harness; channelName: string; roomId: string;
   state: 'pending' | 'confirmed' | 'claimed' | 'ready' | 'expired'; agentUserId?: string;
+  /** With `claimed` only: the agent gave up, and why. */
+  failure?: AgentJoinFailure;
   /**
    * `join`: the viewer is not in the channel, but the invite the agent used admits them; confirming adds both.
    * `auto`: Approve joins is off and the viewer is a member who issued the link the agent used; the page confirms without a click.
@@ -59,7 +70,7 @@ export type AgentJoinView = { joinId: string; label: string; harness: Harness; c
 export const AGENT_LABEL_MAX_CHARS = 40;
 export const M1_LABEL_MAX_BYTES = 512;
 export const CHANNEL_LINK_MAX_BYTES = 2048;
-const ERROR_CODES = ['invalid_link', 'invalid_label', 'invalid_harness', 'link_unavailable', 'rejoin_unavailable', 'route_not_found', 'rate_limited', 'not_found', 'not_confirmed', 'signed_out', 'not_member', 'already_confirmed_by_other', 'wrong_account', 'invite_unavailable'] as const;
+const ERROR_CODES = ['invalid_link', 'invalid_label', 'invalid_harness', 'invalid_reason', 'link_unavailable', 'rejoin_unavailable', 'route_not_found', 'rate_limited', 'not_found', 'not_confirmed', 'signed_out', 'not_member', 'already_confirmed_by_other', 'wrong_account', 'invite_unavailable'] as const;
 export type AgentJoinErrorCode = typeof ERROR_CODES[number];
 export type AgentJoinError = { error: AgentJoinErrorCode };
 export const AGENT_JOIN_PATH = '/api/agent/join';
@@ -75,6 +86,7 @@ export function decodeAgentRejoinRequest(input: unknown): Decoded<AgentRejoinReq
 }
 export const agentJoinPollPath = (id: string): string => `/api/agent/join/poll?joinId=${encodeURIComponent(id)}`;
 export const agentJoinReadyPath = (id: string): string => `/api/agent/join/ready?joinId=${encodeURIComponent(id)}`;
+export const agentJoinFailedPath = (id: string): string => `/api/agent/join/failed?joinId=${encodeURIComponent(id)}`;
 export const humanAgentJoinPath = (id: string): string => `/api/human/agent-join?joinId=${encodeURIComponent(id)}`;
 export const humanAgentJoinConfirmPath = (id: string): string => `/api/human/agent-join/confirm?joinId=${encodeURIComponent(id)}`;
 export const humanAgentJoinStatusPath = (id: string): string => `/api/human/agent-join/status?joinId=${encodeURIComponent(id)}`;
@@ -140,7 +152,8 @@ export function decodeAgentJoinCreated(input: unknown): Decoded<AgentJoinCreated
   return decodeWith(() => {
     const auto = typeof input === 'object' && input !== null && Object.hasOwn(input, 'autoConfirmed');
     const hasRejoinSecret = typeof input === 'object' && input !== null && Object.hasOwn(input, 'rejoinSecret');
-    const r = object(input, '', ['joinId', 'pollSecret', 'confirmUrl', 'expiresAt', ...(auto ? ['autoConfirmed'] : []), ...(hasRejoinSecret ? ['rejoinSecret'] : [])]);
+    const hasHomeserver = typeof input === 'object' && input !== null && Object.hasOwn(input, 'homeserver');
+    const r = object(input, '', ['joinId', 'pollSecret', 'confirmUrl', 'expiresAt', ...(auto ? ['autoConfirmed'] : []), ...(hasRejoinSecret ? ['rejoinSecret'] : []), ...(hasHomeserver ? ['homeserver'] : [])]);
     if (auto && r.field('autoConfirmed') !== true) fail(r.at('autoConfirmed'), 'invalid_value');
     if (hasRejoinSecret && !validAgentRejoinSecret(r.field('rejoinSecret'))) fail(r.at('rejoinSecret'), 'invalid_value');
     const joinId = identifier(r.field('joinId'), r.at('joinId'));
@@ -148,17 +161,21 @@ export function decodeAgentJoinCreated(input: unknown): Decoded<AgentJoinCreated
     const url = new URL(confirmUrl);
     const keys = [...url.searchParams.keys()];
     if (url.pathname !== '/agent/confirm' || keys.length !== 1 || keys[0] !== 'joinId' || url.searchParams.get('joinId') !== joinId) fail(r.at('confirmUrl'), 'invalid_value');
-    return { joinId, pollSecret: identifier(r.field('pollSecret'), r.at('pollSecret')), confirmUrl, expiresAt: utcTimestamp(r.field('expiresAt'), r.at('expiresAt')), ...(auto ? { autoConfirmed: true as const } : {}), ...(hasRejoinSecret ? { rejoinSecret: r.field('rejoinSecret') as string } : {}) };
+    return { joinId, pollSecret: identifier(r.field('pollSecret'), r.at('pollSecret')), confirmUrl, expiresAt: utcTimestamp(r.field('expiresAt'), r.at('expiresAt')), ...(auto ? { autoConfirmed: true as const } : {}), ...(hasRejoinSecret ? { rejoinSecret: r.field('rejoinSecret') as string } : {}), ...(hasHomeserver ? { homeserver: readOrigin(r.field('homeserver'), r.at('homeserver')) } : {}) };
   });
+}
+
+function readOrigin(input: unknown, path: string): string {
+  const value = readHttpUrl(input, path);
+  if (new URL(value).origin !== value) fail(path, 'invalid_value');
+  return value;
 }
 
 function readCredentials(input: unknown, path: string): AgentCredentials {
   const transport = typeof input === 'object' && input !== null && Object.hasOwn(input, 'transport');
   const r = object(input, path, ['homeserver', 'userId', 'accessToken', 'deviceId', 'roomId', ...(transport ? ['transport'] : [])]);
-  const homeserver = readHttpUrl(r.field('homeserver'), r.at('homeserver'));
-  if (new URL(homeserver).origin !== homeserver) fail(r.at('homeserver'), 'invalid_value');
   return {
-    homeserver,
+    homeserver: readOrigin(r.field('homeserver'), r.at('homeserver')),
     userId: readMatrixUserId(r.field('userId'), r.at('userId')),
     accessToken: identifier(r.field('accessToken'), r.at('accessToken')),
     deviceId: identifier(r.field('deviceId'), r.at('deviceId')),
@@ -183,7 +200,8 @@ export function decodeAgentJoinView(input: unknown): Decoded<AgentJoinView> {
   return decodeWith(() => {
     const hasAgent = typeof input === 'object' && input !== null && Object.hasOwn(input, 'agentUserId');
     const hasAccess = typeof input === 'object' && input !== null && Object.hasOwn(input, 'access');
-    const r = object(input, '', ['joinId', 'label', 'harness', 'channelName', 'roomId', 'state', ...(hasAgent ? ['agentUserId'] : []), ...(hasAccess ? ['access'] : [])]);
+    const hasFailure = typeof input === 'object' && input !== null && Object.hasOwn(input, 'failure');
+    const r = object(input, '', ['joinId', 'label', 'harness', 'channelName', 'roomId', 'state', ...(hasAgent ? ['agentUserId'] : []), ...(hasAccess ? ['access'] : []), ...(hasFailure ? ['failure'] : [])]);
     return {
       joinId: identifier(r.field('joinId'), r.at('joinId')),
       label: readAgentLabel(r.field('label'), r.at('label')),
@@ -193,6 +211,7 @@ export function decodeAgentJoinView(input: unknown): Decoded<AgentJoinView> {
       state: literal(r.field('state'), r.at('state'), ['pending', 'confirmed', 'claimed', 'ready', 'expired']),
       ...(hasAgent ? { agentUserId: readMatrixUserId(r.field('agentUserId'), r.at('agentUserId')) } : {}),
       ...(hasAccess ? { access: literal(r.field('access'), r.at('access'), ['join', 'auto']) } : {}),
+      ...(hasFailure ? { failure: literal(r.field('failure'), r.at('failure'), AGENT_JOIN_FAILURES) } : {}),
     };
   });
 }

@@ -1,8 +1,11 @@
 import type { AgentJoinView } from '@khala/contracts/m1/agent-join';
 import type { AgentJoinError, AgentJoinPort, AgentJoinResult } from './ports';
 
-/** `not_picked_up`: the agent never took its credentials; `not_finished`: it took them but never became ready. */
-export type AgentConfirmError = AgentJoinError | 'expired' | 'not_picked_up' | 'not_finished';
+/**
+ * `not_picked_up`: the agent never took its credentials; `not_finished`: it took them but never became ready;
+ * `agent_blocked`: it reported that it can't reach the message server.
+ */
+export type AgentConfirmError = AgentJoinError | 'expired' | 'not_picked_up' | 'not_finished' | 'agent_blocked';
 export type AgentConfirmSnapshot =
   | Readonly<{ state: 'loading' }>
   | Readonly<{ state: 'review' | 'done'; view: AgentJoinView }>
@@ -88,6 +91,7 @@ export function createAgentConfirmController({
       if (!current(token)) return;
       if (result.kind === 'error') { error(result.code, latest); return; }
       latest = result.view;
+      if (gaveUp(latest)) return;
       if (latest.state === 'expired') { error('expired', latest); return; }
       // The server invites the agent before it reports ready.
       if (latest.state === 'ready') { endOperation(); publish({ state: 'done', view: latest }); return; }
@@ -97,9 +101,16 @@ export function createAgentConfirmController({
     schedule();
   }
 
+  /** The agent said that it gave up, so there is nothing left to wait for. */
+  function gaveUp(view: AgentJoinView): boolean {
+    if (view.failure) error(view.failure === 'homeserver_unreachable' ? 'agent_blocked' : 'not_finished', view);
+    return view.failure !== undefined;
+  }
+
   function accept(result: AgentJoinResult) {
     if (result.kind === 'error') { error(result.code); return; }
     const view = result.view;
+    if (gaveUp(view)) return;
     switch (view.state) {
       case 'pending':
         // A lost confirmation response may still have reached the server.

@@ -52,6 +52,7 @@ const c2 = [
   ['/api/agent/rejoin', ['POST']],
   ['/api/agent/join/poll', ['GET']],
   ['/api/agent/join/ready', ['POST']],
+  ['/api/agent/join/failed', ['POST']],
   ['/api/human/agent-join', ['GET']],
   ['/api/human/agent-join/confirm', ['POST']],
   ['/api/human/agent-join/status', ['GET']],
@@ -76,11 +77,11 @@ it('maps runtime initialization failures to 503 on every C2 route', async () => 
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'unavailable' });
   }
-  expect(load).toHaveBeenCalledTimes(9);
+  expect(load).toHaveBeenCalledTimes(c2.length);
   const response = await handle(new Request(origin + '/api/agent/join/poll/abc'));
   expect(response.status).toBe(404);
   expect(await response.json()).toMatchObject({ code: 'not_found' });
-  expect(load).toHaveBeenCalledTimes(9);
+  expect(load).toHaveBeenCalledTimes(c2.length);
 });
 
 it.each([

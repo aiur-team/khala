@@ -1,5 +1,5 @@
 import { isHarnessId } from '@khala/contracts/m1/harness';
-import { AGENT_REJOIN_ROTATION_HEADER, agentConfirmPagePath, decodeAgentRejoinRequest, validAgentSessionId, validAgentRejoinSecret, type Harness, type AgentJoinCreated } from '@khala/contracts/m1/agent-join';
+import { AGENT_REJOIN_ROTATION_HEADER, agentConfirmPagePath, decodeAgentRejoinRequest, isAgentJoinFailure, validAgentSessionId, validAgentRejoinSecret, type Harness, type AgentJoinCreated } from '@khala/contracts/m1/agent-join';
 import { validateAgentName } from '@khala/contracts/messaging/agent-names';
 import { nextRejoinSecret, REJOIN_SECRET_GRACE_MS, rejoinApprovalKey, rejoinIdentity, validRejoinApproval, type RejoinApproval } from './rejoin';
 import { safeRead } from '../invitations/internal';
@@ -8,10 +8,11 @@ import { consumeJoinBudget, consumeRejoinIdentityBudget, createJoinStore, effect
 export { AGENT_JOIN_PATH } from '@khala/contracts/m1/agent-join';
 export const AGENT_JOIN_POLL_PATH = '/api/agent/join/poll';
 export const AGENT_JOIN_READY_PATH = '/api/agent/join/ready';
+export const AGENT_JOIN_FAILED_PATH = '/api/agent/join/failed';
 export const AGENT_REJOIN_PATH = '/api/agent/rejoin';
 export type AgentJoinAgentDeps = Readonly<{
   joins: ReturnType<typeof createJoinStore>; store: ControlStore; clock: () => number;
-  random: (bytes: number) => Uint8Array; origin: string; secret: string;
+  random: (bytes: number) => Uint8Array; origin: string; homeserver: string; secret: string;
   autoConfirm?: (joinId: string) => Promise<boolean>;
   roomName(ownerId: OwnerId, roomId: RoomId): Promise<string | null>;
   /** Invites the agent as its owner, so no browser tab or device lock is needed to finish joining. */
@@ -69,7 +70,7 @@ export function createAgentJoinAgentHandlers(deps: AgentJoinAgentDeps) {
     if (deps.autoConfirm && !await deps.autoConfirm(joinId)) return error('unavailable', 503);
     const current = deps.autoConfirm ? await deps.joins.read(joinId) : undefined;
     if (current && current.kind !== 'found') return error('unavailable', 503);
-    const result: AgentJoinCreated = { ...(current?.kind === 'found' && current.record.state === 'confirmed' ? { autoConfirmed: true } : {}), joinId, pollSecret, confirmUrl: deps.origin + agentConfirmPagePath(joinId), expiresAt: record.expiresAt };
+    const result: AgentJoinCreated = { ...(current?.kind === 'found' && current.record.state === 'confirmed' ? { autoConfirmed: true } : {}), joinId, pollSecret, confirmUrl: deps.origin + agentConfirmPagePath(joinId), expiresAt: record.expiresAt, homeserver: deps.homeserver };
     return json(result, 201);
   });
   const rejoin = guarded('POST', async request => {
@@ -200,7 +201,8 @@ export function createAgentJoinAgentHandlers(deps: AgentJoinAgentDeps) {
     // Invite before marking ready: a failed invite leaves the join claimed, so the agent can retry ready.
     if (!record.ownerId || !record.agentUserId
       || !await deps.inviteAgent(record.ownerId as OwnerId, record.roomId as RoomId, record.agentUserId)) return error('unavailable', 503);
-    const write = await deps.joins.replace(record.joinId, revision, { ...record, state: 'ready' }, 'ready');
+    const next = { ...record, state: 'ready' as const }; delete next.failure;
+    const write = await deps.joins.replace(record.joinId, revision, next, 'ready');
     if (write.kind === 'applied') return empty();
     if (write.kind === 'conflict') {
       const read = await deps.joins.read(record.joinId);
@@ -208,5 +210,18 @@ export function createAgentJoinAgentHandlers(deps: AgentJoinAgentDeps) {
     }
     return error('unavailable', 503);
   });
-  return { create, rejoin, poll, ready };
+  const failed = guarded('POST', async request => {
+    const auth = await authenticate(request);
+    if (!auth) return error('not_found', 404);
+    let reason: unknown;
+    try { reason = (await request.json() as { reason?: unknown } | null)?.reason; } catch { /* Refused below. */ }
+    if (!isAgentJoinFailure(reason)) return error('invalid_reason', 400);
+    const { record, revision } = auth;
+    // An agent that became ready was invited; trouble after that is not a failed join.
+    if (record.state === 'ready') return empty();
+    if (record.state !== 'claimed') return error('not_confirmed', 409);
+    const write = await deps.joins.replace(record.joinId, revision, { ...record, failure: reason }, 'failed');
+    return write.kind === 'applied' ? empty() : error('unavailable', 503);
+  });
+  return { create, rejoin, poll, ready, failed };
 }

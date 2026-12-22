@@ -60,7 +60,7 @@ describe('AgentConfirm', () => {
   it.each<[AgentConfirmError, string]>([
     ['not_member', 'Not a member'], ['wrong_account', 'Wrong account'], ['invite_unavailable', 'Invite expired'],
     ['not_found', 'Invalid link'], ['expired', 'Request expired'], ['already_confirmed_by_other', 'Already confirmed'],
-    ['not_picked_up', 'Agent not responding'], ['not_finished', 'Join incomplete'], ['unavailable', 'Khala unavailable'],
+    ['not_picked_up', 'Agent not responding'], ['not_finished', 'Join incomplete'], ['agent_blocked', 'Agent can&#x27;t reach Khala'], ['unavailable', 'Khala unavailable'],
     ['signed_out', 'Signed out'],
   ])('renders %s briefly with the right action', (code, copy) => {
     const html = render({ state: 'error', code });

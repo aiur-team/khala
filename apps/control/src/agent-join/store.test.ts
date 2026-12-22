@@ -74,6 +74,9 @@ it('strictly decodes records and strips undefined keys', () => {
   const { record } = fixture();
   expect(decodeJoinRecord(toStored({ ...record, ownerId: undefined } as unknown as JoinRecord))).toEqual(record);
   for (const patch of [{ extra: 1 }, { label: ' system ' }, { harness: 'Bad Harness' }, { joinId: 'bad' }, { pollSecretHash: 'secret' }, { expiresAt: 'bad' }, { state: 'confirmed' }, { ownerId: 4 }, { rejoinApproval: { ownerLabel: 'Kevin', generation: -1 } }, { rejoinApproval: { ownerLabel: '', generation: 0 } }]) expect(decodeJoinRecord({ ...record, ...patch })).toBeNull();
+  const claimed = { ...record, state: 'claimed', ownerId: 'owner', agentUserId: '@agent:matrix.test' };
+  expect(decodeJoinRecord({ ...claimed, failure: 'other' })).toEqual({ ...claimed, failure: 'other' });
+  for (const patch of [{ failure: 'made up' }, { failure: 'other', state: 'ready' }]) expect(decodeJoinRecord({ ...claimed, ...patch })).toBeNull();
   expect(pollSecretMatches('poll-secret', record.pollSecretHash)).toBe(true);
   expect(pollSecretMatches('wrong', record.pollSecretHash)).toBe(false);
 });

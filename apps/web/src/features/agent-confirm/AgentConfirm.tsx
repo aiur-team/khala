@@ -21,6 +21,7 @@ const errors: Record<AgentConfirmError, string> = {
   already_confirmed_by_other: 'Already confirmed',
   not_picked_up: 'Agent not responding',
   not_finished: 'Join incomplete',
+  agent_blocked: "Agent can't reach Khala",
   unavailable: 'Khala unavailable',
   signed_out: 'Signed out',
 };
