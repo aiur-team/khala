@@ -65,9 +65,23 @@ describe('M1 agent join', () => {
     expect(join.decodeAgentJoinPoll(null).ok).toBe(false);
     expect(join.decodeAgentJoinPoll({ state: 'ready' }).ok).toBe(false);
   });
+  it('carries the message server on a new join and why an agent gave up, from a fixed list', () => {
+    const hosted = { ...created, homeserver: 'https://matrix.example' };
+    expect(join.decodeAgentJoinCreated(hosted)).toEqual({ ok: true, value: hosted });
+    for (const homeserver of ['https://matrix.example/', 'https://matrix.example/path', 'http://remote.example', 12]) {
+      expect(join.decodeAgentJoinCreated({ ...created, homeserver }).ok).toBe(false);
+    }
+    for (const failure of join.AGENT_JOIN_FAILURES) {
+      expect(join.isAgentJoinFailure(failure)).toBe(true);
+      expect(join.decodeAgentJoinView({ ...view, state: 'claimed', failure })).toEqual({ ok: true, value: { ...view, state: 'claimed', failure } });
+    }
+    expect(join.isAgentJoinFailure('<b>anything</b>')).toBe(false);
+    expect(join.decodeAgentJoinView({ ...view, state: 'claimed', failure: '<b>anything</b>' }).ok).toBe(false);
+    expect(join.decodeAgentJoinError({ error: 'invalid_reason' })).toEqual({ ok: true, value: { error: 'invalid_reason' } });
+  });
   it('exports every exact route with encoded query parameters', () => {
     expect(join.AGENT_JOIN_PATH).toBe('/api/agent/join');
-    for (const [helper, path] of [[join.agentJoinPollPath, '/api/agent/join/poll'], [join.agentJoinReadyPath, '/api/agent/join/ready'], [join.humanAgentJoinPath, '/api/human/agent-join'], [join.humanAgentJoinConfirmPath, '/api/human/agent-join/confirm'], [join.humanAgentJoinStatusPath, '/api/human/agent-join/status'], [join.agentConfirmPagePath, '/agent/confirm']] as const) expect(helper('a/b &?')).toBe(path + '?joinId=a%2Fb%20%26%3F');
+    for (const [helper, path] of [[join.agentJoinPollPath, '/api/agent/join/poll'], [join.agentJoinReadyPath, '/api/agent/join/ready'], [join.agentJoinFailedPath, '/api/agent/join/failed'], [join.humanAgentJoinPath, '/api/human/agent-join'], [join.humanAgentJoinConfirmPath, '/api/human/agent-join/confirm'], [join.humanAgentJoinStatusPath, '/api/human/agent-join/status'], [join.agentConfirmPagePath, '/agent/confirm']] as const) expect(helper('a/b &?')).toBe(path + '?joinId=a%2Fb%20%26%3F');
   });
   it('decodes all ten API error codes and maps request error paths', () => {
     for (const error of ['invalid_link', 'invalid_label', 'invalid_harness', 'link_unavailable', 'rate_limited', 'not_found', 'not_confirmed', 'signed_out', 'not_member', 'already_confirmed_by_other']) expect(join.decodeAgentJoinError({ error })).toEqual({ ok: true, value: { error } });

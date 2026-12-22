@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Harness } from '@khala/contracts/m1/agent-join';
 import { KhalaClientError } from './client';
-import { parseChannelLink, pollJoin, reportReady, requestJoin } from './join';
+import { checkHomeserver, parseChannelLink, pollJoin, reportFailed, reportReady, requestJoin } from './join';
 
 const origin = 'https://khala.aiur.team';
 const input = { link: `${origin}/join/AbCdEfGh12`, harness: 'claude' as const, label: 'Claude' };
@@ -236,6 +236,38 @@ it('stops retrying ready at the invite deadline and never retries a terminal err
   const featureOff = fake(reply(503, { code: 'feature_unavailable' }), reply(204));
   await rejects(reportReady(session, { ...featureOff, sleep }), 'internal_error', 'feature_unavailable');
   expect(featureOff.calls).toHaveLength(1);
+});
+it('keeps the message server of a new join, and only as a plain origin', async () => {
+  for (const [homeserver, expected] of [['https://matrix.khala.aiur.team', 'https://matrix.khala.aiur.team'], ['https://matrix.khala.aiur.team/x?y=1', 'https://matrix.khala.aiur.team'], ['not a url', undefined], [undefined, undefined]] as const) {
+    const deps = fake(reply(201, { ...created, ...(homeserver === undefined ? {} : { homeserver }) }));
+    expect((await requestJoin(input, deps)).homeserver).toBe(expected);
+  }
+});
+it('checks the message server twice before it says that this machine cannot reach it', async () => {
+  const homeserver = credentials.homeserver;
+  const reached = fake(reply(200, { versions: ['v1.11'] }));
+  await checkHomeserver(homeserver, reached);
+  expect(reached.calls.map(call => [call.method, call.url])).toEqual([['GET', `${homeserver}/_matrix/client/versions`]]);
+  expect(reached.sleeps).toEqual([]);
+  const blip = fake(new Error('blip'), reply(200));
+  await checkHomeserver(homeserver, blip);
+  expect(blip.sleeps).toEqual([1000]);
+  // A sandbox proxy either breaks the connection or answers for the blocked host itself.
+  const refused = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+  await expect(checkHomeserver(homeserver, fake(refused, refused))).rejects.toMatchObject({ code: 'homeserver_unreachable', extra: { detail: homeserver, osCode: 'ECONNREFUSED' } });
+  await expect(checkHomeserver(homeserver, fake(reply(403), reply(403)))).rejects.toMatchObject({ code: 'homeserver_unreachable', extra: { detail: homeserver } });
+});
+it('reports a failed join once, and never fails itself', async () => {
+  const deps = fake(reply(204));
+  await reportFailed(session, 'homeserver_unreachable', deps);
+  expect(deps.calls).toEqual([{ url: `${origin}/api/agent/join/failed?joinId=j_7Qx`, method: 'POST',
+    headers: { authorization: 'Bearer ps_9f', 'content-type': 'application/json', origin }, body: '{"reason":"homeserver_unreachable"}' }]);
+  // An older server answers 404; a dead network throws.
+  for (const answer of [reply(404, { error: 'route_not_found' }), new Error('offline')]) {
+    const failing = fake(answer);
+    await expect(reportFailed(session, 'other', failing)).resolves.toBeUndefined();
+    expect(failing.calls).toHaveLength(1);
+  }
 });
 it('encodes joinId only as a query parameter for poll and ready', async () => {
   const deps = fake(reply(200, confirmed), reply(204));

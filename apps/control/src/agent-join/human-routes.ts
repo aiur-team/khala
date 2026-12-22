@@ -76,6 +76,7 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
     return { joinId: record.joinId, label: record.label, harness: record.harness, channelName: record.channelName,
       roomId: record.roomId, state,
       ...(record.agentUserId ? { agentUserId: record.agentUserId } : {}),
+      ...(record.failure ? { failure: record.failure } : {}),
     };
   }
   async function membership(principal: Pick<AuthPrincipal, 'ownerId'>, record: JoinRecord): Promise<Response | null> {

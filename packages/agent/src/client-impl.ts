@@ -13,7 +13,7 @@ import { memberRenameContent } from './events/member-rename';
 import { KhalaClientError, type KhalaAgentClient, type ReadFilter, type SetModeInput } from './client';
 import { readActivity, usageLimited } from './activity';
 import { advanceCursor, appendInbox, readCursor, readEntries, unread, unreadCount } from './inbox';
-import { requestJoin, pollJoin, reportReady } from './join';
+import { requestJoin, pollJoin, reportReady, reportFailed, checkHomeserver } from './join';
 import { adapterFor } from './harness';
 import { RESTORE_HISTORY_MAX_PAGES, type ChannelSession, type SessionMessage, type SessionModeCommand, type StartSession } from './transport';
 import { startChannelSession } from './transport';
@@ -27,7 +27,7 @@ import { TERMINAL_SESSION_DETAILS, stateRoot, ensureStateDir, filesForDir, readS
 export type KhalaAgentClientOptions = {
   harness: Harness; sessionId: string; rejoinable?: boolean; env?: NodeJS.ProcessEnv;
   now?: () => Date; startSession?: StartSession;
-  joinApi?: { requestJoin: typeof requestJoin; pollJoin: typeof pollJoin; reportReady: typeof reportReady };
+  joinApi?: { requestJoin: typeof requestJoin; pollJoin: typeof pollJoin; reportReady: typeof reportReady; reportFailed?: typeof reportFailed; checkHomeserver?: typeof checkHomeserver };
   fetch?: typeof fetch; inviteTimeoutMs?: number; autoConfirmWaitMs?: number; onInboxAppend?: (entry: InboxEntry) => void;
 };
 type ResumeAuthorization = { link: string; label: string; workspace: string; secretHash: string; roomId: string; localCredentials?: AgentCredentials };
@@ -72,7 +72,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
   const dir = resolveStateDir(options.harness, options.sessionId, options.env);
   const now = options.now ?? (() => new Date());
   const fetchDeps = options.fetch ? { fetch: options.fetch } : {};
-  const api = options.joinApi ?? { requestJoin, pollJoin, reportReady };
+  const api: NonNullable<KhalaAgentClientOptions['joinApi']> = options.joinApi ?? { requestJoin, pollJoin, reportReady, reportFailed, checkHomeserver };
   let status: StatusFile = { state: 'idle', updatedAt: now().toISOString() };
   let initialization: Promise<void> | undefined;
   const rejoinable = options.rejoinable ?? adapterFor(options.harness)?.sessionSources[0]?.rejoinable(options.sessionId) ?? false;
@@ -379,6 +379,8 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
     });
     void aborted.catch(() => {});
     const wait = <T>(promise: Promise<T>): Promise<T> => Promise.race([promise, aborted]);
+    const input = { origin: attempt.created.origin, joinId: attempt.created.joinId, pollSecret: attempt.created.pollSecret };
+    let approved = false;
     try {
       // joinedAt renews wake budgets on reconnect; keep a separate history boundary.
       let originalJoinedAt = now().toISOString();
@@ -390,8 +392,8 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         if (boundary && Number.isFinite(Date.parse(boundary))) { originalJoinedAt = boundary; savedJoinBoundary = true; }
         savedEntries = await readEntries(attempt.files);
       }
-      const input = { origin: attempt.created.origin, joinId: attempt.created.joinId, pollSecret: attempt.created.pollSecret };
       const issuedCredentials = attempt.restore?.localCredentials ?? await wait(api.pollJoin(input, { signal, ...fetchDeps }));
+      approved = !attempt.restore;
       // Confirmed: the agent now connects, waits for its invite and syncs, so status says so (no silent 'joining').
       if (!attempt.restore && current(attempt)) await setStatus(attempt, 'joining', 'confirmed_syncing');
       let credentials = issuedCredentials;
@@ -620,6 +622,8 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         await cleanup(attempt, terminal.includes(failure.message));
         await setStatus(attempt, failure.code === 'join_expired' ? 'idle' : 'disconnected', detail);
         attempt.controller.abort();
+        // Whoever approved this agent is watching the page for it.
+        if (approved) await api.reportFailed?.(input, failure.code === 'homeserver_unreachable' ? failure.code : 'other', fetchDeps);
       }
     } finally {
       if (abort) signal.removeEventListener('abort', abort);
@@ -682,7 +686,11 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
           });
           const request = restore?.localCredentials ? Promise.resolve({ ...attempt.created, origin: new URL(link).origin, autoConfirmed: true as const })
             : api.requestJoin({ link, harness: options.harness, label, ...(restore && !restore.localCredentials ? { roomId: restore.roomId } : {}), ...(rejoinSecret === undefined ? {} : { sessionId: options.sessionId, rejoinSecret }) }, { ...(options.env ? { env: options.env } : {}), ...(restore ? { fetch: (input, init) => (options.fetch ?? fetch)(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }) } : fetchDeps) });
-          const created = await Promise.race([request, aborted]).finally(() => { if (releaseAbort) signal.removeEventListener('abort', releaseAbort); });
+          const checked = request.then(async created => {
+            if (!restore && created.homeserver && created.autoConfirmed !== true) await api.checkHomeserver?.(created.homeserver, fetchDeps);
+            return created;
+          });
+          const created = await Promise.race([checked, aborted]).finally(() => { if (releaseAbort) signal.removeEventListener('abort', releaseAbort); });
           if (closed) throw new KhalaClientError('not_connected');
           if (restore && created.rejoinSecret && validAgentRejoinSecret(created.rejoinSecret)) {
             rejoinSecret = created.rejoinSecret;

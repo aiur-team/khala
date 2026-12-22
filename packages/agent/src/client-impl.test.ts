@@ -8,7 +8,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { StartSession } from './transport';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
-import type { requestJoin, pollJoin, reportReady } from './join';
+import type { requestJoin, pollJoin, reportReady, reportFailed, checkHomeserver } from './join';
 import type { AgentCredentials } from '@khala/contracts/m1/agent-join';
 import type { KhalaAgentClient } from './client';
 import { KhalaClientError } from './client';
@@ -42,7 +42,7 @@ let poll: ReturnType<typeof deferred<AgentCredentials>>;
 let handler: ((message: SessionMessage) => void) | undefined;
 let modeHandler: ((command: SessionModeCommand) => void) | undefined;
 let session: AgentMatrixSession;
-let joinApi: { requestJoin: Mock<typeof requestJoin>; pollJoin: Mock<typeof pollJoin>; reportReady: Mock<typeof reportReady> };
+let joinApi: { requestJoin: Mock<typeof requestJoin>; pollJoin: Mock<typeof pollJoin>; reportReady: Mock<typeof reportReady>; reportFailed: Mock<typeof reportFailed>; checkHomeserver: Mock<typeof checkHomeserver> };
 let waker: Mock<(entry: InboxEntry) => void>;
 let startSession: Mock<StartSession>;
 const channelDir = () => channelFiles(filesForDir(dir), credentials.roomId).dir;
@@ -75,7 +75,7 @@ beforeEach(async () => {
     roomName: vi.fn(() => 'Release room'), displayName: vi.fn(id => id === '@khala_abc:s' ? 'Maya' : undefined),
     stop: vi.fn(async () => {}),
   };
-  joinApi = { requestJoin: vi.fn(async () => created), pollJoin: vi.fn(() => poll.promise), reportReady: vi.fn(async () => {}) };
+  joinApi = { requestJoin: vi.fn(async () => created), pollJoin: vi.fn(() => poll.promise), reportReady: vi.fn(async () => {}), reportFailed: vi.fn(async () => {}), checkHomeserver: vi.fn(async () => {}) };
   waker = vi.fn(); startSession = vi.fn(async () => session);
   client = createKhalaAgentClient({ harness: 'codex', sessionId: 'test', env: { XDG_STATE_HOME: root }, now, startSession, joinApi, onInboxAppend: waker });
 });
@@ -294,6 +294,37 @@ it('ends a join whose homeserver is unreachable with homeserver_unreachable, not
     detail: 'https://matrix.example', osCode: 'UND_ERR_ABORTED', remedy: expect.stringContaining('Allow that host') } });
   expect(await statusFile()).toMatchObject({ state: 'disconnected', detail: 'homeserver_unreachable' });
   expect((await call('status', {})).result).toMatchObject({ structuredContent: { state: 'disconnected', detail: 'homeserver_unreachable' } });
+});
+it('checks the message server before anyone is asked to approve, and gives no link when it is blocked', async () => {
+  const { homeserverUnreachable } = await import('./join');
+  const homeserver = 'https://matrix.example';
+  joinApi.requestJoin.mockResolvedValue({ ...created, homeserver });
+  joinApi.checkHomeserver.mockRejectedValueOnce(homeserverUnreachable(homeserver, undefined));
+  await expect(client.join(link, 'Codex')).rejects.toMatchObject({ code: 'homeserver_unreachable', extra: { detail: homeserver } });
+  expect(await statusFile()).toMatchObject({ state: 'idle', detail: 'homeserver_unreachable' });
+  expect(await readJoinFile(filesForDir(dir), link)).toBeNull();
+  expect(joinApi.pollJoin).not.toHaveBeenCalled(); expect(joinApi.reportFailed).not.toHaveBeenCalled();
+  // With the host allowed, joining again works and asks for approval.
+  expect(await client.join(link, 'Codex')).toMatchObject({ confirmUrl: created.confirmUrl });
+  expect(joinApi.checkHomeserver).toHaveBeenLastCalledWith(homeserver, {});
+});
+it('tells the approval page why an approved agent could not join', async () => {
+  const { homeserverUnreachable } = await import('./join');
+  const failWith = async (error: unknown, reason: string) => {
+    joinApi.reportFailed.mockClear(); poll = deferred<AgentCredentials>();
+    startSession.mockRejectedValueOnce(error);
+    await client.join(link, 'Codex'); poll.resolve(credentials);
+    await vi.waitFor(() => expect(joinApi.reportFailed).toHaveBeenCalledExactlyOnceWith({ origin: created.origin, joinId: created.joinId, pollSecret: created.pollSecret }, reason, {}));
+    expect(await statusFile()).toMatchObject({ state: 'disconnected' });
+  };
+  await failWith(homeserverUnreachable(credentials.homeserver, undefined), 'homeserver_unreachable');
+  await failWith(new Error('SECRET'), 'other');
+});
+it('reports no failure for a join that was never approved', async () => {
+  await client.join(link, 'Codex'); poll.reject(new KhalaClientError('join_expired', 'expired'));
+  await vi.waitFor(async () => expect((await statusFile())?.detail).toBe('join_expired'));
+  await client.close();
+  expect(joinApi.reportFailed).not.toHaveBeenCalled();
 });
 it('closes idempotently and cannot be revived by late credentials', async () => {
   await client.join(link, 'Codex');

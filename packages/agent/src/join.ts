@@ -1,4 +1,4 @@
-import { AGENT_REJOIN_ROTATION_HEADER, type AgentCredentials, type AgentJoinCreated } from '@khala/contracts/m1/agent-join';
+import { AGENT_REJOIN_ROTATION_HEADER, type AgentCredentials, type AgentJoinCreated, type AgentJoinFailure } from '@khala/contracts/m1/agent-join';
 import { harnessInfo, isHarnessId, type HarnessId } from '@khala/contracts/m1/harness';
 import { restartHelper } from './local/lifecycle';
 import { validateAgentName } from '@khala/contracts/messaging/agent-names';
@@ -139,12 +139,27 @@ export async function requestJoin(input: { link: string; harness: HarnessId; lab
     fail('protocol');
   }
   const { joinId, pollSecret, confirmUrl, expiresAt } = body;
-  const confirm = parseUrl(confirmUrl);
+  const confirm = parseUrl(confirmUrl), homeserver = parseUrl(body['homeserver']);
   if (!nonempty(joinId) || !nonempty(pollSecret) || !nonempty(confirmUrl)
     || !confirm || confirm.origin !== origin || confirm.pathname !== '/agent/confirm'
     || !nonempty(expiresAt) || !Number.isFinite(Date.parse(expiresAt))) fail('protocol');
   return { joinId, pollSecret, confirmUrl, expiresAt, origin, ...(body['autoConfirmed'] === true ? { autoConfirmed: true as const } : {}),
-    ...(typeof body['rejoinSecret'] === 'string' ? { rejoinSecret: body['rejoinSecret'] } : {}) };
+    ...(typeof body['rejoinSecret'] === 'string' ? { rejoinSecret: body['rejoinSecret'] } : {}),
+    ...(homeserver ? { homeserver: homeserver.origin } : {}) };
+}
+
+/** Throws `homeserver_unreachable` when this machine cannot reach it, so nobody is asked to approve an agent that can't join. */
+export async function checkHomeserver(homeserver: string, deps: FetchDeps & Pick<PollOptions, 'sleep'> = {}): Promise<void> {
+  for (let retried = false; ; retried = true) {
+    let failure: unknown;
+    try {
+      const response = await (deps.fetch ?? fetch)(new URL('/_matrix/client/versions', homeserver).href, { signal: AbortSignal.timeout(10_000) });
+      await response.body?.cancel();
+      if (response.ok) return;
+    } catch (error) { failure = error; }
+    if (retried) throw homeserverUnreachable(homeserver, failure);
+    await (deps.sleep ?? sleep)(1000);
+  }
 }
 
 function endpoint(input: JoinSession, path: string): URL {
@@ -243,6 +258,12 @@ export async function reportReady(input: JoinSession, deps: FetchDeps & Pick<Pol
     }
     readyError(response.status, code);
   }
+}
+/** Lets the approval page stop waiting. Best effort: older servers have no such route, and the agent's own error stands either way. */
+export async function reportFailed(input: JoinSession, reason: AgentJoinFailure, deps: FetchDeps = {}): Promise<void> {
+  const timed: typeof fetch = (url, init) => (deps.fetch ?? fetch)(url, { ...init, signal: AbortSignal.timeout(5000) });
+  try { await (await post(endpoint(input, '/api/agent/join/failed'), input.origin, { reason }, { ...deps, fetch: timed }, input.pollSecret)).body?.cancel(); }
+  catch { /* The page falls back to its own deadline. */ }
 }
 function readyError(status: number, code: unknown): never {
   if (status === 404) fail('ready_not_found');

@@ -69,6 +69,7 @@ const keptRoutes = [
   ['/api/agent/rejoin', ['POST']],
   ['/api/agent/join/poll', ['GET']],
   ['/api/agent/join/ready', ['POST']],
+  ['/api/agent/join/failed', ['POST']],
   ['/api/human/agent-join', ['GET']],
   ['/api/human/agent-join/confirm', ['POST']],
   ['/api/human/agent-join/status', ['GET']],

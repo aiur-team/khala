@@ -6,7 +6,7 @@ import type { RouteRegistration } from '../runtime/handler';
 import { createJoinStore } from './store';
 import { createProductionAgentProvisioner } from './production-provisioner';
 import { createAgentRenameHandler, AGENT_RENAME_PATH } from './rename-routes';
-import { createAgentJoinAgentHandlers, AGENT_JOIN_PATH, AGENT_JOIN_POLL_PATH, AGENT_JOIN_READY_PATH } from './agent-routes';
+import { createAgentJoinAgentHandlers, AGENT_JOIN_FAILED_PATH, AGENT_JOIN_PATH, AGENT_JOIN_POLL_PATH, AGENT_JOIN_READY_PATH } from './agent-routes';
 import { AGENT_REJOIN_PATH } from '@khala/contracts/m1/agent-join';
 import { createAgentJoinHumanHandlers, AGENT_JOIN_HUMAN_VIEW_PATH, AGENT_JOIN_HUMAN_CONFIRM_PATH, AGENT_JOIN_HUMAN_STATUS_PATH } from './human-routes';
 
@@ -22,7 +22,7 @@ export function createAgentJoinRoutes(loadRuntime: () => ProductionHumanRuntime,
       roomMemberNames: async (ownerId, roomId) => (await active.matrix.roomMembers(ownerId, roomId))?.map(member => member.name) ?? null,
       admissionFor: async request => (await loadServices(request))?.admission ?? null });
     const agent = createAgentJoinAgentHandlers({ joins, store: active.store, clock: active.clock, random,
-      origin: active.env.publicAppOrigin, secret: active.env.invitationHmacSecret, roomName: active.matrix.roomName, inviteAgent: active.matrix.inviteAgentAsOwner,
+      origin: active.env.publicAppOrigin, homeserver: active.env.publicHomeserverOrigin, secret: active.env.invitationHmacSecret, roomName: active.matrix.roomName, inviteAgent: active.matrix.inviteAgentAsOwner,
       announceRejoin: active.matrix.announceAgentRejoin, autoConfirm: human.autoConfirm });
     const rename = createAgentRenameHandler({ auth: active.auth, store: active.store, clock: active.clock, provisioner,
       roomMembers: active.matrix.roomMembers });
@@ -43,6 +43,7 @@ export function createAgentJoinRoutes(loadRuntime: () => ProductionHumanRuntime,
     route(AGENT_REJOIN_PATH, 'POST', active => active.agent.rejoin),
     route(AGENT_JOIN_POLL_PATH, 'GET', active => active.agent.poll),
     route(AGENT_JOIN_READY_PATH, 'POST', active => active.agent.ready),
+    route(AGENT_JOIN_FAILED_PATH, 'POST', active => active.agent.failed),
     route(AGENT_JOIN_HUMAN_VIEW_PATH, 'GET', active => active.human.view),
     route(AGENT_JOIN_HUMAN_CONFIRM_PATH, 'POST', active => active.human.confirm),
     route(AGENT_JOIN_HUMAN_STATUS_PATH, 'GET', active => active.human.status),

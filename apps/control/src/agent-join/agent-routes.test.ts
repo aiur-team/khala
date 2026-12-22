@@ -44,7 +44,7 @@ async function fixture(state: JoinRecord['state'] = 'pending') {
   expect(await joins.create(record)).toBe('created');
   const ref = 'inv_abcdefgh', digests = createDigests(secret);
   await store.compareAndSet({ key: digests.inviteKey(ref), expectedRevision: null, operationId: 'invite', next: { value: { v: 1, roomId: credentials.roomId, creatorOwnerId: 'owner', inviteRefDigest: digests.inviteRef(ref), policyRevision: 1, policy: { v: 1, kind: 'link', history: 'none' }, status: 'active', expiresAt: null, lastAuthorizedOperationDigest: null }, expiresAt: null } });
-  const deps = { store, clock, random: randomBytes, joins, origin, secret, roomName: vi.fn(async () => 'Channel'), inviteAgent: vi.fn(async () => true), announceRejoin: vi.fn(async () => true) };
+  const deps = { store, clock, random: randomBytes, joins, origin, homeserver: credentials.homeserver, secret, roomName: vi.fn(async () => 'Channel'), inviteAgent: vi.fn(async () => true), announceRejoin: vi.fn(async () => true) };
   const request = (method = 'GET', query = `joinId=${joinId}`, bearer: string | null = `Bearer ${pollSecret}`) => new Request(`${origin}/api/agent/join/poll?${query}`, { method, headers: bearer === null ? {} : { authorization: bearer } });
   const createRequest = (body: unknown = { link: `${origin}/join/${ref}`, harness: 'codex', label: ' Agent ' }, contentType = 'application/json') => new Request(`${origin}/api/agent/join`, { method: 'POST', headers: { 'content-type': contentType }, body: typeof body === 'string' ? body : JSON.stringify(body) });
   return { deps, joins, store, record, joinId, pollSecret, request, createRequest, handlers: createAgentJoinAgentHandlers(deps), advance: (ms: number) => { now += ms; } };
@@ -55,6 +55,8 @@ it('creates normalized pending joins without persisting poll secrets', async () 
   const result = await response.json() as AgentJoinCreated;
   expect(result.joinId).toMatch(/^[A-Za-z0-9_-]{22}$/); expect(result.pollSecret).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(result.confirmUrl).toBe(`${origin}/agent/confirm?joinId=${result.joinId}`);
+  // So the agent can check that it reaches the message server before a human is asked to approve it.
+  expect(result.homeserver).toBe('https://matrix.test');
   const read = await f.joins.read(result.joinId); if (read.kind !== 'found') throw Error();
   expect(read.record.label).toBe('Agent'); expect(read.record.channelName).toBe('Channel'); expect(read.record.pollSecretHash).toBe(hashPollSecret(result.pollSecret));
   expect(JSON.stringify(read.record)).not.toContain(result.pollSecret);
@@ -123,6 +125,31 @@ it('keeps the join claimed when the owner invite fails, so ready can be retried'
   const read = await f.joins.read(f.joinId); if (read.kind !== 'found') throw Error();
   expect(read.record.state).toBe('claimed');
   expect((await f.handlers.ready(f.request('POST'))).status).toBe(204);
+});
+it('records why an approved agent gave up, and nothing for one that was never approved', async () => {
+  const report = (f: Awaited<ReturnType<typeof fixture>>, body: unknown, bearer = `Bearer ${f.pollSecret}`) => f.handlers.failed(new Request(`${origin}/api/agent/join/failed?joinId=${f.joinId}`, {
+    method: 'POST', headers: { authorization: bearer, 'content-type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body) }));
+  const stored = async (f: Awaited<ReturnType<typeof fixture>>) => { const read = await f.joins.read(f.joinId); if (read.kind !== 'found') throw Error(); return read.record; };
+  const f = await fixture('claimed');
+  for (const body of ['{', null, {}, { reason: 'made up by the agent' }, { reason: 1 }]) {
+    const refused = await report(f, body);
+    expect(refused.status).toBe(400); expect(await refused.json()).toEqual({ error: 'invalid_reason' });
+  }
+  expect((await report(f, { reason: 'other' }, `Bearer ${'x'.repeat(43)}`)).status).toBe(404);
+  expect(await stored(f)).not.toHaveProperty('failure');
+  const accepted = await report(f, { reason: 'homeserver_unreachable' });
+  expect(accepted.status).toBe(204); expect(accepted.headers.get('cache-control')).toBe('no-store');
+  expect(await stored(f)).toMatchObject({ state: 'claimed', failure: 'homeserver_unreachable' });
+  // An agent that gets through after all is ready, with no leftover reason.
+  expect((await f.handlers.ready(f.request('POST'))).status).toBe(204);
+  expect(await stored(f)).toMatchObject({ state: 'ready' }); expect(await stored(f)).not.toHaveProperty('failure');
+  expect((await report(f, { reason: 'other' })).status).toBe(204);
+  expect(await stored(f)).toMatchObject({ state: 'ready' }); expect(await stored(f)).not.toHaveProperty('failure');
+  for (const state of ['pending', 'confirmed', 'expired'] as const) {
+    const early = await fixture(state), response = await report(early, { reason: 'other' });
+    expect(response.status).toBe(409); expect(await response.json()).toEqual({ error: 'not_confirmed' });
+    expect(await stored(early)).not.toHaveProperty('failure');
+  }
 });
 it('never releases credentials on unknown writes or unresolved conflicts', async () => {
   const f = await fixture('confirmed');
