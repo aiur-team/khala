@@ -96,13 +96,14 @@ function account(linked: string[] = []) {
       signed = new Set([id]);
       for (const device of clients.values()) device.emit(CryptoEvent.UserTrustStatusChanged, ME);
     });
-    const link = await createDeviceLink({ client: client as never, crypto: crypto as never, crossSigning: has() ? 'present' : 'foreign', signals, replaceAccountKeys,
+    const refresh = vi.fn();
+    const link = await createDeviceLink({ client: client as never, crypto: crypto as never, crossSigning: has() ? 'present' : 'foreign', signals, replaceAccountKeys, refresh,
       store: { getItem: key => store.get(key) ?? null, setItem: (key, value) => { store.set(key, value); } } });
     const shown: DeviceLinkState['kind'][] = [];
     link.subscribe(() => { if (link.state().kind !== shown.at(-1)) shown.push(link.state().kind); });
     /** The page is gone: from here on it neither sends nor receives. */
     const close = () => { clients.delete(id); client.sendToDevice = async () => undefined; link.dispose(); signals.stop(); };
-    return { link, crypto, client, replaceAccountKeys, shown, close, kind: () => link.state().kind,
+    return { link, crypto, client, replaceAccountKeys, refresh, shown, close, kind: () => link.state().kind,
       async reload() { close(); const page = await open(id); for (const again of [...replays.get(id) ?? []]) { again(); await settle(); } return page; } };
   }
   return { open, requests, verification, unsign: (id: string) => { signed.delete(id); }, setBackup: (next: typeof backup) => { backup = next; } };
@@ -177,6 +178,18 @@ it.each([['ONE', 'TWO'], ['TWO', 'ONE']])('sends one request when both devices w
   expect(requests).toEqual([['ONE', 'TWO']]);
   await compared(...pages);
   expect(pages.map(page => page.kind())).toEqual(['linked', 'linked']);
+});
+
+it('makes sure it can receive the answer, at once and each time it asks again', async () => {
+  const phone = await account().open('PHONE');
+  expect(phone.refresh).not.toHaveBeenCalled();
+  phone.link.start();
+  expect(phone.refresh).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(phone.refresh).toHaveBeenCalledTimes(3);
+  phone.link.dismiss();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(phone.refresh).toHaveBeenCalledTimes(3);
 });
 
 it('still asks before it unlinks others when both devices were tapped, and a linked device can answer meanwhile', async () => {

@@ -74,6 +74,7 @@ import { accountKeyReplacement, type PublishSigningKeys } from './account-keys';
 import type { BrowserParticipantSession } from './browser-api';
 import { createDeviceLink, type LinkCrypto } from './device-link-flow';
 import { listenForLinkSignals } from './device-link-signals';
+import { createLiveSync } from './live-sync';
 import { sortConversations, type ConversationIndexPort } from './conversations';
 import type { SyncStatusPort } from './sync-status';
 import type { ConversationSummary } from '../../ui/conversation';
@@ -559,13 +560,14 @@ class MatrixRuntime {
         const session = credentials(input.session.credentials);
         if (session === null) throw new Error('Matrix credentials unavailable');
         const accountKeys = accountKeyReplacement(publishSigningKeys);
+        const liveSync = createLiveSync(accountKeys.fetch);
         const client = createClient({
           baseUrl: session.homeserverOrigin,
           userId: session.userId,
           accessToken: session.accessToken,
           deviceId: input.session.deviceId,
           localTimeoutMs: 30_000,
-          fetchFn: accountKeys.fetch,
+          fetchFn: liveSync.fetch,
         });
         const linkSignals = listenForLinkSignals(client);
         await client.initRustCrypto({ useIndexedDB: true, cryptoDatabasePrefix: input.store.name });
@@ -613,7 +615,7 @@ class MatrixRuntime {
                   crossSigningAbort.signal.addEventListener('abort', () => { stop(); setUnsharedHistory([]); }, { once: true });
                   const { showDeviceLink } = await import('./device-link');
                   const stopLink = showDeviceLink(await createDeviceLink({ client, crypto: crypto as CryptoApi & LinkCrypto, crossSigning: result,
-                    signals: linkSignals, replaceAccountKeys: () => accountKeys.replace(crypto, session.userId) }));
+                    signals: linkSignals, refresh: liveSync.refresh, replaceAccountKeys: () => accountKeys.replace(crypto, session.userId) }));
                   if (crossSigningAbort.signal.aborted) stopLink();
                   else crossSigningAbort.signal.addEventListener('abort', stopLink, { once: true });
                 }).catch(() => undefined);
@@ -627,6 +629,7 @@ class MatrixRuntime {
           async close() {
             crossSigningAbort.abort();
             linkSignals.stop();
+            liveSync.stop();
             if (activeClient()?.client === client) setActive(null);
             // stopClient also closes the crypto store that initRustCrypto opened, so a
             // generation ended before start does not keep its IndexedDB connection.
