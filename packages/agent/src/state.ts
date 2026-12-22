@@ -1,5 +1,5 @@
 import { isHarnessId } from '@khala/contracts/m1/harness';
-import { constants } from 'node:fs';
+import { constants, type Stats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -113,14 +113,23 @@ function khalaRootOf(dir: string): string {
   }
   return resolved;
 }
+/** Whether `directory` is there, without creating it. Throws unless it is private. */
+export async function privateDirExists(directory: string): Promise<boolean> {
+  let stat: Stats;
+  try { stat = await fs.lstat(directory); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw stateFailure(error, directory);
+  }
+  // Windows has no POSIX mode bits (directories report 0o777); the profile ACL protects it.
+  if (!stat.isDirectory() || stat.isSymbolicLink() || (!WINDOWS && (stat.mode & 0o077) !== 0)
+    || (typeof process.getuid === 'function' && stat.uid !== process.getuid())) throw new StateError('unsafe_state_dir');
+  return true;
+}
 async function checkPrivateDir(directory: string): Promise<void> {
   try { await fs.mkdir(directory, { mode: 0o700 }); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
   }
-  const stat = await fs.lstat(directory);
-  // Windows has no POSIX mode bits (directories report 0o777); the profile ACL protects it.
-  if (!stat.isDirectory() || stat.isSymbolicLink() || (!WINDOWS && (stat.mode & 0o077) !== 0)
-    || (typeof process.getuid === 'function' && stat.uid !== process.getuid())) throw new StateError('unsafe_state_dir');
+  if (!await privateDirExists(directory)) throw new StateError('storage_failed');
 }
 /**
  * Creates `dir` and checks that the Khala state root and every directory from it down to `dir`

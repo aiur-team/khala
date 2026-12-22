@@ -6,6 +6,8 @@ import { appendEntries, readEntries, unread } from './inbox';
 import { channelKey, listChannels, migrateLegacy, resolveChannel, type ChannelRef } from './channels';
 import { channelFiles, ensureStateDir, openSessionDir, writeStateFile, type SessionFiles } from './state';
 
+vi.mock('node:fs/promises', { spy: true });
+
 let root: string;
 let files: SessionFiles;
 beforeEach(async () => {
@@ -35,6 +37,19 @@ it('lists sorted channels and skips missing, corrupt and mismatched metadata', a
   const tampered = await channel('!tampered:test');
   await writeStateFile(tampered.files.dir, 'channel.json', { roomId: a.roomId });
   expect(await listChannels(files)).toEqual([a, z]);
+});
+it('leaves out a channel that is removed while the channels are being listed', async () => {
+  const a = await channel('!a:test', 'Alpha');
+  const removed = await channel('!removed:test', 'Removed');
+  const { readdir } = await vi.importActual<typeof fs>('node:fs/promises');
+  vi.mocked(fs.readdir).mockImplementationOnce((async (dir: string) => {
+    const names = await readdir(dir);
+    await fs.rm(removed.files.dir, { recursive: true });
+    return names;
+  }) as unknown as typeof fs.readdir);
+  expect(await listChannels(files)).toEqual([a]);
+  // Listing did not bring its folder back.
+  expect(await readdir(path.dirname(removed.files.dir))).toEqual([a.key]);
 });
 it('includes live legacy inboxes using root status and inbox fallback', async () => {
   await channel('!a:test', 'Alpha');
