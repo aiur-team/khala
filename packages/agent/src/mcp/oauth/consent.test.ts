@@ -6,6 +6,8 @@ it('sends the CSP and anti-framing headers on every page', () => {
     expect(response.headers.get('content-security-policy')).toBe(CONSENT_CSP);
     expect(response.headers.get('x-frame-options')).toBe('DENY');
     expect(response.headers.get('cache-control')).toBe('no-store');
+    // no-referrer would make browsers send "Origin: null" on the consent POST, which the server refuses.
+    expect(response.headers.get('referrer-policy')).toBe('same-origin');
   }
 });
 

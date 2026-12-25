@@ -21,10 +21,9 @@ Read [What you are agreeing to](#what-you-are-agreeing-to) before you connect a 
   command prints a link to turn it on if your tailnet does not allow it yet.
 - **A ChatGPT plan that lets a custom MCP server use write tools (check first).** OpenAI
   documents custom MCP servers for Business and Enterprise/Edu. In a Business workspace only
-  admins can add them. Personal Pro reportedly gets read-only tools, and Plus cannot add
-  one. `join` and `send` are write tools, so a read-only Dot cannot join or post. To
-  check: in step 4, look at the tool list. If `join` and `send` can't be turned on, your plan
-  is read-only.
+  admins can add them. If **Add custom MCP server** is missing in step 4, your plan can't add
+  one. `join` and `send` are write tools, so a read-only Dot cannot join or post: in step 4,
+  check that they can be turned on.
 
 ## 2. Install and start the server
 
