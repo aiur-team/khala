@@ -14,7 +14,7 @@ import { defaultHumanColor, type ChannelColors, type HumanColorId } from '@khala
 import { HumanColorsProvider, channelPalette, colorOf, colorSwatch, humanColorOf, ownerColorOf, resolveChannelColors } from '../../ui/khala/human-colors';
 import { ChannelColorsPicker } from './ChannelColors';
 import { clockLabel, type TimeOptions } from '../../ui/khala/format-time';
-import { ChevronDownIcon, ChevronLeftIcon, ShareIcon } from '../../ui/khala/icons';
+import { ChevronDownIcon, ChevronLeftIcon, PencilIcon, ShareIcon } from '../../ui/khala/icons';
 import { useDetailHost } from '../../ui/khala/KhalaApp';
 import { Popover } from '../../ui/khala/Popover';
 import type { IdleMuteMinutes, ListeningMode } from '@khala/contracts/m1/listening-mode';
@@ -83,6 +83,8 @@ export interface ChannelScreenProps {
     onMentionRoster: (roster: MentionRoster) => void) => ReactNode;
   /** The Invite popover body. Invite shows only when this is supplied (the admin path, R2). */
   renderShare?: () => ReactNode;
+  /** The Rename channel popover body; absent hides the action (no permission, or local mode). */
+  renderRename?: ((close: () => void) => ReactNode) | undefined;
   /** The Add agent popover body on the viewer's roster row. */
   renderAddAgent?: () => ReactNode;
   /** `@ Mention` in the detail pane: inserts `@{label} ` into the composer. */
@@ -165,7 +167,7 @@ function measureRoster(main: HTMLElement, head: HTMLElement): void {
 }
 
 export function ChannelScreen({ title, controller, viewerOwnerId, viewerName, viewerEmail, viewerInitials = null, viewerParticipantId, viewerColor,
-  humanParticipants, currentNames, renameAgent, modeFor, lockedFor, idleMuteFor, onSetMode, describeParticipant, recentActivity, renderTimeline, renderShare,
+  humanParticipants, currentNames, renameAgent, modeFor, lockedFor, idleMuteFor, onSetMode, describeParticipant, recentActivity, renderTimeline, renderShare, renderRename,
   renderAddAgent, creatorOwnerId, onRemoveHuman, onRemoveAgent, onMention, onRosterOpen, onBack, timeOptions = {}, headingLevel = 1, channelColors,
   onSetChannelColors }: ChannelScreenProps) {
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
@@ -201,6 +203,8 @@ export function ChannelScreen({ title, controller, viewerOwnerId, viewerName, vi
   const headButton = useRef<HTMLButtonElement>(null);
   const rosterList = useRef<HTMLDivElement>(null);
   const invite = useRef<HTMLButtonElement>(null);
+  const renameButton = useRef<HTMLButtonElement>(null);
+  const [renameOpen, setRenameOpen] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
   const [more, setMore] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -308,10 +312,14 @@ export function ChannelScreen({ title, controller, viewerOwnerId, viewerName, vi
         <span>{['You', ...members.humans.map(human => human.short)].join(', ')} · <span className="on">{counts}</span></span>
       </button>
       <div className="kh-hacts">
+        {renderRename ? <button ref={renameButton} type="button" className="kh-ib" data-tip="Rename channel" aria-label="Rename channel"
+          aria-expanded={renameOpen} onClick={() => setRenameOpen(open => !open)}><PencilIcon /></button> : null}
         {renderShare ? <button ref={invite} type="button" className="kh-ib" data-tip="Invite" aria-label="Invite" aria-expanded={inviteOpen}
           onClick={() => setInviteOpen(open => !open)}><ShareIcon /></button> : null}
       </div>
     </div>
+    {renderRename ? <Popover anchor={renameButton} open={renameOpen} onClose={() => setRenameOpen(false)}>
+      {renameOpen ? renderRename(() => setRenameOpen(false)) : null}</Popover> : null}
     {renderShare ? <Popover anchor={invite} open={inviteOpen} onClose={() => setInviteOpen(false)}>{renderShare()}</Popover> : null}
     <div className={`kh-roster${rosterOpen ? ' is-open' : ''}`} id="kh-roster" inert={!rosterOpen} onKeyDown={onRosterKeyDown}>
       <div ref={rosterList} className={`kh-roster-in${more ? ' more' : ''}`} role="group" aria-label="Channel members"

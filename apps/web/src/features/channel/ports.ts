@@ -74,3 +74,18 @@ export type ChannelNameResult = { kind: 'ok'; name: string } | {
 export interface ChannelNamesPort {
   setOwnName(roomId: RoomId, name: string, signal?: AbortSignal): Promise<ChannelNameResult>;
 }
+
+export type ChannelTitleResult = { kind: 'ok'; title: string } | {
+  kind: 'error';
+  /** `title_too_long` / `title_invalid`: the channel-creation title rules. */
+  code: 'title_too_long' | 'title_invalid' | 'forbidden' | 'unavailable';
+};
+
+/**
+ * The channel's own name: its `m.room.name`, the same plaintext state channel
+ * creation sets. Only members the room's power levels allow to send it may rename.
+ */
+export interface ChannelTitlePort {
+  canRename(roomId: RoomId): boolean;
+  rename(roomId: RoomId, title: string): Promise<ChannelTitleResult>;
+}

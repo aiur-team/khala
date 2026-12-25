@@ -10,6 +10,7 @@ import type { AgentPresenceSnapshot, ChannelNameResult, ChannelUiPort } from '..
 import { channelNamePrompts, nameAcknowledgements, type ChannelNameMember } from '../../features/channel/channel-names';
 import { ChannelNameDialog, TAKEN_HERE, type ChannelNameSave } from '../../features/channel/ChannelNameDialog';
 import { ChannelScreen } from '../../features/channel/ChannelScreen';
+import { RenameChannel } from '../../ui/khala/RenameChannel';
 import { createTimelineController } from '../../features/timeline/controller';
 import { TimelineScreen } from '../../features/timeline/TimelineScreen';
 import { projectTimelineNames } from '../../features/timeline/names';
@@ -321,10 +322,13 @@ function HumanRoom({ context, roomId, navigate, routes }: {
     setAcknowledged(count => count + 1);
     return { kind: 'ok' };
   };
+  const channelTitles = context.channelTitles;
   return (<>
     <ChannelScreen
       title={selectedConversation?.title ?? (account === 'local_owner' ? 'Channel' : 'Encrypted conversation')}
       controller={room}
+      {...(channelTitles?.canRename(roomId) ? { renderRename: (close: () => void) => <RenameChannel title={selectedConversation?.title ?? ''}
+        maxBytes={context.limits.maxRoomTitleBytes} rename={title => channelTitles.rename(roomId, title)} onDone={close} /> } : {})}
       {...(creatorOwnerId ? { creatorOwnerId } : {})}
       {...(context.room.administration && creatorOwnerId === viewer.ownerId ? { onRemoveHuman: async (ownerId: string) => {
         const result = await context.room.administration!.removeHuman({ roomId, ownerId: ownerId as OwnerId });

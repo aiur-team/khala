@@ -4,7 +4,7 @@ import { ClientEvent, EventType, Filter, SyncState, MatrixEvent, MatrixEventEven
 import { CryptoEvent, DecryptionFailureCode, EventShieldColour, EventShieldReason, type CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
 import { decodeContentLimits, type MessageContent, type ParticipantView, type RoomId, type EventId } from '@khala/contracts/messaging/index';
 import type { ConversationSummary } from '../../ui/conversation';
-import { createSharedConversationIndex, markMatrixRoomRead, memberPresence, hasReadEvent, subscribeTyping, sendTyping, memberSince, departedName, readChannelColors, setOwnArchived, viewerArchived, migrateLegacyArchives, setOwnChannelColors, setOwnChannelName, createMatrixRoomRequest, ensureCrossSigning, shareHistoryWithAddedAgents, isPreJoinUndecryptable, decryptTimelineEvents, paginateHistoricalEvents, projectJoinedEncryptedRooms, projectMatrixTimelineEvent, sendRoomMessage, startMatrixClient, subscribeConversationIndex, subscribeRoomDecryption, waitForEncryptedRoom, MatrixSubstrate, SYNC_TIMELINE_LIMIT } from './matrix-browser';
+import { createSharedConversationIndex, markMatrixRoomRead, memberPresence, hasReadEvent, subscribeTyping, sendTyping, memberSince, departedName, readChannelColors, setOwnArchived, viewerArchived, migrateLegacyArchives, setOwnChannelColors, setOwnChannelName, canRenameChannel, renameChannel, createMatrixRoomRequest, ensureCrossSigning, shareHistoryWithAddedAgents, isPreJoinUndecryptable, decryptTimelineEvents, paginateHistoricalEvents, projectJoinedEncryptedRooms, projectMatrixTimelineEvent, sendRoomMessage, startMatrixClient, subscribeConversationIndex, subscribeRoomDecryption, waitForEncryptedRoom, MatrixSubstrate, SYNC_TIMELINE_LIMIT } from './matrix-browser';
 
 describe('Matrix browser safety boundaries', () => {
   it('sends hosted read markers and clears counts without erasing a newer arrival', async () => {
@@ -223,6 +223,7 @@ describe('Matrix browser safety boundaries', () => {
     });
     expect(decryptListeners.size).toBe(1);
     expect(client.on).toHaveBeenCalledWith(RoomEvent.Receipt, expect.any(Function));
+    expect(client.on).toHaveBeenCalledWith(RoomEvent.Name, expect.any(Function));
     notify.mockClear();
     decrypted = true;
     for (const callback of decryptListeners) callback();
@@ -403,6 +404,43 @@ describe('setOwnChannelName', () => {
   it('reports unavailable when the homeserver refuses', async () => {
     const sdk = client(); sdk.sendStateEvent.mockRejectedValue(new Error('M_FORBIDDEN'));
     expect(await setOwnChannelName(sdk as unknown as MatrixClient, '!r', 'alice2')).toEqual({ kind: 'error', code: 'unavailable' });
+  });
+});
+
+describe('renameChannel', () => {
+  const me = '@me:hs';
+  const titleLimits = { maxRoomTitleBytes: 16 };
+  function client({ allowed = true, membership = 'join' } = {}) {
+    return {
+      getUserId: () => me,
+      getRoom: vi.fn(() => ({ getMyMembership: () => membership,
+        currentState: { maySendStateEvent: (type: string, userId: string) => allowed && type === EventType.RoomName && userId === me } } as unknown as Room)),
+      setRoomName: vi.fn().mockResolvedValue({ event_id: '$n' }),
+    };
+  }
+  it('sends a trimmed m.room.name when the power levels allow it', async () => {
+    const sdk = client();
+    expect(canRenameChannel(sdk as unknown as MatrixClient, '!r')).toBe(true);
+    expect(await renameChannel(sdk as unknown as MatrixClient, '!r', '  Launch  ', titleLimits)).toEqual({ kind: 'ok', title: 'Launch' });
+    expect(sdk.setRoomName).toHaveBeenCalledExactlyOnceWith('!r', 'Launch');
+  });
+  it('applies the channel-creation title rules without sending', async () => {
+    const sdk = client();
+    expect(await renameChannel(sdk as unknown as MatrixClient, '!r', 'x'.repeat(17), titleLimits)).toEqual({ kind: 'error', code: 'title_too_long' });
+    expect(await renameChannel(sdk as unknown as MatrixClient, '!r', 'a\u202Eb', titleLimits)).toEqual({ kind: 'error', code: 'title_invalid' });
+    expect(await renameChannel(sdk as unknown as MatrixClient, '!r', '   ', titleLimits)).toEqual({ kind: 'error', code: 'title_invalid' });
+    expect(sdk.setRoomName).not.toHaveBeenCalled();
+  });
+  it('refuses members below the power level or not joined, and maps a homeserver refusal', async () => {
+    for (const sdk of [client({ allowed: false }), client({ membership: 'leave' })]) {
+      expect(canRenameChannel(sdk as unknown as MatrixClient, '!r')).toBe(false);
+      expect(await renameChannel(sdk as unknown as MatrixClient, '!r', 'Launch', titleLimits)).toEqual({ kind: 'error', code: 'forbidden' });
+      expect(sdk.setRoomName).not.toHaveBeenCalled();
+    }
+    const refused = client(); refused.setRoomName.mockRejectedValue({ errcode: 'M_FORBIDDEN' });
+    expect(await renameChannel(refused as unknown as MatrixClient, '!r', 'Launch', titleLimits)).toEqual({ kind: 'error', code: 'forbidden' });
+    const down = client(); down.setRoomName.mockRejectedValue(new Error('network'));
+    expect(await renameChannel(down as unknown as MatrixClient, '!r', 'Launch', titleLimits)).toEqual({ kind: 'error', code: 'unavailable' });
   });
 });
 
