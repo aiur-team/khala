@@ -74,6 +74,7 @@ function startHostedApplication(target: Element, appOrigin: string, homeserverOr
     participant: matrix.participant,
     roomParticipants: matrix.roomParticipants,
     channelNames: matrix.channelNames,
+    channelTitles: matrix.channelTitles,
     memberSince: matrix.memberSince,
     channelColors: matrix.channelColors,
     setChannelColors: matrix.setChannelColors,

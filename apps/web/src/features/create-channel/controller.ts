@@ -39,7 +39,7 @@ const defaultCreateId = (): string =>
  * byte limit, no control characters, and no bidi or invisible characters that
  * let one label impersonate another. The server remains authoritative.
  */
-function validateTitle(title: string, limits: ContentLimits): string | null {
+export function validateTitle(title: string, limits: Pick<ContentLimits, 'maxRoomTitleBytes'>): 'title_too_long' | 'title_invalid' | null {
   const checked = decodeWith(() => displayText(title, 'title', limits.maxRoomTitleBytes));
   if (checked.ok) return null;
   return checked.error.code === 'too_long' ? 'title_too_long' : 'title_invalid';

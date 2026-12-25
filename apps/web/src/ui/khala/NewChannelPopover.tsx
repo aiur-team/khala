@@ -23,10 +23,17 @@ export function createNewChannel(controller: CreateChannelController, name: stri
   controller.submit();
 }
 
+/** The message for a channel-title rule, shared by create and rename; `null` for anything else. */
+export function channelTitleMessage(code: string | null): string | null {
+  if (code === 'title_too_long') return 'That name is too long.';
+  if (code === 'title_invalid') return 'That name contains characters that aren’t allowed.';
+  return null;
+}
+
 /** The controller's message for the hint under Create, or `null`. */
 export function newChannelError(view: CreateChannelView): string | null {
-  if (view.titleError === 'title_too_long') return 'That name is too long.';
-  if (view.titleError === 'title_invalid') return 'That name contains characters that aren’t allowed.';
+  const title = channelTitleMessage(view.titleError);
+  if (title) return title;
   if (view.phase === 'resolving') return 'The last step did not confirm. Retry to find out what happened.';
   if (view.errorCode) return `Could not finish creating the channel (${view.errorCode}).`;
   return null;

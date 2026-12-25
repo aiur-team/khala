@@ -44,7 +44,8 @@ import { attachNameTargets } from './name-targets';
 import { checkName } from '@khala/contracts/m1/names';
 import { CHANNEL_COLORS_MEMBER_KEY, memberChannelColors, type ChannelColors } from '@khala/contracts/m1/colors';
 import { ARCHIVED_ACCOUNT_DATA_TYPE, ARCHIVED_MEMBER_KEY, ARCHIVE_NOTICE_TYPE, memberArchived, type ArchiveNotice } from '@khala/contracts/m1/archive';
-import type { ChannelNameResult, ChannelNamesPort, MediaPort, MemberPresence, TypingPort } from '../../features/channel/ports';
+import type { ChannelNameResult, ChannelNamesPort, ChannelTitlePort, ChannelTitleResult, MediaPort, MemberPresence, TypingPort } from '../../features/channel/ports';
+import { validateTitle } from '../../features/create-channel/controller';
 import { encodeMessageContent, projectWireEvent } from './message-wire';
 import {
   DEFAULT_IDLE_MUTE_MIN, DEFAULT_LISTENING_MODE, IDLE_MUTE_ACCOUNT_DATA_TYPE, IDLE_MUTE_CHOICES, LISTENING_MODE_COMMAND_TYPE, MODE_LOCKS_ACCOUNT_DATA_TYPE, type IdleMuteMinutes, memberListeningMode, type ListeningMode, type ListeningModeCommandContent,
@@ -375,12 +376,15 @@ export function subscribeConversationIndex(client: Pick<MatrixClient, 'getRooms'
   };
   client.on(RoomEvent.Receipt, publish);
   client.on(RoomEvent.Timeline, publish);
+  // A rename's `m.room.name` reaches `room.name` only after the timeline event fires.
+  client.on(RoomEvent.Name, publish);
   client.on(ClientEvent.Sync, publish);
   publish();
   return () => {
     disposed = true;
     client.off(RoomEvent.Receipt, publish);
     client.off(RoomEvent.Timeline, publish);
+    client.off(RoomEvent.Name, publish);
     client.off(ClientEvent.Sync, publish);
     for (const event of observed) event.off(MatrixEventEvent.Decrypted, onDecrypted);
     observed.clear();
@@ -1045,6 +1049,34 @@ export async function setOwnChannelName(client: OwnMemberClient, roomId: string,
     ? { kind: 'ok', name: checked.name } : { kind: 'error', code: 'unavailable' };
 }
 
+type ChannelTitleClient = Pick<MatrixClient, 'getUserId' | 'getRoom' | 'setRoomName'>;
+
+/** Whether the viewer, joined, holds the power level the room requires to send `m.room.name`. */
+export function canRenameChannel(client: Pick<MatrixClient, 'getUserId' | 'getRoom'>, roomId: string): boolean {
+  const userId = client.getUserId();
+  const room = client.getRoom(roomId);
+  return !!userId && room?.getMyMembership() === 'join' && room.currentState.maySendStateEvent(EventType.RoomName, userId);
+}
+
+/**
+ * Renames the channel: a new `m.room.name`, plaintext room state exactly as channel
+ * creation sends it, checked against the same title rules. The homeserver enforces
+ * the power level; the local check only spares a doomed request.
+ */
+export async function renameChannel(client: ChannelTitleClient, roomId: string, title: string,
+  limits: Pick<ContentLimits, 'maxRoomTitleBytes'>): Promise<ChannelTitleResult> {
+  const trimmed = title.trim();
+  const invalid = trimmed === '' ? 'title_invalid' : validateTitle(trimmed, limits);
+  if (invalid) return { kind: 'error', code: invalid };
+  if (!canRenameChannel(client, roomId)) return { kind: 'error', code: 'forbidden' };
+  try {
+    await client.setRoomName(roomId, trimmed);
+    return { kind: 'ok', title: trimmed };
+  } catch (error) {
+    return { kind: 'error', code: matrixFailure(error) === 'forbidden' ? 'forbidden' : 'unavailable' };
+  }
+}
+
 /** A member's colours in `roomId` (#1308), from their own member event. */
 export function readChannelColors(client: Pick<MatrixClient, 'getRoom'>, roomId: string, userId: string): ChannelColors | null {
   return memberChannelColors(client.getRoom(roomId)?.currentState.getStateEvents(EventType.RoomMember, userId)?.getContent());
@@ -1201,6 +1233,7 @@ export type MatrixBrowserPorts = Readonly<{
   setListeningMode(roomId: RoomId, userId: string, mode: ListeningMode, txnId: string, locked?: boolean, idleMuteMin?: IdleMuteMinutes): Promise<'sent' | 'failed'>;
   participant(): ParticipantView | null;
   channelNames: ChannelNamesPort;
+  channelTitles: ChannelTitlePort;
   memberSince(roomId: RoomId, userId: string): number | null;
   channelColors(roomId: RoomId, userId: string): ChannelColors | null;
   setChannelColors(roomId: RoomId, colors: ChannelColors): Promise<'sent' | 'failed'>;
@@ -1363,6 +1396,11 @@ export function createMatrixBrowserPorts(input: Readonly<{
     device, room, conversations, syncStatus, participant: () => runtime.active?.actor ?? null,
     channelNames: { setOwnName: (roomId, name) => runtime.active
       ? setOwnChannelName(runtime.active.client, roomId, name) : Promise.resolve({ kind: 'error', code: 'unavailable' }) },
+    channelTitles: {
+      canRename: roomId => !!runtime.active && canRenameChannel(runtime.active.client, roomId),
+      rename: (roomId, title) => runtime.active
+        ? renameChannel(runtime.active.client, roomId, title, input.limits) : Promise.resolve({ kind: 'error', code: 'unavailable' }),
+    },
     memberSince: (roomId, userId) => runtime.active ? memberSince(runtime.active.client, roomId, userId) : null,
     channelColors: (roomId, userId) => runtime.active ? readChannelColors(runtime.active.client, roomId, userId) : null,
     setChannelColors: (roomId, colors) => runtime.active ? setOwnChannelColors(runtime.active.client, roomId, colors) : Promise.resolve('failed'),

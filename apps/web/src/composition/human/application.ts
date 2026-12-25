@@ -1,5 +1,5 @@
 import type { ChannelColors } from '@khala/contracts/m1/colors';
-import type { AgentNamesPort, ChannelNamesPort, MemberPresence, MediaPort, TypingPort } from '../../features/channel/ports';
+import type { AgentNamesPort, ChannelNamesPort, ChannelTitlePort, MemberPresence, MediaPort, TypingPort } from '../../features/channel/ports';
 import type { ProfilePort } from '../../features/profile/ports';
 import type { Participant } from '@khala/contracts/m1/participants';
 import type { IdleMuteMinutes, ListeningMode } from '@khala/contracts/m1/listening-mode';
@@ -37,6 +37,8 @@ export interface HumanApplicationPorts {
   readonly agentNames?: AgentNamesPort;
   /** Sets the viewer's own name in one channel. */
   readonly channelNames?: ChannelNamesPort;
+  /** Hosted only: renames a channel, for members its power levels allow. */
+  readonly channelTitles?: ChannelTitlePort;
   /** When `matrixUserId` took its current name in `roomId` (its latest membership event), if known. */
   readonly memberSince?: (roomId: RoomId, matrixUserId: string) => number | null;
   /** A member's colours in one channel (#1308), from their own member event; `null` when unset. */
