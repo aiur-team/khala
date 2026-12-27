@@ -301,7 +301,10 @@ it('migrates an old flat-layout channel to its newest room and reports reinvite_
   const client = createKhalaAgentClient({ harness: 'claude', sessionId: 'thread', env: { ...env, CLAUDE_CONFIG_DIR: '/profile/second' }, startSession: start });
   try {
     await expect(client.join(undefined, 'Claude')).rejects.toMatchObject({ code: 'link_unavailable', extra: { reason: 'reinvite_needed' } });
-    expect((await client.status()).channels?.map(channel => channel.roomId)).toEqual(['!new:test']);
+    expect((await client.status()).channels).toEqual([
+      expect.objectContaining({ roomId: '!new:test', state: 'disconnected', detail: 'rejoin_needed' }),
+    ]);
+    expect(await client.status('!new:test')).toMatchObject({ state: 'disconnected', detail: 'rejoin_needed' });
     expect(start).not.toHaveBeenCalled();
   } finally { await client.close(); await fs.rm(root, { recursive: true, force: true }); }
 });
