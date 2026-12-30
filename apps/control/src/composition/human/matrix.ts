@@ -4,7 +4,8 @@ import { CHANNEL_EVENT_TYPE, encodeChannelEvent } from '@khala/contracts/m1/chan
 import { readRoomRemovals, recordRemoval, completeRemoval, agentRemoved, setAgentRemoved } from '../../invitations/removals';
 import { readApproveJoins, writeApproveJoins } from '../../invitations/approve-joins';
 import { decodeHumanInitialsRecord, humanInitialsRecordKey } from '@khala/contracts/m1/initials';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { DEBUG_HOST_LOCALPART, DEBUG_JOIN_EVENT } from '@khala/contracts/m1/harness';
 import {
   agentOwnerRecordKey, decodeAgentOwnerRecord, humanEmailRecordKey, ownerFirstName, readParticipantEmail,
   type AgentOwnerRecord, type HumanEmailRecord, type Participant,
@@ -42,6 +43,8 @@ export type MatrixHumanOptions = Readonly<{
   registrationSharedSecret: string;
   registrationIngressToken?: string | null;
   passwordDerivationSecret: string;
+  /** Signs a Debug join for one link; without it Debug is unavailable. */
+  debugGrant?: (link: string) => string;
   store: ControlStore;
   fetch?: Fetch;
   timeoutMs?: number;
@@ -88,6 +91,8 @@ export interface MatrixChannelAdministration {
   removeHuman(principal: AuthPrincipal, roomId: RoomId, ownerId: OwnerId): Promise<{ kind: 'ok' | 'forbidden' | 'not_found' | 'unavailable' }>;
   /** Kicks one agent and revokes its session. Its owner or the channel creator only (#1396). */
   removeAgent(principal: AuthPrincipal, roomId: RoomId, userId: string): Promise<{ kind: 'ok' | 'forbidden' | 'not_found' | 'unavailable' }>;
+  /** Tells Khala's debug service to join over `link`, with a grant that confirms it as the principal's agent. */
+  summonDebugAgent(principal: AuthPrincipal, link: string): Promise<boolean>;
   /** Any member reads the channel's Approve joins setting; `owner` says whether they may change it. */
   approveJoins(principal: AuthPrincipal, roomId: RoomId): Promise<{ kind: 'ok'; on: boolean; owner: boolean } | { kind: 'forbidden' | 'unavailable' }>;
   /** Only the channel creator changes it. */
@@ -771,6 +776,14 @@ export function createMatrixHumanServices(options: MatrixHumanOptions): MatrixHu
       if (creator.kind !== 'ok') return creator;
       if (creator.ownerId !== principal.ownerId) return { kind: 'forbidden' };
       return { kind: await writeApproveJoins(options.store, roomId, on) ? 'ok' : 'unavailable' };
+    },
+    async summonDebugAgent(principal, link) {
+      const session = await controlLogin(principal.ownerId);
+      if (!session || !options.debugGrant) return false;
+      const response = await request(`/_matrix/client/v3/sendToDevice/${DEBUG_JOIN_EVENT}/${randomUUID()}`, { method: 'PUT',
+        headers: { authorization: `Bearer ${session.accessToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ messages: { [`@${DEBUG_HOST_LOCALPART}:${serverName}`]: { '*': { link, grant: options.debugGrant(link) } } } }) });
+      return response.ok;
     },
     async removeAgent(principal, roomId, userId) {
       const creator = await administration.creator(principal, roomId);

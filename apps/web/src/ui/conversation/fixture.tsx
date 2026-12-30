@@ -116,8 +116,11 @@ export function ConversationFixture({ search = location.search }: Readonly<{ sea
         if (input) typeInto(input, params.draft);
       }
       if (params.chips) card?.querySelector<HTMLButtonElement>('.kh-to-tog')?.click();
-      if (params.roster || params.pop === 'add-agent') card?.querySelector<HTMLButtonElement>('#kh-head-btn')?.click();
-      if (params.pop === 'add-agent') requestAnimationFrame(() => card?.querySelector<HTMLButtonElement>('.kh-roster [aria-label="Add agent"]')?.click());
+      if (params.roster) card?.querySelector<HTMLButtonElement>('#kh-head-btn')?.click();
+      if (params.pop === 'add-agent') {
+        card?.querySelector<HTMLButtonElement>('[aria-label="Channel settings"]')?.click();
+        requestAnimationFrame(() => [...card?.querySelectorAll<HTMLButtonElement>('.kh-pop button') ?? []].find(button => button.textContent === 'Add agent')?.click());
+      }
       if (params.pop === 'invite') actions.current?.openInvite?.();
       if (params.detail) actions.current?.openParticipant(detailParticipant(params.detail));
       // The design shows the latest messages: start scrolled to the end once fonts and the chips settle.

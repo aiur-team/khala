@@ -119,7 +119,8 @@ test('channel header, roster, popovers and detail pane', { timeout: 120_000 }, a
     assert.equal(await headButton.getAttribute('aria-expanded'), 'false');
 
     // Invite popover (§12.3): live link, locked M2 options, toast on copy.
-    await page.getByRole('button', { name: 'Invite' }).click();
+    await page.getByRole('button', { name: 'Channel settings' }).click();
+    await page.locator('.kh-pop').getByRole('button', { name: 'Invite' }).click();
     const pop = page.locator('.kh-pop');
     await pop.locator('.kh-link code', { hasText: 'https://khala.example/c/release' }).waitFor();
     assert.equal(await pop.locator('button[disabled][title="Coming soon"]').count(), 4);
@@ -129,9 +130,35 @@ test('channel header, roster, popovers and detail pane', { timeout: 120_000 }, a
     await page.keyboard.press('Escape');
     assert.equal(await pop.isHidden(), true);
 
-    // Add agent popover copies the same link.
+    // One header button holds every channel setting; the roster only shows people.
+    assert.equal(await page.locator('.kh-hacts button').count(), 1);
     await headButton.click();
-    await page.getByRole('button', { name: 'Add agent' }).click();
+    assert.equal(await page.locator('#kh-roster').getByRole('button', { name: /^(Add agent|Colors)/ }).count(), 0);
+    const settings = page.getByRole('button', { name: 'Channel settings' });
+    await settings.click();
+    const debug = pop.getByRole('switch', { name: 'Debug' });
+    assert.equal(await debug.getAttribute('aria-checked'), 'false');
+    await debug.click();
+    assert.equal(await debug.isDisabled(), true, 'the switch waits for the agent to join');
+    await page.locator('#kh-roster').getByText('Khala-Debug').first().waitFor();
+    await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>('.kh-pop .kh-sw')!.disabled);
+    assert.equal(await debug.getAttribute('aria-checked'), 'true');
+    await debug.click();
+    await page.waitForFunction(() => document.querySelector('.kh-pop .kh-sw')!.getAttribute('aria-checked') === 'false');
+    assert.equal(await page.locator('#kh-roster').getByText('Khala-Debug').count(), 0);
+    // A page replaces the menu, takes focus, and goes back.
+    await pop.getByRole('button', { name: 'Colors' }).click();
+    await pop.getByRole('radiogroup', { name: 'Your color here' }).waitFor();
+    assert.equal(await focused(page, '.kh-cs-back'), true);
+    await page.keyboard.press('Enter');
+    await pop.getByRole('button', { name: 'Rename channel' }).click();
+    assert.equal(await pop.getByLabel('Channel name').inputValue(), 'Release channel');
+    await page.keyboard.press('Escape');
+    assert.equal(await pop.isHidden(), true);
+
+    // The Add agent page copies the same link.
+    await page.getByRole('button', { name: 'Channel settings' }).click();
+    await page.locator('.kh-pop').getByRole('button', { name: 'Add agent' }).click();
     await pop.getByRole('button', { name: 'Copy link' }).click();
     await page.waitForFunction(() => window.__copied.length === 2);
     assert.equal(await pop.locator('.kh-hint').first().textContent(), 'paste into your agent');
@@ -312,9 +339,13 @@ test('channel header, roster, popovers and detail pane', { timeout: 120_000 }, a
           await shot.waitForTimeout(300);
           await shot.screenshot({ path: join(shots, `detail-human-${width}-${theme}.png`) });
           await shot.getByRole('button', { name: 'Close details' }).click();
-          await shot.getByRole('button', { name: 'Invite' }).click();
+          await shot.getByRole('button', { name: 'Channel settings' }).click();
+          await shot.locator('.kh-pop').getByRole('button', { name: 'Invite' }).click();
           await shot.waitForTimeout(300);
           await shot.screenshot({ path: join(shots, `pop-invite-${width}-${theme}.png`) });
+          await shot.locator('.kh-cs-back').click();
+          await shot.waitForTimeout(300);
+          await shot.screenshot({ path: join(shots, `pop-settings-${width}-${theme}.png`) });
           await shot.close();
         }
       }
@@ -490,7 +521,8 @@ test('a failed copy leaves the link selected for copying by hand', { timeout: 90
       args: ['--no-sandbox'], env: { ...process.env, TMPDIR: chromiumProfileRoot } });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     await page.goto(`${server.resolvedUrls!.local[0]!}?copyfail`);
-    await page.getByRole('button', { name: 'Invite' }).click();
+    await page.getByRole('button', { name: 'Channel settings' }).click();
+    await page.locator('.kh-pop').getByRole('button', { name: 'Invite' }).click();
     await page.locator('.kh-link code', { hasText: 'https://khala.example/c/release' }).waitFor();
     await page.locator('.kh-pop').getByRole('button', { name: 'Copy link' }).click();
     const field = page.getByRole('textbox', { name: 'Channel link' });

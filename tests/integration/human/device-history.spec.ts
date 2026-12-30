@@ -73,6 +73,7 @@ test.describe('one human, several devices', () => {
     closers.push(() => mcp.close());
     const roster = page.locator('#kh-head-btn');
     if (await roster.getAttribute('aria-expanded') !== 'true') await roster.click();
+    await button(page, 'Channel settings').click();
     await button(page, 'Add agent').click();
     await button(page, 'Copy link').click();
     const link = await page.evaluate(() => navigator.clipboard.readText());

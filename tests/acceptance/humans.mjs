@@ -969,13 +969,15 @@ async function cmdSetup(options) {
       { timeoutMs: 60_000, step: 'create-channel', code: 'channel_not_created' });
     state.channelPath = channelPath;
     state.roomId = decodeURIComponent(channelPath.slice('/channels/'.length));
-    // KM-183 header: "Invite" opens a popover whose "Copy link" copies the channel link.
+    // The header's "Channel settings" has an "Invite" page whose "Copy link" copies the channel link.
     // Earlier shells exposed "Copy my channel link" directly; both are accepted.
     const link = await bidi.waitFor(context, async H => {
       let button = H.find(['Copy my channel link', 'Copy channel invite link', 'Copy link']);
       if (!button) {
-        const invite = [...document.querySelectorAll('button[aria-label="Invite"][aria-expanded]')][0] ?? H.find('Invite');
-        if (H.enabled(invite) && invite.getAttribute('aria-expanded') !== 'true') H.click(invite);
+        const invite = [...document.querySelectorAll('.kh-pop:not([hidden]) button')].find(item => item.textContent === 'Invite');
+        const settings = document.querySelector('button[aria-label="Channel settings"]');
+        if (invite) H.click(invite);
+        else if (settings && settings.getAttribute('aria-expanded') !== 'true') H.click(settings);
         return null;
       }
       if (!H.enabled(button)) return null;

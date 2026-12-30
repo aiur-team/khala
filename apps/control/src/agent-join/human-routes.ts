@@ -229,6 +229,8 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
     }
     return response.ok;
   }
+  /** Internal only: the owner's Debug switch is their confirmation (agent-routes checks the grant first). */
+  const confirmAs = async (joinId: string, ownerId: OwnerId): Promise<boolean> => (await confirm(joinId, { ownerId, verifiedEmail: '' })).ok;
   const handler = (mutation: boolean) => async (request: Request): Promise<Response> => {
     try {
       if (request.method !== (mutation ? 'POST' : 'GET')) return error(405, 'method_not_allowed');
@@ -279,5 +281,5 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
       return json(200, view);
     } catch { return unavailable(); }
   };
-  return { view: handler(false), confirm: handler(true), status: handler(false), autoConfirm };
+  return { view: handler(false), confirm: handler(true), status: handler(false), autoConfirm, confirmAs };
 }

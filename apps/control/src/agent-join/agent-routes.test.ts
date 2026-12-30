@@ -6,6 +6,7 @@ import { createControlStore, type BlobsStoreLike } from '../runtime/control-stor
 import { createDigests } from '../invitations/internal';
 import { createJoinStore, hashPollSecret, joinKey, openInvite, sealCredentials, type JoinRecord } from './store';
 import { createAgentJoinAgentHandlers } from './agent-routes';
+import { DEBUG_GRANT_TTL_MS, debugGrant } from './debug-grant';
 import { rejoinApprovalKey, rejoinIdentity, validRejoinApproval } from './rejoin';
 const origin = 'https://khala.test';
 const secret = 'invitation-secret-with-more-than-32-bytes';
@@ -432,4 +433,29 @@ it.each(['Gemini', 'g', '../x'])('rejects malformed harness %s with invalid_harn
   const response = await f.handlers.create(f.createRequest({ link: `${origin}/join/inv_abcdefgh`, harness, label: 'Agent' }));
   expect(response.status).toBe(400);
   expect(await response.json()).toEqual({ error: 'invalid_harness' });
+});
+
+it('confirms a debug join as the link issuer only with an unexpired grant for that link', async () => {
+  const f = await fixture();
+  const link = `${origin}/join/inv_abcdefgh`;
+  const confirmAs = vi.fn(async () => true);
+  const handlers = createAgentJoinAgentHandlers({ ...f.deps, confirmAs });
+  const join = (grant: string | null, harness = 'khala-debug') => {
+    const request = f.createRequest({ link, harness, label: 'Khala-Debug' });
+    if (grant) request.headers.set('x-khala-debug-grant', grant);
+    return handlers.create(request);
+  };
+  const good = debugGrant(secret, link, f.deps.clock());
+  for (const bad of [null, 'nope', debugGrant(secret, `${link}x`, f.deps.clock()), debugGrant('other-secret-with-more-than-32-bytes!', link, f.deps.clock())])
+    expect((await join(bad)).status).toBe(404);
+  expect(confirmAs).not.toHaveBeenCalled();
+  const created = await join(good);
+  expect(created.status).toBe(201);
+  expect(confirmAs).toHaveBeenCalledWith((await created.json() as AgentJoinCreated).joinId, 'owner');
+  // A grant never confirms an ordinary agent.
+  expect((await join(good, 'claude')).status).toBe(201);
+  expect(confirmAs).toHaveBeenCalledTimes(1);
+  f.advance(DEBUG_GRANT_TTL_MS);
+  const expired = await join(good);
+  expect([expired.status, await expired.json()]).toEqual([404, { error: 'link_unavailable' }]);
 });

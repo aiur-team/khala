@@ -73,6 +73,8 @@ export interface ChannelAdministrationPort {
   removeHuman(input: Readonly<{ roomId: RoomId; ownerId: OwnerId }>, options?: CallOptions): Promise<OperationResult<null, ChannelRejection>>;
   /** Removes one agent (by Matrix user id). Its owner or the channel creator only; others get `forbidden`. */
   removeAgent?(input: Readonly<{ roomId: RoomId; userId: string }>, options?: CallOptions): Promise<OperationResult<null, ChannelRejection>>;
+  /** Asks Khala's debug agent to join as the viewer's agent. `ok` means asked: it shows in the roster once it joins. */
+  addDebugAgent?(roomId: RoomId, options?: CallOptions): Promise<OperationResult<null, ChannelRejection>>;
   /** The channel's Approve joins setting, readable by members; `owner` says whether the viewer may change it. */
   approveJoins?(roomId: RoomId, options?: CallOptions): Promise<OperationResult<Readonly<{ on: boolean; owner: boolean }>, ChannelRejection>>;
   /** Owner only; others get `forbidden`. */

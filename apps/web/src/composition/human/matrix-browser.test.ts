@@ -4,7 +4,7 @@ import { ClientEvent, EventType, Filter, SyncState, MatrixEvent, MatrixEventEven
 import { CryptoEvent, DecryptionFailureCode, EventShieldColour, EventShieldReason, type CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
 import { decodeContentLimits, type MessageContent, type ParticipantView, type RoomId, type EventId } from '@khala/contracts/messaging/index';
 import type { ConversationSummary } from '../../ui/conversation';
-import { createSharedConversationIndex, markMatrixRoomRead, memberPresence, hasReadEvent, subscribeTyping, sendTyping, memberSince, departedName, readChannelColors, setOwnArchived, viewerArchived, migrateLegacyArchives, setOwnChannelColors, setOwnChannelName, canRenameChannel, renameChannel, createMatrixRoomRequest, ensureCrossSigning, shareHistoryWithAddedAgents, isPreJoinUndecryptable, decryptTimelineEvents, paginateHistoricalEvents, projectJoinedEncryptedRooms, projectMatrixTimelineEvent, sendRoomMessage, startMatrixClient, subscribeConversationIndex, subscribeRoomDecryption, waitForEncryptedRoom, MatrixSubstrate, SYNC_TIMELINE_LIMIT } from './matrix-browser';
+import { createSharedConversationIndex, markMatrixRoomRead, memberPresence, hasReadEvent, subscribeTyping, sendTyping, memberSince, departedName, readChannelColors, setOwnArchived, viewerArchived, migrateLegacyArchives, setOwnChannelColors, setOwnChannelName, canRenameChannel, renameChannel, createMatrixRoomRequest, ensureCrossSigning, shareHistoryWithAddedAgents, isPreJoinUndecryptable, decryptTimelineEvents, paginateHistoricalEvents, projectJoinedEncryptedRooms, projectMatrixTimelineEvent, sendRoomMessage, startMatrixClient, subscribeConversationIndex, subscribeRoomDecryption, waitForEncryptedRoom, MatrixSubstrate, SYNC_TIMELINE_LIMIT, observeMembership } from './matrix-browser';
 
 describe('Matrix browser safety boundaries', () => {
   it('sends hosted read markers and clears counts without erasing a newer arrival', async () => {
@@ -1080,4 +1080,18 @@ describe('createSharedConversationIndex', () => {
     index.subscribe({}, 2, () => undefined);
     expect(subscribe).toHaveBeenCalledTimes(3);
   });
+});
+
+it('reports joins and leaves in one channel, not members being loaded', () => {
+  const handlers = new Set<(event: MatrixEvent, member: { roomId: string; membership: string }, previous?: string) => void>();
+  const client = { on: (_name: string, handler: never) => handlers.add(handler), off: (_name: string, handler: never) => handlers.delete(handler) };
+  const listener = vi.fn();
+  const stop = observeMembership(client as unknown as Parameters<typeof observeMembership>[0], '!a', listener);
+  const emit = (roomId: string, membership: string, previous?: string) => { for (const handler of handlers) handler({} as MatrixEvent, { roomId, membership }, previous); };
+  emit('!a', 'join'); emit('!a', 'invite', 'leave'); emit('!b', 'join', 'invite');
+  expect(listener).not.toHaveBeenCalled();
+  emit('!a', 'join', 'invite'); emit('!a', 'leave', 'join');
+  expect(listener).toHaveBeenCalledTimes(2);
+  stop();
+  expect(handlers.size).toBe(0);
 });

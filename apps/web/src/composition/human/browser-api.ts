@@ -540,6 +540,11 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
       const body = await jsonObject(response);
       return body && hasExactKeys(body, ['on']) && body.on === input.on ? { kind: 'ok', value: null } : unavailable();
     },
+    async addDebugAgent(roomId, callOptions) {
+      const response = await mutation('/api/human/channels/debug-agent', { roomId }, callOptions?.signal);
+      if (response?.status === 403) return rejected('forbidden');
+      return response?.status === 200 ? { kind: 'ok', value: null } : unavailable();
+    },
     async removeAgent(input, callOptions) {
       const response = await mutation('/api/human/channels/remove-agent', input, callOptions?.signal);
       if (response?.status === 403) return rejected('forbidden');

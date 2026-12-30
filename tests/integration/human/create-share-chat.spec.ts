@@ -115,7 +115,8 @@ test('two OAuth humans create, share, join, and exchange encrypted attributed me
     await expect(alice.locator('.timeline__row:not(.timeline__row--pending)', { hasText: intro })).toBeVisible({ timeout: 30_000 });
     recordStage('alice-share');
     await aliceContext.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: environment.appOrigin });
-    await alice.getByRole('button', { name: 'Invite', exact: true }).click();
+    await alice.getByRole('button', { name: 'Channel settings' }).click();
+    await alice.locator('.kh-pop').getByRole('button', { name: 'Invite', exact: true }).click();
     await alice.getByRole('button', { name: 'Copy link', exact: true }).click();
     await expect(alice.getByText('Copied', { exact: true })).toBeVisible();
     const shareUrl = await alice.evaluate(() => navigator.clipboard.readText());

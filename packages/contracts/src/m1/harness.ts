@@ -19,6 +19,14 @@ export type HarnessInfo = Readonly<{
   cloud?: true;
 }>;
 
+/** The agent the channel's Debug switch adds. Only control's own grant may join with it. */
+export const DEBUG_HARNESS = 'khala-debug';
+export const DEBUG_AGENT_NAME = 'Khala-Debug';
+/** The Matrix account the debug service listens on, and the to-device event that tells it to join a channel. */
+export const DEBUG_HOST_LOCALPART = 'khala-debug-host';
+export const DEBUG_JOIN_EVENT = 'com.khala.debug_join.v1';
+export const DEBUG_GRANT_HEADER = 'x-khala-debug-grant';
+
 export const HARNESS_REGISTRY: readonly HarnessInfo[] = [
   { id: 'claude', displayName: 'Claude Code', modelName: 'Claude', logoKey: 'claude', steer: true, sync: true, idleWake: 'default', registered: true },
   { id: 'codex', displayName: 'Codex', modelName: 'Codex', logoKey: 'codex', steer: true, sync: true, idleWake: 'default', registered: true },
@@ -33,6 +41,7 @@ export const HARNESS_REGISTRY: readonly HarnessInfo[] = [
   { id: 'muse', displayName: 'Muse Code', modelName: 'Muse', logoKey: null, steer: true, sync: true, idleWake: 'default', registered: true },
   { id: 'chatgpt', displayName: 'ChatGPT', modelName: 'ChatGPT', logoKey: null, steer: false, sync: false, idleWake: 'none', registered: true, cloud: true },
   { id: 'claude-ai', displayName: 'Claude (claude.ai)', modelName: 'Claude', logoKey: 'claude', steer: false, sync: false, idleWake: 'none', registered: true, cloud: true },
+  { id: DEBUG_HARNESS, displayName: 'Khala debug agent', modelName: 'Agent', logoKey: null, steer: false, sync: false, idleWake: 'default', registered: true, cloud: true },
   { id: 'generic', displayName: 'MCP agent', modelName: 'Agent', logoKey: null, steer: false, sync: false, idleWake: 'none', registered: true },
 ];
 

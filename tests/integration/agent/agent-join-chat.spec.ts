@@ -37,7 +37,8 @@ async function chooseUsername(page: Page) {
 async function agentLink(page: Page): Promise<string> {
   const roster = page.locator('#kh-head-btn');
   if (await roster.getAttribute('aria-expanded') !== 'true') await roster.click();
-  await page.getByRole('button', { name: 'Add agent', exact: true }).click();
+  await page.getByRole('button', { name: 'Channel settings' }).click();
+  await page.locator('.kh-pop').getByRole('button', { name: 'Add agent', exact: true }).click();
   await page.getByRole('button', { name: 'Copy link', exact: true }).click();
   await expect(page.getByText('Copied', { exact: true })).toBeVisible();
   const link = await page.evaluate(() => navigator.clipboard.readText());
@@ -90,7 +91,8 @@ test('a real MCP agent chats and restores two channel inboxes without tool calls
     await expect(alice).toHaveURL(/\/channels\//u);
     const channelUrl = alice.url();
     await aliceContext.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: environment.appOrigin });
-    await alice.locator('.kh-hacts').getByRole('button', { name: 'Invite', exact: true }).click();
+    await alice.getByRole('button', { name: 'Channel settings' }).click();
+    await alice.locator('.kh-pop').getByRole('button', { name: 'Invite', exact: true }).click();
     await alice.getByRole('button', { name: 'Copy link', exact: true }).click();
     await expect(alice.getByText('Copied', { exact: true })).toBeVisible();
     const humanLink = await alice.evaluate(() => navigator.clipboard.readText());

@@ -299,7 +299,7 @@ test('owner conversation shell fills desktop and phone with channel creation', {
     await page.goto(server.resolvedUrls!.local[0]! + 'device-loss.html?state=ready&logout&visual');
     const title = page.locator('#kh-head-btn');
     await title.getByText('First channel').waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Channel settings' }).count(), 0);
+    assert.equal(await page.locator('.kh-hacts button').count(), 1, 'one header button: Channel settings');
     assert.equal(await page.getByRole('button', { name: 'Channel details' }).count(), 0);
     assert.equal(await page.locator('.kh-card.has-detail').count(), 0);
     assert.equal(await page.locator('.channel-share__more').count(), 0);
@@ -359,7 +359,8 @@ test('owner conversation shell fills desktop and phone with channel creation', {
     await page.keyboard.press('Escape');
     assert.equal(await title.getAttribute('aria-expanded'), 'false', 'Escape closes the roster');
     assert.equal(await title.evaluate(element => element === document.activeElement), true);
-    await page.getByRole('button', { name: 'Invite' }).click();
+    await page.getByRole('button', { name: 'Channel settings' }).click();
+    await page.locator('.kh-pop').getByRole('button', { name: 'Invite' }).click();
     assert.equal(await title.getAttribute('aria-expanded'), 'false', 'Invite does not toggle the roster');
     await page.locator('.kh-pop .kh-link code', { hasText: 'https://khala.example/join/visual' }).waitFor();
     await page.keyboard.press('Escape');
