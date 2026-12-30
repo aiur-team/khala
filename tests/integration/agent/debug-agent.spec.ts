@@ -110,7 +110,7 @@ test('the Debug switch adds an agent that answers only a mention, files bugs and
 
     // The same person as Khala's owner, after a restart: the channel is still there and the bug is fixed unasked.
     const ownerId = await page.evaluate(() => Object.keys(localStorage).find(key => key.startsWith('khala.matrix.device.v1:'))!.split(':').slice(1).join(':'));
-    await startHost([ownerMatrixUserId(ownerId as Parameters<typeof ownerMatrixUserId>[0], new URL(environment.homeserverOrigin).hostname)]);
+    await startHost([ownerMatrixUserId(ownerId as Parameters<typeof ownerMatrixUserId>[0], environment.observer.userId.split(':').slice(1).join(':'))]);
     await send(page, '@Khala-Debug it is blank again');
     await expect(page.locator('.timeline__row', { hasText: 'Fixed and merged.' })).toBeVisible({ timeout: 90_000 });
     expect((await called()).slice(first.length).find(line => line.includes('issue create'))).not.toContain('human:todo');
