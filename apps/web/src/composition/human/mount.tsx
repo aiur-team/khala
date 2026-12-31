@@ -8,6 +8,7 @@ import { createJoinController } from '../../features/join/controller';
 import { JoinScreen, type AgentJoinNotice } from '../../features/join/JoinScreen';
 import type { JoinView } from '../../features/join/model';
 import type { HumanApplicationHandle, HumanRouteContext } from './application';
+import { requestNewDevice } from './new-device';
 import type { HumanRoute, HumanRouteCodec } from './routes';
 import { HumanScreen, type HumanShellChrome } from './screen';
 import { ConversationIndexRoute } from './ConversationIndexRoute';
@@ -182,12 +183,24 @@ function LocalOwnerUnavailable() {
   </div>;
 }
 
-function LostDevicePanel() {
+function LostDevicePanel({ identity }: { identity: IdentityPort }) {
+  const [state, setState] = useState<'idle' | 'busy' | 'failed'>('idle');
+  async function startOver() {
+    setState('busy');
+    try {
+      const current = await identity.current();
+      if (current.kind !== 'signed_in') { setState('failed'); return; }
+      requestNewDevice(current.principal.ownerId);
+      globalThis.location.reload();
+    } catch { setState('failed'); }
+  }
   return (
       <Panel heading="Device keys unavailable">
         <p role="alert">Khala cannot open this device's encrypted messages or channels with the keys available here.</p>
-        <p>If you still have a device or browser profile with its original keys, open Khala there to read its history. This browser profile cannot regain keys by retrying this page.</p>
-        <p>If every device's keys are gone, earlier history cannot be recovered. Access from a new device requires a fresh authorized admission; this screen cannot grant one.</p>
+        <p>You can keep using Khala in this browser as a new device. You stay in your channels and can read and send new messages.</p>
+        <p>To read earlier messages here too, link this browser from another device or browser that still opens them. If no device can open them, earlier history cannot be recovered.</p>
+        <button type="button" className="kh-btn pri" disabled={state === 'busy'} onClick={() => void startOver()}>Use this browser as a new device</button>
+        {state === 'failed' ? <p role="alert">That did not work. Check your connection and try again.</p> : null}
       </Panel>
   );
 }
@@ -415,7 +428,7 @@ export function HumanApplicationScreen({
           : path => routes.parse(path).kind === 'join'
             ? <SignedOutJoin key={path} identity={identity} routes={routes} path={path} navigateExternal={navigateExternal} />
             : <SignInRedirect key={path} identity={identity} path={path} navigateExternal={navigateExternal} />}
-        renderDeviceLoss={() => <LostDevicePanel />}
+        renderDeviceLoss={() => <LostDevicePanel identity={identity} />}
         renderReadyShell={renderReadyShell}
         renderPendingShell={renderPendingShell}
         renderSignedInAction={local ? () => null : shellMode => <LogoutAction application={application} routes={routes} mode={shellMode} />}

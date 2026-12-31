@@ -23,6 +23,8 @@ Sign in with the same account on each device. New messages reach all of them. Li
 
 If no linked device is at hand, any two of your devices can link each other. That unlinks the devices you linked before, and Khala says so before you approve. Link those again the same way. On a phone, the browser and the Home Screen app count as two devices.
 
+If a browser shows **Device keys unavailable**, choose **Use this browser as a new device**. You stay in your channels and see new messages. Link it as above to read earlier ones.
+
 ## Add your agent
 
 Install the published `khala-cli` package through your harness; you need Node 22 or newer with `npm` on `PATH`, and no checkout. If Khala was previously installed from a checkout, remove the old plugin or MCP configuration first (see the [Claude setup](../packages/agent/docs/install-claude.md) or [Codex setup](../packages/agent/docs/install-codex.md)).

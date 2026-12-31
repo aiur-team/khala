@@ -35,6 +35,7 @@ import {
   type OperationResult,
   type ParticipantView,
 } from '@khala/contracts/messaging/index';
+import { deviceIdKey, takeNewDeviceRequest } from './new-device';
 import { createIndexedDbMarkerStore, hasOwnerCryptoStore, type CredentialSource } from '@khala/messaging/browser-device/index';
 import { parsePublicOrigin } from './hosted-config';
 import { rememberSignInReturn } from './sign-in-return';
@@ -66,7 +67,7 @@ export type HumanBrowserApiOptions = Readonly<{
   timeoutMs?: number;
   deviceIds?: Readonly<{ get(ownerId: string): string | null; put(ownerId: string, deviceId: string): void }>;
   existingDevice?: (ownerId: OwnerId, deviceId: string | null) => Promise<Readonly<{ markerDeviceId: string | null; hasDivergentCryptoStore: boolean }>>;
-  /** Supply only from an authenticated, owner/device-bound replacement admission. */
+  /** Defaults to the owner's one-time `requestNewDevice` choice. */
   authorizeReplacement?: (principal: Parameters<CredentialSource['resolve']>[0], deviceId: DeviceId) => Promise<boolean>;
 }>;
 
@@ -149,13 +150,15 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
   const timeoutMs = options.timeoutMs ?? 10_000;
   let csrfToken: string | null = null;
   const deviceIds = options.deviceIds ?? {
-    get: (ownerId: string) => globalThis.localStorage.getItem(`khala.matrix.device.v1:${ownerId}`),
-    put: (ownerId: string, deviceId: string) => globalThis.localStorage.setItem(`khala.matrix.device.v1:${ownerId}`, deviceId),
+    get: (ownerId: string) => globalThis.localStorage.getItem(deviceIdKey(ownerId)),
+    put: (ownerId: string, deviceId: string) => globalThis.localStorage.setItem(deviceIdKey(ownerId), deviceId),
   };
   const existingDevice = options.existingDevice ?? (async (ownerId: OwnerId, deviceId: string | null) => ({
     markerDeviceId: (await createIndexedDbMarkerStore().get(ownerId))?.deviceId ?? null,
     hasDivergentCryptoStore: await hasOwnerCryptoStore(ownerId, deviceId as DeviceId | null),
   }));
+
+  const authorizeReplacement = options.authorizeReplacement ?? (async ({ ownerId }: { ownerId: string }) => takeNewDeviceRequest(ownerId));
 
   const identityUnavailable = (): IdentityState => ({ kind: 'unavailable', retryable: true });
 
@@ -309,7 +312,7 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
         if (!decodedCandidate.ok) return { kind: 'unavailable' };
         if ((existing.markerDeviceId !== null && existing.markerDeviceId !== stored)
           || (existing.markerDeviceId === null && existing.hasDivergentCryptoStore)) {
-          if (!options.authorizeReplacement || !await options.authorizeReplacement(principal, decodedCandidate.value)) {
+          if (!await authorizeReplacement(principal, decodedCandidate.value)) {
             return { kind: 'unavailable', reason: 'recovery_required' };
           }
         }

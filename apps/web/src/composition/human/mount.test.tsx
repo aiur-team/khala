@@ -132,7 +132,7 @@ describe('HumanApplicationScreen', () => {
     expect(storageFailure).toContain('storage_unavailable');
   });
 
-  it('shows retained-key guidance for signed-in loss without offering room access or replacement', async () => {
+  it('offers a new device for signed-in key loss without offering room access', async () => {
     for (const reason of ['storage_cleared', 'key_material_missing', 'recovery_required']) {
       renderRoom.mockClear();
       const html = renderToStaticMarkup(
@@ -146,10 +146,9 @@ describe('HumanApplicationScreen', () => {
       expect(html).toContain('khala-owner-shell');
       expect(html).not.toContain('Account and device status');
       expect(html).toContain('earlier history cannot be recovered');
-      expect(html).toContain('fresh authorized admission');
-      expect(html).toContain('open Khala there');
+      expect(html).toContain('link this browser from another device');
+      expect(html).toContain('Use this browser as a new device');
       expect(html).not.toContain('Check retained keys again');
-      expect(html).not.toContain('Use new device');
       expect(html).not.toContain('live room');
       expect(html).toContain('aria-label="Settings"');
       expect(renderRoom).not.toHaveBeenCalled();

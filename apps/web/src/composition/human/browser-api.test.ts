@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decodeContentLimits, type DeviceId, type OwnerId, type RoomId } from '@khala/contracts/messaging/index';
 import { createHumanBrowserApi } from './browser-api';
+import { requestNewDevice } from './new-device';
 import { createBrowserDeviceService } from '@khala/messaging/browser-device/index';
 
 const origin = 'https://khala.aiur.team';
@@ -219,6 +220,31 @@ describe('createHumanBrowserApi', () => {
     expect(newDeviceId).toMatch(/^KH_WEB_/);
     expect(newDeviceId).not.toBe('KH_WEB_OLD');
     expect(authorizeReplacement).toHaveBeenCalledWith(principal, newDeviceId);
+  });
+
+  it('enrols a new device once after the owner asks for it, and only for that owner', async () => {
+    const area = () => { const items = new Map<string, string>(); return { getItem: (key: string) => items.get(key) ?? null,
+      setItem: (key: string, value: string) => { items.set(key, value); }, removeItem: (key: string) => { items.delete(key); } }; };
+    vi.stubGlobal('localStorage', area());
+    vi.stubGlobal('sessionStorage', area());
+    try {
+      localStorage.setItem(`khala.matrix.device.v1:${principal.ownerId}`, 'KH_WEB_LOST');
+      const fetch = vi.fn<typeof globalThis.fetch>(async (input, init) => String(input).endsWith('/api/human/me')
+        ? json(200, { principal, csrfToken: 'csrf-proof' })
+        : json(200, { session: { homeserverOrigin, userId: '@alice:matrix.example.test', accessToken: 'token',
+          deviceId: JSON.parse(String(init?.body)).deviceId, publishedFingerprint: null } }));
+      const resolve = () => createHumanBrowserApi({ origin, homeserverOrigin, limits, fetch,
+        existingDevice: async () => ({ markerDeviceId: 'KH_WEB_OLD', hasDivergentCryptoStore: true }) })
+        .credentials.resolve(principal, new AbortController().signal);
+      const refused = { kind: 'unavailable', reason: 'recovery_required' };
+      expect(await resolve()).toEqual(refused);
+      requestNewDevice('owner_someone_else');
+      expect(await resolve()).toEqual(refused);
+      requestNewDevice(principal.ownerId);
+      const result = await resolve();
+      expect(result).toMatchObject({ kind: 'ok', session: { deviceId: expect.stringMatching(/^KH_WEB_[0-9a-f]{32}$/) } });
+      expect(await resolve()).toEqual(refused);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('continues from accepted loss to an admitted new device without opening the old store', async () => {
