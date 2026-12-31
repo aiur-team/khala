@@ -266,10 +266,11 @@ export async function validateCryptoToken(dir: string, fetcher: typeof fetch = f
   } catch { return 'unavailable'; }
 }
 
-/** Reuse credentials only after control reauthorizes the same account and room. */
+/** Reuse credentials only after control reauthorizes the same account and room. Control may answer with another
+ * account (it once derived a new one per rejoin): the old store can't serve it, so the caller starts a fresh one. */
 export async function restoredCredentials(dir: string, issued: AgentCredentials): Promise<AgentCredentials> {
   const identity = await readIdentity(path.join(dir, 'crypto.json'));
   if (!identity?.accessToken) return issued;
-  if (identity.homeserver !== issued.homeserver || identity.userId !== issued.userId) throw new StateError('storage_failed');
+  if (identity.homeserver !== issued.homeserver || identity.userId !== issued.userId) throw new CryptoStoreCorruptError();
   return { ...issued, deviceId: identity.deviceId, accessToken: identity.accessToken };
 }
