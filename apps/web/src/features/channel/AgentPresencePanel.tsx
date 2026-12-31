@@ -9,7 +9,7 @@ import { AGENT_NAME_MAX, checkName, type NameError } from '@khala/contracts/m1/n
 import { Avatar } from '../../ui/khala/Avatar';
 import { colorSwatch } from '../../ui/khala/human-colors';
 import { harnessDisplayName, harnessLogo, initials } from '../../ui/khala/identity';
-import { AgentIcon, CheckIcon, PaletteIcon, PencilIcon, TrashIcon, XIcon } from '../../ui/khala/icons';
+import { CheckIcon, PencilIcon, TrashIcon, XIcon } from '../../ui/khala/icons';
 import { MODE_COPY, ModeIcon, modeTip } from '../../ui/khala/ModeIcon';
 import { Popover } from '../../ui/khala/Popover';
 import { Segmented } from '../../ui/khala/Segmented';
@@ -342,16 +342,6 @@ function AgentRow({ agent, mode, locked, onOpen, onRename, onSetMode }: Readonly
 }
 
 /** A viewer-row button that opens `render` in a popover: Add agent, Colours. */
-function RowPopover({ label, icon, render }: Readonly<{ label: string; icon: ReactNode; render: () => ReactNode }>) {
-  const anchor = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  return <span className="kh-racts">
-    <button ref={anchor} type="button" className="kh-ib sm" data-tip={label} aria-label={label} aria-expanded={open}
-      onClick={() => setOpen(current => !current)}>{icon}</button>
-    <Popover anchor={anchor} open={open} onClose={() => setOpen(false)}>{render()}</Popover>
-  </span>;
-}
-
 export type RemoveHumanHandler = (ownerId: string) => Promise<'removed' | 'failed'>;
 
 function RemoveHuman({ human, agents, remove }: Readonly<{ human: HumanMember; agents: readonly AgentMember[]; remove: RemoveHumanHandler }>) {
@@ -420,10 +410,6 @@ export type ChannelRosterProps = Readonly<{
   onOpen(participantId: string): void;
   /** Opens the rename field for one of the viewer's agents; no Rename buttons without it. */
   onRename?: ((participantId: string) => void) | undefined;
-  /** The Add agent popover body on the viewer's row. */
-  renderAddAgent?: (() => ReactNode) | undefined;
-  /** The Colours popover body on the viewer's row (#1308). */
-  renderColors?: (() => ReactNode) | undefined;
   /** An agent's reported listening mode; `sync` when absent. */
   modeFor?: ((participantId: string) => ListeningMode) | undefined;
   /** Whether the viewer locked an agent's mode; adds the Lock mode toggle. */
@@ -433,7 +419,7 @@ export type ChannelRosterProps = Readonly<{
 }>;
 
 /** The roster tree: one group per human, each with the agents it owns. */
-export function ChannelRoster({ members, phase, onOpen, onRename, renderAddAgent, renderColors, modeFor, lockedFor, onSetMode, creatorOwnerId, onRemoveHuman }: ChannelRosterProps) {
+export function ChannelRoster({ members, phase, onOpen, onRename, modeFor, lockedFor, onSetMode, creatorOwnerId, onRemoveHuman }: ChannelRosterProps) {
   const agentsById = new Map(members.agents.map(agent => [agent.participantId as string, agent]));
   const humansById = new Map([members.viewer, ...members.humans].map(human => [human.ownerId, human]));
   return <>
@@ -455,8 +441,6 @@ export function ChannelRoster({ members, phase, onOpen, onRename, renderAddAgent
           </div>}
           {human && creatorOwnerId === members.viewer.ownerId && human.ownerId !== creatorOwnerId && onRemoveHuman
             ? <RemoveHuman human={human} agents={agents} remove={onRemoveHuman} /> : null}
-          {human?.isViewer && renderColors ? <RowPopover label="Colors in this channel" icon={<PaletteIcon />} render={renderColors} /> : null}
-          {human?.isViewer && renderAddAgent ? <RowPopover label="Add agent" icon={<AgentIcon />} render={renderAddAgent} /> : null}
         </div>
         {agents.length > 0 ? <div className="kh-ra">{agents.map(agent => <AgentRow key={agent.participantId} agent={agent}
           mode={modeFor?.(agent.participantId) ?? 'sync'} locked={lockedFor?.(agent.participantId)} onOpen={onOpen} onRename={onRename} onSetMode={onSetMode} />)}</div> : null}

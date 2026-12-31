@@ -110,6 +110,9 @@ per-owner password, registers through Synapse's nonce/HMAC shared-secret
 endpoint, exchanges the password server-side for a device access token, and
 returns only that token. Keep the two Matrix secrets independent and at least
 32 characters; neither secret nor the derived password may enter browser code.
+`KHALA_DEBUG_HOST_PASSWORD` is optional and enables the Debug switch
+(`docs/operations/debug-agent.md`).
+
 For an isolated Matrix ingress, set the separate server-only
 `MATRIX_REGISTRATION_INGRESS_TOKEN` on the Netlify site and the matching
 `KHALA_REGISTRATION_INGRESS_TOKEN` at ingress. Only the registration nonce and

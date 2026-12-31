@@ -251,6 +251,15 @@ export function shareHistoryWithAddedAgents(client: Pick<MatrixClient, 'getRooms
   };
 }
 
+/** Calls `listener` when a member joins or leaves. A member seen for the first time was only loaded: a join follows an invite. */
+export function observeMembership(client: Pick<MatrixClient, 'on' | 'off'>, roomId: string, listener: () => void): () => void {
+  const changed = (_event: MatrixEvent, member: RoomMember, previous?: string) => {
+    if (member.roomId === roomId && previous && (member.membership === 'join' || previous === 'join')) listener();
+  };
+  client.on(RoomMemberEvent.Membership, changed);
+  return () => { client.off(RoomMemberEvent.Membership, changed); };
+}
+
 export function isPreJoinUndecryptable(event: MatrixEvent, joinTs: number | null): boolean {
   return (event.isDecryptionFailure() || event.getType() === 'm.room.encrypted')
     && (event.decryptionFailureReason === DecryptionFailureCode.HISTORICAL_MESSAGE_USER_NOT_JOINED
@@ -1230,6 +1239,7 @@ export type MatrixBrowserPorts = Readonly<{
   idleMute(roomId: RoomId, userId: string): IdleMuteMinutes;
   /** Calls `listener` whenever a member event or the viewer's mode locks or listener timeouts change in `roomId`. */
   subscribeListeningModes(roomId: RoomId, listener: () => void): () => void;
+  subscribeMembership(roomId: RoomId, listener: () => void): () => void;
   setListeningMode(roomId: RoomId, userId: string, mode: ListeningMode, txnId: string, locked?: boolean, idleMuteMin?: IdleMuteMinutes): Promise<'sent' | 'failed'>;
   participant(): ParticipantView | null;
   channelNames: ChannelNamesPort;
@@ -1389,6 +1399,7 @@ export function createMatrixBrowserPorts(input: Readonly<{
       active.client.on(RoomEvent.AccountData, locks);
       return () => { active.client.off(RoomStateEvent.Events, publish); active.client.off(RoomEvent.AccountData, locks); };
     },
+    subscribeMembership: (roomId, listener) => runtime.active ? observeMembership(runtime.active.client, roomId, listener) : () => undefined,
     modeLocked: (roomId, userId) => !!runtime.active && readModeLocked(runtime.active.client, roomId, userId),
     idleMute: (roomId, userId) => runtime.active ? readIdleMute(runtime.active.client, roomId, userId) : DEFAULT_IDLE_MUTE_MIN,
     setListeningMode: (roomId, userId, mode, txnId, locked, idleMuteMin) => runtime.active

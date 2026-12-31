@@ -200,7 +200,9 @@ function HumanRoom({ context, roomId, navigate, routes }: {
   const presence = useSyncExternalStore(room.subscribe, room.getSnapshot, room.getSnapshot);
   const extraParticipants = roomNameParticipants(presence.agents,
     participantRoster?.scope === participantScope ? participantRoster.participants : [], viewer?.participantId ?? null);
-  // A membership pill (a rename, a join) means the directory changed: read it now rather than at the next poll.
+  // Joins and leaves show no pill, so they refresh the directory from the member event itself.
+  useEffect(() => context.subscribeMembership?.(roomId, () => room.refresh?.()), [context, room, roomId]);
+  // A rename pill means the directory changed: read it now rather than at the next poll.
   // Keyed on the newest such event, not a count: the first load and older history pages add member rows too,
   // and the controller's own first read already covers those.
   const newestMemberEvent = timelineData.phase === 'loading' ? undefined
@@ -344,6 +346,8 @@ function HumanRoom({ context, roomId, navigate, routes }: {
         room.refresh?.();
         return 'removed' as const;
       } } : {})}
+      {...(context.room.administration?.addDebugAgent ? { onAddDebugAgent: async () => (
+        await context.room.administration!.addDebugAgent!(roomId)).kind === 'ok' ? 'asked' as const : 'failed' as const } : {})}
       viewerOwnerId={viewer.ownerId}
       viewerName={channelViewer?.displayName ?? viewer.displayName}
       viewerEmail={context.principal.verifiedEmail}

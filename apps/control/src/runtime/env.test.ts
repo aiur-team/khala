@@ -35,6 +35,7 @@ describe('readServerEnv', () => {
       matrixServerName: 'matrix.example.test',
       matrixRegistrationSharedSecret: 'registration-secret',
       matrixRegistrationIngressToken: null,
+      debugHostPassword: null,
       matrixPasswordDerivationSecret: 'password-secret',
       invitationHmacSecret: 'invitation-secret',
     });

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { DEBUG_GRANT_TTL_MS } from '../../agent-join/debug-grant';
 import {
   decodeDeviceId,
   decodeOwnerId,
@@ -379,6 +381,21 @@ export function createHumanHandlers(
         if (!roomId.ok) return json(400, { code: 'invalid_request' });
         const result = await administration.setApproveJoins(principal, roomId.value, value.on);
         return result.kind === 'ok' ? json(200, { on: value.on }) : result.kind === 'forbidden' ? json(403, { code: 'forbidden' }) : unavailable();
+      }),
+    },
+    {
+      // Any member may add their own agent, so any member may switch Debug on; `share` checks membership.
+      path: '/api/human/channels/debug-agent', methods: post,
+      handle: request => withServices(request, async ({ auth, admission, administration }) => {
+        const principal = await authorized(auth, request);
+        if (isResponse(principal)) return principal;
+        if (!administration) return unavailable('feature_unavailable');
+        const value = await readJsonObject(request);
+        const roomId = value && hasExactKeys(value, ['roomId']) ? decodeRoomId(value.roomId) : null;
+        if (!roomId?.ok) return json(400, { code: 'invalid_request' });
+        const link = await admission.share({ operationId: `debug-agent.${randomUUID()}`, roomId: roomId.value, lifetimeMs: DEBUG_GRANT_TTL_MS });
+        if (link.kind !== 'ok') return responseForOperationFailure(link);
+        return await administration.summonDebugAgent(principal, link.value.shareUrl) ? json(200, { kind: 'ok' }) : unavailable();
       }),
     },
     {

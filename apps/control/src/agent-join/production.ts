@@ -23,7 +23,7 @@ export function createAgentJoinRoutes(loadRuntime: () => ProductionHumanRuntime,
       admissionFor: async request => (await loadServices(request))?.admission ?? null });
     const agent = createAgentJoinAgentHandlers({ joins, store: active.store, clock: active.clock, random,
       origin: active.env.publicAppOrigin, homeserver: active.env.publicHomeserverOrigin, secret: active.env.invitationHmacSecret, roomName: active.matrix.roomName, inviteAgent: active.matrix.inviteAgentAsOwner,
-      announceRejoin: active.matrix.announceAgentRejoin, autoConfirm: human.autoConfirm });
+      announceRejoin: active.matrix.announceAgentRejoin, autoConfirm: human.autoConfirm, confirmAs: human.confirmAs });
     const rename = createAgentRenameHandler({ auth: active.auth, store: active.store, clock: active.clock, provisioner,
       roomMembers: active.matrix.roomMembers });
     return { agent, human, rename, sessionStatus: createAgentSessionStatusHandler(active.store, { homeserverOrigin: active.env.publicHomeserverOrigin, ...(fetch ? { fetch } : {}) }) };

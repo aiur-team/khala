@@ -52,11 +52,15 @@ describe('ChannelScreen header', () => {
     expect(render({ phase: 'unavailable', agents: [] })).toContain('<span class="on">Participants unavailable</span>');
   });
 
-  it('shows Invite only with a share body and never a settings gear', () => {
-    expect(render({ phase: 'ready', agents: [] })).not.toContain('aria-label="Invite"');
-    const html = render({ phase: 'ready', agents: [] }, { renderShare: () => 'share' });
-    expect(html).toContain('data-tip="Invite" aria-label="Invite" aria-expanded="false"');
-    expect(html).not.toMatch(/Settings|Channel settings/);
+  it('has one Channel settings button, and only when there is something to set', () => {
+    expect(render({ phase: 'ready', agents: [] })).not.toContain('Channel settings');
+    const html = render({ phase: 'ready', agents: [] }, { renderShare: () => 'share', renderRename: () => 'rename', renderAddAgent: () => 'add',
+      onSetChannelColors: async () => 'sent' });
+    const actions = html.slice(html.indexOf('class="kh-hacts"'), html.indexOf('id="kh-roster"'));
+    expect(actions.match(/<button/g)).toHaveLength(1);
+    expect(actions).toContain('aria-label="Channel settings" aria-expanded="false"');
+    // The roster only shows people.
+    expect(html.slice(html.indexOf('id="kh-roster"'))).not.toMatch(/Add agent|Colors/);
   });
 
   it('hands the thread an Invite opener only when Invite is shown', () => {
@@ -179,11 +183,6 @@ describe('ChannelScreen roster', () => {
     expect(row('agent_theo')).toContain('class="kh-mode-ro" role="img" data-tip="Sync · next turn"');
   });
 
-  it('puts Add agent on the viewer’s row only', () => {
-    expect(roster.match(/aria-label="Add agent"/g)).toHaveLength(1);
-    expect(roster.indexOf('aria-label="Add agent"')).toBeLessThan(roster.indexOf('<b>Theo Park</b>'));
-  });
-
   it('omits every M2 roster element', () => {
     for (const absent of ['kh-keb', 'Requests', 'kh-crw', 'kh-confirm', 'class="kh-st ', 'kh-rai-p', 'kh-badge']) expect(html).not.toContain(absent);
   });
@@ -283,10 +282,5 @@ describe('per-channel colours (#1308)', () => {
     expect(new Set(fills).size).toBe(3);
     expect(fills.every(Boolean)).toBe(true);
     expect(fills[1]).toBe(colorOf('teal.1').tint);
-  });
-
-  it('shows the Colors button only with a save handler', () => {
-    expect(render({ phase: 'ready', agents: [] })).not.toContain('Colors in this channel');
-    expect(render({ phase: 'ready', agents: [] }, { onSetChannelColors: async () => 'sent' })).toContain('aria-label="Colors in this channel"');
   });
 });

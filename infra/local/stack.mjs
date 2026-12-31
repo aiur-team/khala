@@ -232,6 +232,7 @@ export function buildEnv(state, dir, inherited = process.env) {
     PUBLIC_APP_ORIGIN: origin, PUBLIC_HOMESERVER_ORIGIN: origin, OIDC_ISSUER: `${origin}/dex`, OIDC_CLIENT_ID: 'khala-local',
     OIDC_CLIENT_SECRET: state.secrets.oidcClientSecret, CONTROL_STATE_NAMESPACE: 'khala-local',
     MATRIX_PASSWORD_DERIVATION_SECRET: state.secrets.passwordDerivationSecret, INVITATION_HMAC_SECRET: state.secrets.invitationHmacSecret,
+    KHALA_DEBUG_HOST_PASSWORD: debugHostPassword(state),
     KHALA_ADMISSION_MODE: 'explicit_browser_consent', KHALA_LOCAL_EXTERNAL_DIAGNOSTICS: '1',
   });
   for (const [index, label] of ['A', 'B'].entries()) {
@@ -361,6 +362,8 @@ async function reportFailure(error, service, state) {
   process.stderr.write(`${error.message}\nLog: ${logFile}\n${await tail(logFile, 40)}`);
 }
 
+const debugHostPassword = state => createHash('sha256').update(`debug-host\0${state.secrets.passwordDerivationSecret}`).digest('hex');
+
 async function writeFixtures(state) {
   const origin = `https://127.0.0.1:${state.ports.gateway}`;
   const descriptor = { environmentId: 'khala-local', appOrigin: origin, homeserverOrigin: origin, synapseVersion: '1.161.0',
@@ -372,7 +375,7 @@ async function writeFixtures(state) {
   const env = { KHALA_E2E_LIVE: '1', KHALA_E2E_DISPOSABLE_ENV: path.join(localDir, 'descriptor.json'),
     KHALA_E2E_USER_A: state.users[0].email, KHALA_E2E_USER_A_PASSWORD: state.users[0].password,
     KHALA_E2E_USER_B: state.users[1].email, KHALA_E2E_USER_B_PASSWORD: state.users[1].password,
-    KHALA_E2E_MATRIX_OBSERVER_TOKEN: state.observer.accessToken, KHALA_E2E_CERT_SPKI: state.spki,
+    KHALA_E2E_MATRIX_OBSERVER_TOKEN: state.observer.accessToken, KHALA_E2E_CERT_SPKI: state.spki, KHALA_E2E_DEBUG_HOST_PASSWORD: debugHostPassword(state),
     NODE_EXTRA_CA_CERTS: path.join(localDir, 'certs/tls.crt'), KHALA_APP_ORIGIN: origin };
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   await writeFile(path.join(localDir, 'e2e.env'), Object.entries(env).map(([key, value]) => `export ${key}=${quote(value)}`).join('\n') + '\n', { mode: 0o600 });

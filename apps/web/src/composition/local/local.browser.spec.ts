@@ -206,7 +206,8 @@ test('the real local app runs end to end against a faked helper', { timeout: 180
 
         // F9 Add agent mints a local join link on Copy (as hosted, the popover shows none) and copies it.
         const linksPath = `/api/local/channels/${enc(FAKE_R1)}/links`;
-        await roster.getByRole('button', { name: 'Add agent' }).click();
+        await page.getByRole('button', { name: 'Channel settings' }).click();
+        await page.locator('.kh-pop').getByRole('button', { name: 'Add agent' }).click();
         await page.locator('.kh-pop').getByRole('button', { name: 'Copy link' }).click();
         await page.locator('.kh-toast.on', { hasText: 'Copied' }).waitFor();
         assert.equal(posts(fake, linksPath).length, 1);
@@ -217,7 +218,8 @@ test('the real local app runs end to end against a faked helper', { timeout: 180
         await page.keyboard.press('Escape');
 
         // F10 Invite: the helper's share link, and the locked Type/Approve/History controls stay inert and send nothing.
-        await page.getByRole('button', { name: 'Invite' }).click();
+        await page.getByRole('button', { name: 'Channel settings' }).click();
+        await page.locator('.kh-pop').getByRole('button', { name: 'Invite' }).click();
         const invite = page.locator('.kh-pop', { hasText: 'Invite' });
         await expect(invite.locator('.kh-link code')).toHaveText(LINK, { timeout: 6000 });
         const before = fake.log.length;
@@ -404,7 +406,8 @@ test('local app screenshots at 1280 and 390, dark and light', { timeout: 180_000
           await page.locator('li.channel-event-pill', { hasText: 'kevin-Codex joined' }).waitFor();
           await page.waitForTimeout(600);
           await shoot('channel');
-          await page.getByRole('button', { name: 'Invite' }).click();
+          await page.getByRole('button', { name: 'Channel settings' }).click();
+          await page.locator('.kh-pop').getByRole('button', { name: 'Invite' }).click();
           await page.locator('.kh-pop', { hasText: 'Invite' }).waitFor();
           await page.waitForTimeout(300);
           await shoot('invite');

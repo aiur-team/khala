@@ -18,7 +18,7 @@ import {
 } from './handlers';
 
 const ORIGIN = 'https://khala.aiur.team';
-const FLOW_ROUTE_COUNT = 14;
+const FLOW_ROUTE_COUNT = 15;
 const flowRoutes = () => registerHumanHandlers().slice(0, FLOW_ROUTE_COUNT);
 const principal: AuthPrincipal = {
   v: 1,
@@ -105,6 +105,7 @@ describe('human handler registration', () => {
       [ADMIT_PATH, ['POST']],
       ['/api/human/channels/creator', ['GET']],
       ['/api/human/channels/approve-joins', ['GET', 'POST']],
+      ['/api/human/channels/debug-agent', ['POST']],
       ['/api/human/channels/remove-human', ['POST']],
       ['/api/human/channels/remove-agent', ['POST']],
       [MATRIX_SESSION_PATH, ['POST']],
@@ -449,7 +450,7 @@ describe('admission route handlers', () => {
 });
 
 describe('registerHumanHandlers', () => {
-  it('registers exactly the fourteen human flow routes', () => {
+  it('registers exactly the fifteen human flow routes', () => {
     const registrations = registerHumanHandlers();
     expect(registrations).toHaveLength(FLOW_ROUTE_COUNT);
     expect(Object.isFrozen(registrations)).toBe(true);
@@ -470,6 +471,7 @@ it('authenticates creator lookup and authorizes human removal, mapping provider 
     creator: vi.fn(async () => ({ kind: 'ok' as const, ownerId: principal.ownerId })),
     removeHuman: vi.fn(async () => ({ kind: 'ok' as const })),
     removeAgent: vi.fn(async () => ({ kind: 'ok' as const })),
+    summonDebugAgent: vi.fn(async () => true),
     approveJoins: vi.fn(async () => ({ kind: 'ok' as const, on: false, owner: true })),
     setApproveJoins: vi.fn(async () => ({ kind: 'ok' as const })),
   };
@@ -495,6 +497,7 @@ it('removes one agent through the human-only route and maps refusals (#1396)', a
     creator: vi.fn(async () => ({ kind: 'ok' as const, ownerId: principal.ownerId })),
     removeHuman: vi.fn(async () => ({ kind: 'ok' as const })),
     removeAgent: vi.fn(async () => ({ kind: 'ok' as const })),
+    summonDebugAgent: vi.fn(async () => true),
     approveJoins: vi.fn(async () => ({ kind: 'ok' as const, on: false, owner: true })),
     setApproveJoins: vi.fn(async () => ({ kind: 'ok' as const })),
   };
@@ -521,6 +524,7 @@ it('reads Approve joins for members and lets only the owner change it', async ()
     creator: vi.fn(async () => ({ kind: 'ok' as const, ownerId: principal.ownerId })),
     removeHuman: vi.fn(async () => ({ kind: 'ok' as const })),
     removeAgent: vi.fn(async () => ({ kind: 'ok' as const })),
+    summonDebugAgent: vi.fn(async () => true),
     approveJoins: vi.fn(async () => ({ kind: 'ok' as const, on: true, owner: false })),
     setApproveJoins: vi.fn(async () => ({ kind: 'forbidden' as const })),
   };
@@ -536,4 +540,24 @@ it('reads Approve joins for members and lets only the owner change it', async ()
   expect(await body(await handler.handle(set({ roomId: 'room_1', on: false })))).toEqual({ on: false });
   vi.mocked(supplied.auth.requireHumanMutation).mockResolvedValueOnce({ kind: 'rejected', code: 'csrf_mismatch' });
   expect((await handler.handle(set({ roomId: 'room_1', on: true }))).status).toBe(403);
+});
+
+it('summons the debug agent over a fresh short-lived link of the member who asked', async () => {
+  const administration = { summonDebugAgent: vi.fn(async () => true) } as unknown as NonNullable<HumanHandlerServices['administration']>;
+  const supplied = { ...services(), administration };
+  const share = vi.spyOn(supplied.admission, 'share').mockResolvedValue({ kind: 'ok', value: { inviteRef: 'inv_debug', shareUrl: 'https://khala.test/join/inv_debug', expiresAt: null } });
+  const post = route(createHumanHandlers(() => supplied), '/api/human/channels/debug-agent');
+  const mutation = (value: unknown = { roomId: 'room_1' }) => request('/api/human/channels/debug-agent', { method: 'POST', body: JSON.stringify(value) });
+  expect(await body(await post.handle(mutation()))).toEqual({ kind: 'ok' });
+  expect(share).toHaveBeenCalledWith(expect.objectContaining({ roomId: 'room_1', lifetimeMs: 600_000 }));
+  expect(administration.summonDebugAgent).toHaveBeenCalledWith(principal, 'https://khala.test/join/inv_debug');
+  expect((await post.handle(mutation({ roomId: 'room_1', on: true }))).status).toBe(400);
+  vi.mocked(administration.summonDebugAgent).mockResolvedValueOnce(false);
+  expect((await post.handle(mutation())).status).toBe(503);
+  // Not a member: no link, so nothing is sent.
+  share.mockResolvedValueOnce({ kind: 'rejected', code: 'forbidden' });
+  expect((await post.handle(mutation())).status).toBe(403);
+  vi.mocked(supplied.auth.requireHumanMutation).mockResolvedValueOnce({ kind: 'rejected', code: 'csrf_mismatch' });
+  expect((await post.handle(mutation())).status).toBe(403);
+  expect(administration.summonDebugAgent).toHaveBeenCalledTimes(2);
 });

@@ -1,3 +1,4 @@
+import { RenameChannel } from '../../../ui/khala/RenameChannel';
 import { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { ListeningMode } from '@khala/contracts/m1/listening-mode';
@@ -27,7 +28,7 @@ const agentOf = (participantId: string, ownerId: OwnerId | undefined, displayNam
 const base = [agentOf('agent_scout', mira, 'Scout'), agentOf('agent_builder', theo, 'Builder')];
 const crowd = [...base, agentOf('agent_scout_2', mira, 'Scout'), agentOf('agent_atlas', theo, 'Atlas'),
   agentOf('agent_orbit', 'owner_zed' as OwnerId, 'Orbit')];
-const harnesses: Record<string, 'claude' | 'codex'> = { agent_scout: 'claude', agent_scout_2: 'claude', agent_builder: 'codex', agent_atlas: 'codex', agent_orbit: 'claude' };
+const harnesses: Record<string, string> = { agent_scout: 'claude', agent_scout_2: 'claude', agent_builder: 'codex', agent_atlas: 'codex', agent_orbit: 'claude' };
 const ownerLabels: Record<string, string> = { [mira]: 'Mira', [theo]: 'Theo', owner_zed: 'Zed' };
 
 let listeners: Array<(snapshot: AgentPresenceSnapshot) => void> = [];
@@ -86,6 +87,15 @@ function Harness() {
         return 'removed';
       }}
       onRemoveAgent={async participantId => { publish(snapshot.agents.filter(agent => agent.participantId !== participantId)); return 'removed'; }}
+      // The service joins a moment after it is asked; `?nodebug` never answers a switch-on.
+      onAddDebugAgent={async () => {
+        if (params.has('nodebug')) return 'failed';
+        harnesses.agent_debug = 'khala-debug';
+        setTimeout(() => publish([...snapshot.agents, { ...snapshot.agents[0]!, participantId: 'agent_debug' as ParticipantId, ownerId: mira, displayName: 'Khala-Debug' }]), 300);
+        return 'asked';
+      }}
+      onSetChannelColors={async () => 'sent'}
+      renderRename={() => <RenameChannel title="Release channel" maxBytes={255} rename={async () => ({ kind: 'ok', title: 'Release channel' })} onDone={() => undefined} />}
       humanParticipants={humans} describeParticipant={describeParticipant}
       modeFor={participantId => modes[participantId] ?? 'sync'} idleMuteFor={() => 240}
       onSetMode={async (participantId, mode) => {

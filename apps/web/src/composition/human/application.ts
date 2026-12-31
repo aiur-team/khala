@@ -65,6 +65,8 @@ export interface HumanApplicationPorts {
   /** Hosted only: the listener timeout (minutes, 0 is Off) the viewer set for this agent. */
   readonly idleMute?: (roomId: RoomId, matrixUserId: string) => IdleMuteMinutes;
   readonly subscribeListeningModes?: (roomId: RoomId, listener: () => void) => Disposer;
+  /** Fires when someone joins or leaves `roomId`, not when existing members are first loaded. */
+  readonly subscribeMembership?: (roomId: RoomId, listener: () => void) => Disposer;
   /** Sends the owner's listening-mode command to their agent; `locked` and `idleMuteMin`, when given, change the mode lock and listener timeout. */
   readonly setListeningMode?: (roomId: RoomId, matrixUserId: string, mode: ListeningMode, txnId: string, locked?: boolean, idleMuteMin?: IdleMuteMinutes) => Promise<'sent' | 'failed'>;
   readonly identity: IdentityPort;

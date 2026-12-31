@@ -1,4 +1,5 @@
-import { isHarnessId } from '@khala/contracts/m1/harness';
+import { DEBUG_GRANT_HEADER, DEBUG_HARNESS, isHarnessId } from '@khala/contracts/m1/harness';
+import { debugGrantValid } from './debug-grant';
 import { AGENT_REJOIN_ROTATION_HEADER, agentConfirmPagePath, decodeAgentRejoinRequest, isAgentJoinFailure, validAgentSessionId, validAgentRejoinSecret, type Harness, type AgentJoinCreated } from '@khala/contracts/m1/agent-join';
 import { validateAgentName } from '@khala/contracts/messaging/agent-names';
 import { nextRejoinSecret, REJOIN_SECRET_GRACE_MS, rejoinApprovalKey, rejoinIdentity, validRejoinApproval, type RejoinApproval } from './rejoin';
@@ -14,6 +15,8 @@ export type AgentJoinAgentDeps = Readonly<{
   joins: ReturnType<typeof createJoinStore>; store: ControlStore; clock: () => number;
   random: (bytes: number) => Uint8Array; origin: string; homeserver: string; secret: string;
   autoConfirm?: (joinId: string) => Promise<boolean>;
+  /** Confirms a join as the member who switched Debug on; only for a join carrying control's debug grant. */
+  confirmAs?: (joinId: string, ownerId: OwnerId) => Promise<boolean>;
   roomName(ownerId: OwnerId, roomId: RoomId): Promise<string | null>;
   /** Invites the agent as its owner, so no browser tab or device lock is needed to finish joining. */
   inviteAgent(ownerId: OwnerId, roomId: RoomId, userId: string): Promise<boolean>;
@@ -55,6 +58,9 @@ export function createAgentJoinAgentHandlers(deps: AgentJoinAgentDeps) {
     if (Object.hasOwn(r, 'sessionId') && !validAgentSessionId(r.sessionId)) return error('invalid_link', 400);
     if (Object.hasOwn(r, 'rejoinSecret') && !validAgentRejoinSecret(r.rejoinSecret)) return error('invalid_link', 400);
     if (!isHarnessId(r.harness)) return error('invalid_harness', 400);
+    const debug = r.harness === DEBUG_HARNESS;
+    // `link_unavailable` sends a reconnecting debug agent on to /rejoin, where its saved secret authorizes it.
+    if (debug && !debugGrantValid(deps.secret, r.link, request.headers.get(DEBUG_GRANT_HEADER), deps.clock())) return error('link_unavailable', 404);
     const label = validateAgentName(r.label);
     if (!label.ok || [...label.name].length > 40) return error('invalid_label', 400);
     const link = await resolveJoinLink({ ...deps, link: r.link });
@@ -67,6 +73,8 @@ export function createAgentJoinAgentHandlers(deps: AgentJoinAgentDeps) {
       ...(r.rejoinSecret === undefined ? {} : { rejoinSecretHash: hashPollSecret(r.rejoinSecret as string) }), ...(r.sessionId === undefined ? {} : { sessionId: r.sessionId as string }), label: label.name, harness: r.harness as Harness, state: 'pending', createdAt: new Date(now).toISOString(), expiresAt: new Date(now + JOIN_TTL_MS).toISOString(),
       sealedInvite: sealInvite(deps.secret, joinId, link.inviteRef), issuerOwnerId: link.creatorOwnerId };
     if (await deps.joins.create(record) !== 'created') return error('unavailable', 503);
+    // The link's issuer is the member who switched Debug on: control minted it for them with the grant.
+    if (debug && !await deps.confirmAs?.(joinId, link.creatorOwnerId)) return error('unavailable', 503);
     if (deps.autoConfirm && !await deps.autoConfirm(joinId)) return error('unavailable', 503);
     const current = deps.autoConfirm ? await deps.joins.read(joinId) : undefined;
     if (current && current.kind !== 'found') return error('unavailable', 503);

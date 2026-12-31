@@ -14,9 +14,10 @@ import { defaultHumanColor, type ChannelColors, type HumanColorId } from '@khala
 import { HumanColorsProvider, channelPalette, colorOf, colorSwatch, humanColorOf, ownerColorOf, resolveChannelColors } from '../../ui/khala/human-colors';
 import { ChannelColorsPicker } from './ChannelColors';
 import { clockLabel, type TimeOptions } from '../../ui/khala/format-time';
-import { ChevronDownIcon, ChevronLeftIcon, PencilIcon, ShareIcon } from '../../ui/khala/icons';
+import { ChevronDownIcon, ChevronLeftIcon } from '../../ui/khala/icons';
 import { useDetailHost } from '../../ui/khala/KhalaApp';
-import { Popover } from '../../ui/khala/Popover';
+import { ChannelSettings, type SettingsPage } from './ChannelSettings';
+import { DEBUG_HARNESS } from '@khala/contracts/m1/harness';
 import type { IdleMuteMinutes, ListeningMode } from '@khala/contracts/m1/listening-mode';
 import { AgentName, ChannelRoster, harnessName, ListenerTimeout, MemberAvatar, RemoveAgent, RenameAgent, type RemoveAgentHandler, type RenameAgentHandler, type RemoveHumanHandler, type SetModeHandler } from './AgentPresencePanel';
 import type { ChannelAgentView, ChannelController } from './controller';
@@ -52,7 +53,7 @@ export interface ChannelScreenProps {
   viewerColor?: HumanColorId | null;
   /** A human's colours in this channel (#1308), from their own member event, by owner id. */
   channelColors?: (ownerId: string) => ChannelColors | null;
-  /** Saves the viewer's own colours in this channel; without it the roster has no Colours button. */
+  /** Saves the viewer's own colours in this channel; without it Channel settings has no Colors page. */
   onSetChannelColors?: (colors: ChannelColors) => Promise<'sent' | 'failed'>;
   /** Other humans in member order. */
   humanParticipants?: readonly Readonly<{ participantId: ParticipantId; displayName: string; ownerId?: OwnerId }>[];
@@ -85,8 +86,10 @@ export interface ChannelScreenProps {
   renderShare?: () => ReactNode;
   /** The Rename channel popover body; absent hides the action (no permission, or local mode). */
   renderRename?: ((close: () => void) => ReactNode) | undefined;
-  /** The Add agent popover body on the viewer's roster row. */
+  /** The Add agent page of Channel settings. */
   renderAddAgent?: () => ReactNode;
+  /** Asks Khala's debug agent to join; with `onRemoveAgent` this shows the Debug switch. Absent for local channels. */
+  onAddDebugAgent?: () => Promise<'asked' | 'failed'>;
   /** `@ Mention` in the detail pane: inserts `@{label} ` into the composer. */
   onMention?: (label: string) => void;
   /** Opening the roster closes the composer's chips grid. */
@@ -169,7 +172,7 @@ function measureRoster(main: HTMLElement, head: HTMLElement): void {
 export function ChannelScreen({ title, controller, viewerOwnerId, viewerName, viewerEmail, viewerInitials = null, viewerParticipantId, viewerColor,
   humanParticipants, currentNames, renameAgent, modeFor, lockedFor, idleMuteFor, onSetMode, describeParticipant, recentActivity, renderTimeline, renderShare, renderRename,
   renderAddAgent, creatorOwnerId, onRemoveHuman, onRemoveAgent, onMention, onRosterOpen, onBack, timeOptions = {}, headingLevel = 1, channelColors,
-  onSetChannelColors }: ChannelScreenProps) {
+  onSetChannelColors, onAddDebugAgent }: ChannelScreenProps) {
   const view = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   // Operator requests 2026-10-02/2026-10-23: per-member colours, resolved once per channel as this viewer sees them.
   const humanColors = useMemo(() => {
@@ -202,12 +205,9 @@ export function ChannelScreen({ title, controller, viewerOwnerId, viewerName, vi
   const head = useRef<HTMLDivElement>(null);
   const headButton = useRef<HTMLButtonElement>(null);
   const rosterList = useRef<HTMLDivElement>(null);
-  const invite = useRef<HTMLButtonElement>(null);
-  const renameButton = useRef<HTMLButtonElement>(null);
-  const [renameOpen, setRenameOpen] = useState(false);
   const [rosterOpen, setRosterOpen] = useState(false);
   const [more, setMore] = useState(false);
-  const [inviteOpen, setInviteOpen] = useState(false);
+  const [settings, setSettings] = useState<SettingsPage | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [mentionRoster, setMentionRoster] = useState<MentionRoster>([]);
 
@@ -296,6 +296,22 @@ export function ChannelScreen({ title, controller, viewerOwnerId, viewerName, vi
     closeRoster(true);
   }
 
+  const renderColors = onSetChannelColors && viewerOwnerId ? () => <ChannelColorsPicker save={onSetChannelColors}
+    channelColor={channelColors?.(viewerOwnerId)?.color} shownColor={humanColors.get(viewerOwnerId)?.key ?? defaultHumanColor(viewerOwnerId)}
+    palette={channelPalette(humanColors.size)} agents={members.agents.flatMap(agent => {
+      const matrixUserId = agent.isViewerOwned ? describeParticipant?.(agent.participantId)?.matrixUserId : undefined;
+      const color = matrixUserId && (channelColors?.(viewerOwnerId)?.agents[matrixUserId] ?? humanColors.get(agent.participantId)?.key);
+      return matrixUserId && color ? [{ participantId: agent.participantId, matrixUserId, name: agent.name, color }] : [];
+    })} /> : undefined;
+  const debugAgents = members.agents.filter(agent => agent.harness === DEBUG_HARNESS);
+  const debug = onAddDebugAgent && onRemoveAgent ? {
+    on: debugAgents.length > 0,
+    locked: creatorOwnerId !== viewerOwnerId && debugAgents.some(agent => !agent.isViewerOwned),
+    add: onAddDebugAgent,
+    remove: async () => (await Promise.all(debugAgents.map(agent => onRemoveAgent(agent.participantId))))
+      .every(result => result === 'removed') ? 'removed' as const : 'failed' as const,
+  } : undefined;
+
   return <HumanColorsProvider value={humanColors}><div ref={room} className={`kh-channel${rosterOpen ? ' roster-open' : ''}`}>
     {headingLevel === 2 ? <h2 className="sr-only" id="khala-channel-title" dir="auto">{title}</h2>
       : <h1 className="sr-only" id="khala-channel-title" dir="auto">{title}</h1>}
@@ -312,32 +328,20 @@ export function ChannelScreen({ title, controller, viewerOwnerId, viewerName, vi
         <span>{['You', ...members.humans.map(human => human.short)].join(', ')} · <span className="on">{counts}</span></span>
       </button>
       <div className="kh-hacts">
-        {renderRename ? <button ref={renameButton} type="button" className="kh-ib" data-tip="Rename channel" aria-label="Rename channel"
-          aria-expanded={renameOpen} onClick={() => setRenameOpen(open => !open)}><PencilIcon /></button> : null}
-        {renderShare ? <button ref={invite} type="button" className="kh-ib" data-tip="Invite" aria-label="Invite" aria-expanded={inviteOpen}
-          onClick={() => setInviteOpen(open => !open)}><ShareIcon /></button> : null}
+        <ChannelSettings page={settings} onPage={setSettings} renderRename={renderRename} renderShare={renderShare}
+          renderAddAgent={renderAddAgent} renderColors={renderColors} debug={debug} />
       </div>
     </div>
-    {renderRename ? <Popover anchor={renameButton} open={renameOpen} onClose={() => setRenameOpen(false)}>
-      {renameOpen ? renderRename(() => setRenameOpen(false)) : null}</Popover> : null}
-    {renderShare ? <Popover anchor={invite} open={inviteOpen} onClose={() => setInviteOpen(false)}>{renderShare()}</Popover> : null}
     <div className={`kh-roster${rosterOpen ? ' is-open' : ''}`} id="kh-roster" inert={!rosterOpen} onKeyDown={onRosterKeyDown}>
       <div ref={rosterList} className={`kh-roster-in${more ? ' more' : ''}`} role="group" aria-label="Channel members"
         onScroll={event => { const list = event.currentTarget; setMore(list.scrollHeight - list.scrollTop - list.clientHeight >= 4); }}>
         <ChannelRoster creatorOwnerId={creatorOwnerId} onRemoveHuman={onRemoveHuman} members={members} phase={view.phase} onOpen={openFromRoster}
           {...(renameAgent ? { onRename: renameFromRoster } : {})}
-          {...(renderAddAgent ? { renderAddAgent } : {})} {...(modeFor ? { modeFor } : {})} {...(lockedFor ? { lockedFor } : {})} {...(onSetMode ? { onSetMode } : {})}
-          {...(onSetChannelColors && viewerOwnerId ? { renderColors: () => <ChannelColorsPicker save={onSetChannelColors}
-            channelColor={channelColors?.(viewerOwnerId)?.color} shownColor={humanColors.get(viewerOwnerId)?.key ?? defaultHumanColor(viewerOwnerId)}
-            palette={channelPalette(humanColors.size)} agents={members.agents.flatMap(agent => {
-              const matrixUserId = agent.isViewerOwned ? describeParticipant?.(agent.participantId)?.matrixUserId : undefined;
-              const color = matrixUserId && (channelColors?.(viewerOwnerId)?.agents[matrixUserId] ?? humanColors.get(agent.participantId)?.key);
-              return matrixUserId && color ? [{ participantId: agent.participantId, matrixUserId, name: agent.name, color }] : [];
-            })} /> } : {})} />
+          {...(modeFor ? { modeFor } : {})} {...(lockedFor ? { lockedFor } : {})} {...(onSetMode ? { onSetMode } : {})} />
       </div>
     </div>
     <div className="kh-channel-thread" onPointerDown={() => { if (rosterOpen) closeRoster(false); }}>
-      {renderTimeline(toggleParticipant, renderShare ? () => setInviteOpen(true) : undefined, setMentionRoster)}
+      {renderTimeline(toggleParticipant, renderShare ? () => setSettings('invite') : undefined, setMentionRoster)}
     </div>
     {detail && detailHost ? createPortal(detail, detailHost) : null}
   </div></HumanColorsProvider>;

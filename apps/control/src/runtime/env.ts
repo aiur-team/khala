@@ -23,6 +23,8 @@ export type HumanServerEnv = Readonly<{
   matrixServerName: string;
   matrixRegistrationSharedSecret: string;
   matrixRegistrationIngressToken: string | null;
+  /** Password of the debug service's account; without it the Debug switch is unavailable. */
+  debugHostPassword: string | null;
   matrixPasswordDerivationSecret: string;
   invitationHmacSecret: string;
 }>;
@@ -76,6 +78,7 @@ export function readHumanServerEnv(env: Readonly<Record<string, string | undefin
     matrixServerName: env.MATRIX_SERVER_NAME as string,
     matrixRegistrationSharedSecret: env.MATRIX_REGISTRATION_SHARED_SECRET as string,
     matrixRegistrationIngressToken: env.MATRIX_REGISTRATION_INGRESS_TOKEN || null,
+    debugHostPassword: env.KHALA_DEBUG_HOST_PASSWORD || null,
     matrixPasswordDerivationSecret: env.MATRIX_PASSWORD_DERIVATION_SECRET as string,
     invitationHmacSecret: env.INVITATION_HMAC_SECRET as string,
   };

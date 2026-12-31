@@ -1049,3 +1049,47 @@ it('removes one agent for its owner or the channel creator only, then reports it
   expect(await matrix.administration.removeAgent({ ...principal, ownerId: bob }, roomId, bobAgent)).toEqual({ kind: 'ok' });
   expect(kicked).toHaveLength(2);
 });
+
+it('summons the debug service with the link and its grant, creating its account the first time', async () => {
+  const sent: { url: string; body: unknown; auth: string | null }[] = [];
+  const calls: string[] = [];
+  const hostId = '@khala-debug-host:matrix.example.test';
+  let exists = false;
+  let status = 200;
+  const fetcher = vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const url = String(input instanceof Request ? input.url : input);
+    const sentBody = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {};
+    if (url.includes('/sendToDevice/')) {
+      sent.push({ url, body: sentBody, auth: new Headers(init?.headers).get('authorization') });
+      return json(status, {});
+    }
+    if (url.includes(encodeURIComponent(hostId))) return exists ? json(200, {}) : json(404, { errcode: 'M_NOT_FOUND' });
+    if (url.endsWith('/register')) {
+      if (init?.method !== 'POST') return json(200, { nonce: 'n' });
+      expect(sentBody).toMatchObject({ username: 'khala-debug-host', password: 'host-password', admin: false });
+      calls.push('register'); exists = true;
+      return json(200, { user_id: hostId });
+    }
+    if (url.endsWith('/login')) {
+      if ((sentBody.identifier as { user: string }).user === hostId) {
+        calls.push('login');
+        expect(sentBody).toMatchObject({ password: 'host-password', device_id: 'khala-debug-host' });
+      }
+      return json(200, { user_id: ownerMatrixUserId(principal.ownerId, 'matrix.example.test'), device_id: sentBody.device_id, access_token: 'alice-token' });
+    }
+    return json(200, {});
+  }) as unknown as typeof globalThis.fetch;
+  const link = 'https://khala.test/join/inv_debug';
+  expect(await services(fetcher).administration.summonDebugAgent(principal, link)).toBe(false);
+  expect(sent).toEqual([]);
+  const { administration } = createMatrixHumanServices({ homeserverOrigin: 'https://matrix.example.test', serverName: 'matrix.example.test',
+    registrationSharedSecret: registrationSecret, passwordDerivationSecret: passwordSecret, fetch: fetcher, store: memoryStore(),
+    debug: { grant: value => `grant:${value}`, hostPassword: 'host-password' } });
+  expect(await administration.summonDebugAgent(principal, link)).toBe(true);
+  expect(sent[0]!.url).toContain('/sendToDevice/com.khala.debug_join.v1/');
+  expect(sent[0]!.auth).toBe('Bearer alice-token');
+  expect(sent[0]!.body).toEqual({ messages: { [hostId]: { '*': { link, grant: `grant:${link}` } } } });
+  status = 500;
+  expect(await administration.summonDebugAgent(principal, link)).toBe(false);
+  expect(calls).toEqual(['register', 'login']);
+});

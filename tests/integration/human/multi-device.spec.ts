@@ -16,7 +16,8 @@ async function send(page: Page, text: string) {
 async function agentLink(page: Page): Promise<string> {
   const roster = page.locator('#kh-head-btn');
   if (await roster.getAttribute('aria-expanded') !== 'true') await roster.click();
-  await page.getByRole('button', { name: 'Add agent', exact: true }).click();
+  await page.getByRole('button', { name: 'Channel settings' }).click();
+  await page.locator('.kh-pop').getByRole('button', { name: 'Add agent', exact: true }).click();
   await page.getByRole('button', { name: 'Copy link', exact: true }).click();
   await expect(page.getByText('Copied', { exact: true })).toBeVisible();
   const link = await page.evaluate(() => navigator.clipboard.readText());

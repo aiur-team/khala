@@ -10,6 +10,7 @@ import { localBlobStores } from '../../runtime/local-blob-store';
 import { readHumanServerEnv } from '../../runtime/env';
 import type { HumanHandlerServices, LoadHumanServices } from './handlers';
 import { createMatrixHumanServices } from './matrix';
+import { debugGrant } from '../../agent-join/debug-grant';
 import { createMatrixBrowserSenderVerifier } from './browser-sender';
 
 const SESSION_TTL_MS = 8 * 60 * 60 * 1_000;
@@ -114,6 +115,7 @@ export function createProductionHumanRuntimeLoader(dependencies: ProductionHuman
       registrationSharedSecret: env.matrixRegistrationSharedSecret,
       registrationIngressToken: env.matrixRegistrationIngressToken,
       passwordDerivationSecret: env.matrixPasswordDerivationSecret,
+      ...(env.debugHostPassword ? { debug: { grant: link => debugGrant(env.invitationHmacSecret, link, clock()), hostPassword: env.debugHostPassword } } : {}),
       store,
       ...(dependencies.fetch ? { fetch: dependencies.fetch } : {}),
     });

@@ -457,7 +457,7 @@ The `+` button opens `.kh-pop` (§12) anchored to the button.
   - `["You", …other humans' short names].join(", ")`, then ` · `, then `<span class="on">{humans incl. viewer} human(s) · {agents} agent(s)</span>`.
   - Plural rule: `human` + (`s` if there is at least one other human); `agent` + (`s` unless exactly 1).
 - **Badge:** the pending request count, shown for admins only. [M2]: omit in M1.
-- **Header actions:**
+- **Header actions:** superseded: one **Channel settings** cog holds Rename channel, Invite, Add agent, Colors and Debug (`ChannelSettings.tsx`). The original design was:
   - **Invite** is hidden when the viewer is not admin and member invites are blocked.
   - **Settings** has the tooltip "Settings" for admins and "Channel" otherwise. It opens the settings popover for admins and the Leave menu for others (§12.3).
   - In a state channel (`.is-state`), `.kh-hacts` is empty, the stack is empty, and the subtitle is the state name.
