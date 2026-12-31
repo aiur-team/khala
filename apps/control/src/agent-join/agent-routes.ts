@@ -2,7 +2,7 @@ import { DEBUG_GRANT_HEADER, DEBUG_HARNESS, isHarnessId } from '@khala/contracts
 import { debugGrantValid } from './debug-grant';
 import { AGENT_REJOIN_ROTATION_HEADER, agentConfirmPagePath, decodeAgentRejoinRequest, isAgentJoinFailure, validAgentSessionId, validAgentRejoinSecret, type Harness, type AgentJoinCreated } from '@khala/contracts/m1/agent-join';
 import { validateAgentName } from '@khala/contracts/messaging/agent-names';
-import { nextRejoinSecret, REJOIN_SECRET_GRACE_MS, rejoinApprovalKey, rejoinIdentity, validRejoinApproval, type RejoinApproval } from './rejoin';
+import { accountIdentityOf, nextRejoinSecret, REJOIN_SECRET_GRACE_MS, rejoinApprovalKey, rejoinIdentity, validRejoinApproval, type RejoinApproval } from './rejoin';
 import { safeRead } from '../invitations/internal';
 import { type ControlStore, type OwnerId, type RoomId } from '@khala/contracts/messaging/index';
 import { consumeJoinBudget, consumeRejoinIdentityBudget, createJoinStore, effectiveState, isJoinId, JOIN_TTL_MS, hashPollSecret, openCredentials, pollSecretMatches, resolveJoinLink, sealInvite, type JoinRecord } from './store';
@@ -154,7 +154,8 @@ export function createAgentJoinAgentHandlers(deps: AgentJoinAgentDeps) {
     }
     const nextKey = rejoinApprovalKey(nextIdentity);
     const nextValue = { v: 1 as const, ownerId: activeApproval.value.ownerId, ownerLabel: activeApproval.value.ownerLabel,
-      generation: activeApproval.value.generation + 1, previousIdentity: identity };
+      generation: activeApproval.value.generation + 1, previousIdentity: identity,
+      accountIdentity: accountIdentityOf(identity, activeApproval.value) };
     const installed = await deps.store.compareAndSet({ key: nextKey, expectedRevision: null,
       operationId: `rejoin.install.${identity}`, next: { value: nextValue, expiresAt: null } });
     if (installed.kind !== 'applied') {

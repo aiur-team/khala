@@ -20,7 +20,7 @@ export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
   createWaker?: typeof createCodexWaker;
   supersedePollMs?: number;
 } = {}): ClientFactory {
-  return ({ harness, sessionId, rejoinable, onInboxAppend }) => {
+  const build: (input: Parameters<ClientFactory>[0], explicit: boolean) => ReturnType<ClientFactory> & { superseded(): boolean } = ({ harness, sessionId, rejoinable, onInboxAppend }, explicit) => {
     const files = sessionFiles(harness, sessionId, env);
     const adapter = adapterFor(harness);
     const drivers = adapter?.wakeLadder;
@@ -61,7 +61,7 @@ export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
     const prepare = () => preparation ??= (async () => {
       await ensureStateDir(files.dir);
       if (harness === 'claude') {
-        await claimAgent(files.dir);
+        if (!await claimAgent(files.dir, { explicit })) { superseded = true; return; }
         supersedeTimer = setInterval(() => {
           void supersededHere(files.dir).then(other => other ? standDown() : undefined).catch(() => {});
         }, deps.supersedePollMs ?? 1_000);
@@ -75,14 +75,16 @@ export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
     let initialization: Promise<void> | undefined;
     const initialize = () => initialization ??= (async () => {
       await prepare();
-      await client.resume?.();
+      if (!superseded) await client.resume?.();
     })();
     void initialize().catch(() => {});
     const live = async () => {
       await initialize();
-      if (superseded) throw new KhalaClientError('not_connected', 'superseded', { reason: 'superseded' });
+      if (superseded) throw new KhalaClientError('not_connected', 'superseded', { reason: 'superseded',
+        remedy: 'Another Claude session in this folder is using this Khala agent. To use it here instead, call `join` without a link.' });
     };
     return {
+      superseded: () => superseded,
       async join(link, label) { await live(); const joined = await client.join(link, label); return { ...joined, ...(joined.state === 'connected' ? { watcherHint: await watcherHint() } : {}) }; },
       async status(channel) {
         await live();
@@ -110,8 +112,9 @@ export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
       async setMode(mode, input, channel) { await live(); return client.setMode(mode, input, channel); },
       async close() {
         clearInterval(supersedeTimer);
-        // A superseded client already closed; its status files now belong to the new owner.
+        // A superseded client's status files belong to the other owner, so it closes without writing them.
         if (standingDown) return standingDown;
+        if (superseded) { await waker?.stop(); return; }
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           await Promise.race([
@@ -133,6 +136,30 @@ export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
           await waker?.stop();
         }
       },
+    };
+  };
+  return input => {
+    let current = build(input, false);
+    return {
+      // An explicit join takes the folder's agent back from another session; nothing else does.
+      async join(...args) {
+        const stale = current;
+        try { return await stale.join(...args); } catch (error) {
+          if (!stale.superseded()) throw error;
+          await stale.close();
+          if (current === stale) current = build(input, true);
+          return current.join(...args);
+        }
+      },
+      status: (...args) => current.status(...args),
+      read: (...args) => current.read(...args),
+      send: (...args) => current.send(...args),
+      sendImage: (...args) => current.sendImage(...args),
+      downloadImage: (...args) => current.downloadImage(...args),
+      sendChannelEvent: (...args) => current.sendChannelEvent(...args),
+      leave: (...args) => current.leave(...args),
+      setMode: (...args) => current.setMode(...args),
+      close: () => current.close(),
     };
   };
 }

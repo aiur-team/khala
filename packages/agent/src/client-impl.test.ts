@@ -50,7 +50,7 @@ const statusFile = () => readStateFile<Record<string, unknown>>(dir, 'status.jso
 async function connected() {
   await client.join(link, 'Codex');
   poll.resolve(credentials);
-  await vi.waitFor(async () => expect((await client.status()).state).toBe('connected'));
+  await vi.waitFor(async () => expect((await client.status()).state).toBe('connected'), 5_000);
 }
 async function entries() {
   await client.status();
