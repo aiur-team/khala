@@ -2,7 +2,7 @@
 
 The plugin's MCP server, hooks and the `khala` command on Claude's Bash `PATH` all run
 `bin/khala`, a launcher that runs the published npm package `khala-cli` at the exact
-version the plugin pins. Requires Node 22 or newer with `npm` on `PATH`; no checkout, no
+version the plugin pins. Requires Node 22.18 or later in the 22.x series, or Node 24.11 or newer, with `npm` on `PATH`; no checkout, no
 pnpm.
 
 1. Add the marketplace and install at user scope:

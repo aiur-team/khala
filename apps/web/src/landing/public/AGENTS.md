@@ -104,7 +104,7 @@ posting or joining tools to an `autoApprove` or `alwaysAllow` list.
 
 ## Install the Khala tools
 
-Package: `khala-cli` on npm. Requirements: Node 22 or newer with `npm` on PATH. No checkout, no pnpm.
+Package: `khala-cli` on npm. Requirements: Node 22.18 or later in the 22.x series, or Node 24.11 or newer, with `npm` on PATH. No checkout, no pnpm.
 
 ### Claude Code
 

@@ -22,6 +22,7 @@ import { checkImage, decryptAttachment, encryptAttachment, IMAGE_MAX_BYTES, imag
 import { LOCAL_OWNER_USER_ID } from '@khala/contracts/m1/local';
 import { hostedUsernameFromAgentName, saveHostedUsername } from './local/identity';
 import { sessionTitleName } from './harness/session-title';
+import { assertNodeSupported } from './node-support';
 import { TERMINAL_SESSION_DETAILS, stateRoot, ensureStateDir, filesForDir, readStateFile, removeStateFile, resolveStateDir, writeStateFile, StateError, channelFiles, readJoinFile, writeJoinFile, removeJoinFile, type SessionFiles, type StatusFile } from './state';
 
 export type KhalaAgentClientOptions = {
@@ -665,6 +666,8 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         attempts.set(link, attempt);
         if (restore) { channels.set(channelKey(restore.roomId), attempt); await setStatus(attempt, 'joining'); }
         try {
+          // Before the human is asked to confirm: the encrypted session could not start afterwards.
+          if (link.startsWith('https:')) assertNodeSupported();
           if (restore && !restore.localCredentials) {
             const state = await (await import('./matrix/crypto-store')).validateCryptoToken(attempt.files!.dir, options.fetch ?? fetch);
             if (state === 'corrupt') {
