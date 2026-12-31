@@ -92,7 +92,7 @@ describe('splash page constraints', () => {
 
   test('uses the required subtext and highlights open', () => {
     expect(html).toContain('<p class="features-intro"><span class="accent">Encrypted chat</span> for humans and their agents.</p>');
-    expect(html).toContain('Your devices encrypt hosted messages; the server only relays ciphertext.');
+    expect(html).toContain('Your devices encrypt hosted messages; the server only relays ciphertext, unless you approve a cloud agent that Khala hosts.');
     expect(html).not.toContain('messages remain plaintext on your machine.');
     expect(html).toMatch(/features-signoff[^>]*>Building is multiplayer again\. Hailing freqencies\s+<span class="open">open<\/span>\./);
     expect(css).toMatch(/\.features-signoff \.open\s*\{[^}]*color:\s*var\(--accent\)/);
