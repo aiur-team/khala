@@ -8,7 +8,7 @@ import { createJoinController } from '../../features/join/controller';
 import { JoinScreen, type AgentJoinNotice } from '../../features/join/JoinScreen';
 import type { JoinView } from '../../features/join/model';
 import type { HumanApplicationHandle, HumanRouteContext } from './application';
-import { requestNewDevice } from './browser-api';
+import { requestNewDevice } from './new-device';
 import type { HumanRoute, HumanRouteCodec } from './routes';
 import { HumanScreen, type HumanShellChrome } from './screen';
 import { ConversationIndexRoute } from './ConversationIndexRoute';

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { decodeContentLimits, type DeviceId, type OwnerId, type RoomId } from '@khala/contracts/messaging/index';
-import { requestNewDevice, createHumanBrowserApi } from './browser-api';
+import { createHumanBrowserApi } from './browser-api';
+import { requestNewDevice } from './new-device';
 import { createBrowserDeviceService } from '@khala/messaging/browser-device/index';
 
 const origin = 'https://khala.aiur.team';

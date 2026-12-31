@@ -35,6 +35,7 @@ import {
   type OperationResult,
   type ParticipantView,
 } from '@khala/contracts/messaging/index';
+import { deviceIdKey, takeNewDeviceRequest } from './new-device';
 import { createIndexedDbMarkerStore, hasOwnerCryptoStore, type CredentialSource } from '@khala/messaging/browser-device/index';
 import { parsePublicOrigin } from './hosted-config';
 import { rememberSignInReturn } from './sign-in-return';
@@ -87,18 +88,6 @@ export type HumanBrowserApi = Readonly<{
     resolve(userIds: readonly string[], signal?: AbortSignal, roomId?: RoomId, targetParticipantIds?: readonly ParticipantView['participantId'][], session?: BrowserParticipantSession): Promise<ReadonlyMap<string, ParticipantView> | null>;
   }>;
 }>;
-
-const deviceIdKey = (ownerId: string): string => `khala.matrix.device.v1:${ownerId}`;
-const replacementKey = (ownerId: string): string => `khala.matrix.replace.v1:${ownerId}`;
-
-/**
- * The signed-in owner chose to start over in this browser. The next load enrols a new, unlinked device, exactly as a
- * new browser profile would. The old crypto store stays on disk untouched.
- */
-export function requestNewDevice(ownerId: string): void {
-  globalThis.sessionStorage.setItem(replacementKey(ownerId), '1');
-  globalThis.localStorage.removeItem(deviceIdKey(ownerId));
-}
 
 function exactHttpsOrigin(value: string, allowInsecureLoopback = false): string {
   const parsed = parsePublicOrigin(value, allowInsecureLoopback);
@@ -169,11 +158,7 @@ export function createHumanBrowserApi(options: HumanBrowserApiOptions): HumanBro
     hasDivergentCryptoStore: await hasOwnerCryptoStore(ownerId, deviceId as DeviceId | null),
   }));
 
-  const authorizeReplacement = options.authorizeReplacement ?? (async ({ ownerId }: { ownerId: string }) => {
-    const requested = globalThis.sessionStorage?.getItem(replacementKey(ownerId)) === '1';
-    globalThis.sessionStorage?.removeItem(replacementKey(ownerId));
-    return requested;
-  });
+  const authorizeReplacement = options.authorizeReplacement ?? (async ({ ownerId }: { ownerId: string }) => takeNewDeviceRequest(ownerId));
 
   const identityUnavailable = (): IdentityState => ({ kind: 'unavailable', retryable: true });
 
