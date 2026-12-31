@@ -33,6 +33,7 @@ declare global {
       showUnavailable: () => void;
       decryptUnavailable: () => void;
       pushLiveMessage: (body: string) => void;
+      pushEvent: (id: string, from: 'agent' | 'viewer', input: Record<string, unknown>) => void;
       releaseNextSend: () => void;
       delayNextSend: () => void;
       releaseDelayedSend: () => void;
@@ -74,6 +75,7 @@ window.__timelineHarness = {
   showUnavailable: harness.showUnavailable,
   decryptUnavailable: harness.decryptUnavailable,
   pushLiveMessage: harness.pushLiveMessage,
+  pushEvent: harness.pushEvent,
   releaseNextSend: harness.releaseNextSend,
   delayNextSend: harness.delayNextSend,
   releaseDelayedSend: harness.releaseDelayedSend,
@@ -87,6 +89,19 @@ window.__timelineHarness = {
   setTypers: names => typers(names),
   rerenderParent: () => rerenderParent(),
 };
+
+const approvals = {
+  viewerUserId: params.get('approvals') === 'other' ? '@bob:s' : '@alice:s', userIdOf: (id: string) => `@${id}:s`,
+  nameOf: (id: string) => id === '@alice:s' ? 'Alice' : undefined,
+  // The first answer fails, as a dropped connection would.
+  decide: async (request: string, decision: 'approved' | 'denied') => {
+    decisions += 1;
+    if (decisions === 1) return 'failed' as const;
+    harness.pushEvent('$decision', 'viewer', { kind: 'approval', data: { request, decision } });
+    return 'sent' as const;
+  },
+};
+let decisions = 0;
 
 function Harness() {
   const [, setTick] = useState(0);
@@ -105,7 +120,7 @@ function Harness() {
             // Fresh functions per parent render, like the app's presence-backed props.
             seenBy={() => []}
             agentState={() => undefined}
-            renderReviewAction={renderReviewAction}
+            {...(params.has('approvals') ? { approvals } : { renderReviewAction })}
           />
         </Profiler>
       </KhalaPageFrame>

@@ -35,7 +35,7 @@ function setup() {
     let body: unknown;
     if (path === '/api/local/profile') body = profile;
     else if (path === '/api/local/profile/username') body = { username: 'kev' };
-    else if (path.endsWith('/mode')) body = { eventId: '$q3Zp0bE8yS1m4Vt7nC2aRw' };
+    else if (path.endsWith('/mode') || path.endsWith('/send')) body = { eventId: '$q3Zp0bE8yS1m4Vt7nC2aRw' };
     else if (path === '/api/local/channels') {
       // First page loads; the next request behaves like a held helper long-poll.
       if (calls.filter(c => new URL(c.url).pathname === path).length > 1) {
@@ -57,6 +57,13 @@ describe('local composition', () => {
     ['/conversations', '?mount=hosted-content', '/conversations'],
     ['/channels/!c7Kq2vXbT1nP0aZ9yW3eQw%3Alocal', '', '/channels/!c7Kq2vXbT1nP0aZ9yW3eQw%3Alocal'],
   ])('canonicalizes %s%s', (pathname, search, expected) => expect(localInitialPath({ pathname, search })).toBe(expected));
+
+  it('posts an approval decision as the local owner', async () => {
+    const { ports, calls } = setup(); active.push(ports);
+    expect(await ports.decideApproval!(roomId, '$ask', 'denied', 'approval-1')).toBe('sent');
+    expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { txnId: 'approval-1', type: 'com.khala.event.v1', content: { kind: 'approval', data: { request: '$ask', decision: 'denied' } } } });
+    expect(await ports.decideApproval!(roomId, '', 'denied', 'approval-2')).toBe('failed');
+  });
 
   it('shares the local session, cache and conversations with the channel service', async () => {
     const { ports } = setup(); active.push(ports);

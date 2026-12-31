@@ -84,6 +84,18 @@ export function observeMentionNotifications(context: HumanRouteContext, preferen
       let latestTitle = channel.title;
       let retryTimer: ReturnType<typeof setTimeout> | null = null;
       let retries = 0;
+      const notify = (body: string, eventId: string) => {
+        try {
+          const notification = new Notification(latestTitle, {
+            body: body.length > 120 ? `${body.slice(0, 119)}…` : body,
+            icon: document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href ?? '/favicon.svg',
+            tag: `khala-mention:${roomId}`,
+          });
+          notifications.add(notification);
+          notification.onclose = () => { notifications.delete(notification); };
+          notification.onclick = () => { if (!disposed && active) { window.focus(); openMessage(roomId, eventId); } notification.close(); };
+        } catch { /* Unsupported constructors and OS failures must not interrupt sync. */ }
+      };
       const processPending = () => {
         queue = queue.then(async () => {
           if (!pending.size || disposed || !active) return;
@@ -113,17 +125,7 @@ export function observeMentionNotifications(context: HumanRouteContext, preferen
               || !mentionsViewer(item.content.body, candidates, viewer.participantId)) continue;
             const attribution = names.events.find(event => event.eventId === item.ref.eventId);
             const sender = label({ ...item.participant, displayName: attribution?.kind === 'message' ? attribution.authorName : item.participant.displayName });
-            const preview = `${sender}: ${item.content.body.replace(/\s+/gu, ' ').trim()}`;
-            try {
-              const notification = new Notification(latestTitle, {
-                body: preview.length > 120 ? `${preview.slice(0, 119)}…` : preview,
-                icon: document.querySelector<HTMLLinkElement>('link[rel="icon"]')?.href ?? '/favicon.svg',
-                tag: `khala-mention:${roomId}`,
-              });
-              notifications.add(notification);
-              notification.onclose = () => { notifications.delete(notification); };
-              notification.onclick = () => { if (!disposed && active) { window.focus(); openMessage(roomId, item.ref.eventId); } notification.close(); };
-            } catch { /* Unsupported constructors and OS failures must not interrupt sync. */ }
+            notify(`${sender}: ${item.content.body.replace(/\s+/gu, ' ').trim()}`, item.ref.eventId);
           }
           pending.clear();
         }).catch(() => undefined);
@@ -140,6 +142,10 @@ export function observeMentionNotifications(context: HumanRouteContext, preferen
           if (entry.kind === 'unavailable' && !historical.has(id) && Date.parse(entry.receivedAt) >= startedAt) continue;
           if (seen.has(id)) continue;
           seen.add(id);
+          if (!historical.has(id) && entry.kind === 'channel_event' && entry.content.kind === 'approval_request' && entry.content.data?.to
+            && entry.content.data.to === context.describeParticipant?.(viewer.participantId)?.matrixUserId
+            && Date.parse(entry.receivedAt) >= startedAt && preference.state() === 'on' && !archived.has(channel.id)
+            && (document.hidden || !document.hasFocus())) notify(`${label(entry.participant)} asks for your approval: ${entry.content.summary}`, id);
           if (!historical.has(id) && entry.kind === 'message' && entry.item.content.kind === 'text'
             && entry.item.participant.participantId !== viewer.participantId
             && Date.parse(entry.item.receivedAt) >= startedAt && preference.state() === 'on' && !archived.has(channel.id)

@@ -1,5 +1,5 @@
 import type { ListeningMode } from '@khala/contracts/m1/listening-mode';
-import type { ChannelEventContent } from '@khala/contracts/m1/channel-event';
+import type { Approval, ChannelEventContent } from '@khala/contracts/m1/channel-event';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import type { CoordinationState } from '@khala/contracts/m1/channel-event';
 
@@ -24,6 +24,8 @@ export interface KhalaAgentClient {
   downloadImage(eventId: string, channel?: string): Promise<ImageDownload>;
   /** A claim on a key someone else holds is not posted (or loses the race) and returns ClaimConflict. */
   sendChannelEvent(content: ChannelEventContent, channel?: string): Promise<{ eventId: string } | ClaimConflict>;
+  /** This agent's own approval requests, oldest first, each with its verified `decision` once the person in `to` answered. Survives a restart. */
+  approvals(channel?: string): Promise<Approval[]>;
   /** `reason` posts a visible "<you> left: <reason>" event before leaving. */
   leave(channel: string, reason?: string): Promise<{ left: string; channels: string[] }>;
   /** Agent-initiated listening mode change; `self` may only lower attention. Posts a visible channel event. */
@@ -36,7 +38,7 @@ export type SetModeInput = { trigger: 'owner_request' | 'self'; reason: string; 
 export type ChannelStatus = { channel: string; roomId?: string; link?: string; state: string; detail?: string; you?: string; agentUserId?: string; unread: number; listeningMode: ListeningMode; archived?: true; modeLocked?: true; delegated?: true; members?: MemberPresence[] };
 export type ReadResult = { you?: string; members?: MemberPresence[]; messages: (InboxEntry & { seenBy?: string[]; channel?: string })[]; nextBefore?: string; wakeNotice?: string } & Partial<CoordinationState>;
 
-export type KhalaErrorCode = 'update_required' | 'channel_required' | 'channel_unknown' | 'channel_ambiguous' | 'channel_limit' | 'invalid_link' | 'link_unavailable' | 'join_expired' | 'not_connected' | 'send_failed' | 'session_unknown' | 'secret_detected' | 'mode_refused' | 'invalid_image' | 'state_directory_not_writable' | 'network_error' | 'homeserver_unreachable' | 'internal_error';
+export type KhalaErrorCode = 'update_required' | 'channel_required' | 'channel_unknown' | 'channel_ambiguous' | 'channel_limit' | 'invalid_link' | 'link_unavailable' | 'join_expired' | 'not_connected' | 'send_failed' | 'session_unknown' | 'secret_detected' | 'mode_refused' | 'approver_unknown' | 'invalid_image' | 'state_directory_not_writable' | 'network_error' | 'homeserver_unreachable' | 'internal_error';
 export type KhalaErrorExtra = { channels?: { channel: string; roomId: string }[]; kind?: string; reason?: string; detail?: string;
   path?: string; osCode?: string; remedy?: string; retryWithApproval?: true };
 export class KhalaClientError extends Error {

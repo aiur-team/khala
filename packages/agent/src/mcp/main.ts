@@ -32,6 +32,7 @@ export function createPlaceholderClient(): KhalaAgentClient {
     async sendImage() { throw new KhalaClientError('not_connected'); },
     async downloadImage() { throw new KhalaClientError('not_connected'); },
     async sendChannelEvent() { throw new KhalaClientError('not_connected'); },
+    async approvals() { throw new KhalaClientError('not_connected'); },
     async leave() { throw new KhalaClientError('not_connected'); },
     async setMode() { throw new KhalaClientError('not_connected'); },
     async close() {},

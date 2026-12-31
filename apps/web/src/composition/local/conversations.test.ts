@@ -1,3 +1,4 @@
+import { encodeChannelEvent } from '@khala/contracts/m1/channel-event';
 import { assertHarnessWireSupport } from './fixtures/wire-harness';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LOCAL_OWNER_ID, LOCAL_OWNER_USER_ID, type LocalChannelSummary, type LocalEvent } from '@khala/contracts/m1/local';
@@ -143,6 +144,20 @@ describe('local conversations', () => {
     reloaded.snapshot(); await reloaded.list([{ ...summary, lastSeq: 9 }]);
     expect(reloaded.unread()).toHaveLength(0);
     expect(reloaded.snapshot()?.[0]?.unreadCount).toBeNull();
+  });
+  it('marks a channel while an approval waits for the owner, in any arrival order', async () => {
+    const s = setup(); s.snapshot(); await s.list();
+    const approval = (seq: number, sender: string, input: Record<string, unknown>) => {
+      const encoded = encodeChannelEvent(input);
+      if (!encoded.ok) throw new Error('invalid fixture');
+      return { ...event(seq), type: 'com.khala.event.v1' as const, sender, content: encoded.value };
+    };
+    const ask = approval(3, '@agent-b2c3d4e5:local', { kind: 'approval_request', summary: 'Deploy it', data: { to: LOCAL_OWNER_USER_ID } });
+    s.port.rememberEvent(ask);
+    s.port.rememberEvent(approval(4, '@agent-b2c3d4e5:local', { kind: 'approval', data: { request: ask.eventId, decision: 'approved' } }));
+    expect(s.snapshot()?.[0]?.approvalsWaiting).toBe(1);
+    s.port.rememberEvent(approval(5, LOCAL_OWNER_USER_ID, { kind: 'approval', data: { request: ask.eventId, decision: 'denied' } }));
+    expect(s.snapshot()?.[0]).not.toHaveProperty('approvalsWaiting');
   });
   it('retains the latest sequence after paging more than 200 older events', async () => {
     const s = setup(); s.snapshot(); await s.list([{ ...summary, lastSeq: 500 }]);

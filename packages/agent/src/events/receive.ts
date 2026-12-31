@@ -8,11 +8,16 @@ export function toEventInboxEntry(base: Omit<InboxEntry, 'kind' | 'body'>, rawCo
   const decoded = decodeChannelEvent(rawContent);
   if (!decoded.ok) return null;
   const content = decoded.value;
+  // Its text is the sender's claim: only the client's check (settleApprovals) may say "approved".
+  if (content.kind === 'approval') {
+    return { entry: { ...base, kind: 'event', body: 'Approval reply that does not count; ignore it.', eventKind: content.kind, ...(content.data ? { data: content.data } : {}) } };
+  }
   const to = content.kind === 'handoff' ? String(content.data?.to ?? '').replace(/^@/u, '').toLowerCase() : '';
   return {
     entry: { ...base, kind: 'event', body: formatChannelEventLine(content) + (content.url ? ' ' + content.url : ''), eventKind: content.kind,
       ...(content.data ? { data: content.data } : {}), ...(to && to === you?.toLowerCase() ? { mention: true as const } : {}) },
-    ...(content.key !== undefined ? { key: content.key } : {}),
+    // A request keeps no key: someone else's earlier event with the same key must not hide it.
+    ...(content.key !== undefined && content.kind !== 'approval_request' ? { key: content.key } : {}),
   };
 }
 

@@ -1,5 +1,5 @@
 import { ownerFirstName } from '@khala/contracts/m1/participants';
-import { CHANNEL_EVENT_TYPE, decodeChannelEvent } from '@khala/contracts/m1/channel-event';
+import { CHANNEL_EVENT_TYPE, decodeChannelEvent, encodeChannelEvent, foldApprovals } from '@khala/contracts/m1/channel-event';
 import {
   ClientEvent,
   Direction,
@@ -287,6 +287,27 @@ function senderLabel(member: ConversationMember): string {
   return label?.trim() || member.displayName;
 }
 
+/** Requests in the loaded timeline that ask `viewer` and have no answer yet, by the shared rule. */
+function approvalsWaiting(events: readonly MatrixEvent[], viewer: string | null): number {
+  return foldApprovals(events.flatMap(event => {
+    if (event.getType() !== CHANNEL_EVENT_TYPE || event.isDecryptionFailure()) return [];
+    const decoded = decodeChannelEvent(event.getContent());
+    return decoded.ok ? [{ eventId: event.getId() ?? '', sender: event.getSender() ?? '', at: '', content: decoded.value }] : [];
+  })).filter(approval => !approval.decision && approval.to !== '' && approval.to === viewer).length;
+}
+
+/** Posts the viewer's answer to one approval request. */
+export async function sendApproval(client: Pick<MatrixClient, 'getRoom' | 'sendEvent'>, roomId: string, request: string,
+  decision: 'approved' | 'denied', txnId: string): Promise<'sent' | 'failed'> {
+  try {
+    const encoded = encodeChannelEvent({ kind: 'approval', data: { request, decision } });
+    if (!encoded.ok || !client.getRoom(roomId)?.hasEncryptionStateEvent()) return 'failed';
+    const send = client.sendEvent as unknown as (roomId: string, type: string, content: object, txnId: string) => Promise<unknown>;
+    await send.call(client, roomId, CHANNEL_EVENT_TYPE, encoded.value, txnId);
+    return 'sent';
+  } catch { return 'failed'; }
+}
+
 /** Only local, joined encrypted rooms enter the owner conversation index. */
 export function projectJoinedEncryptedRooms(client: Pick<MatrixClient, 'getRooms' | 'getUserId'>, limits: ContentLimits): readonly ConversationSummary[] {
   return sortConversations(client.getRooms()
@@ -304,6 +325,7 @@ export function projectJoinedEncryptedRooms(client: Pick<MatrixClient, 'getRooms
         ? latest.getClearContent()?.body : null;
       const viewer = client.getUserId();
       const latestId = latest?.getId();
+      const waiting = approvalsWaiting(candidate.getLiveTimeline().getEvents(), viewer);
       const unread = viewer && latestId && candidate.hasUserReadEvent(viewer, latestId)
         ? 0 : candidate.getUnreadNotificationCount();
       const sender = latest?.getSender();
@@ -313,6 +335,7 @@ export function projectJoinedEncryptedRooms(client: Pick<MatrixClient, 'getRooms
         preview: typeof body === 'string' ? body : null,
         timestamp: latest ? new Date(latest.getTs()).toISOString() : null,
         unreadCount: Number.isSafeInteger(unread) && unread > 0 ? unread : null,
+        ...(waiting ? { approvalsWaiting: waiting } : {}),
         ...(viewer && viewerArchived(candidate, viewer) ? { archived: true } : {}),
         members: candidate.getJoinedMembers()
           .filter(member => member.userId !== viewer)
@@ -1246,6 +1269,7 @@ export type MatrixBrowserPorts = Readonly<{
   subscribeListeningModes(roomId: RoomId, listener: () => void): () => void;
   subscribeMembership(roomId: RoomId, listener: () => void): () => void;
   setListeningMode(roomId: RoomId, userId: string, mode: ListeningMode, txnId: string, locked?: boolean, idleMuteMin?: IdleMuteMinutes): Promise<'sent' | 'failed'>;
+  decideApproval(roomId: RoomId, request: string, decision: 'approved' | 'denied', txnId: string): Promise<'sent' | 'failed'>;
   participant(): ParticipantView | null;
   channelNames: ChannelNamesPort;
   channelTitles: ChannelTitlePort;
@@ -1409,6 +1433,8 @@ export function createMatrixBrowserPorts(input: Readonly<{
     idleMute: (roomId, userId) => runtime.active ? readIdleMute(runtime.active.client, roomId, userId) : DEFAULT_IDLE_MUTE_MIN,
     setListeningMode: (roomId, userId, mode, txnId, locked, idleMuteMin) => runtime.active
       ? sendListeningMode(runtime.active.client, roomId, userId, mode, txnId, locked, idleMuteMin) : Promise.resolve('failed'),
+    decideApproval: (roomId, request, decision, txnId) => runtime.active
+      ? sendApproval(runtime.active.client, roomId, request, decision, txnId) : Promise.resolve('failed'),
     device, room, conversations, syncStatus, participant: () => runtime.active?.actor ?? null,
     channelNames: { setOwnName: (roomId, name) => runtime.active
       ? setOwnChannelName(runtime.active.client, roomId, name) : Promise.resolve({ kind: 'error', code: 'unavailable' }) },
