@@ -40,6 +40,8 @@ import { sameValue } from './same-value';
 import { indexReplies, snippet } from './replies';
 import type { NameParticipant } from '@khala/contracts/messaging/agent-names';
 import type { ListeningMode } from '@khala/contracts/m1/listening-mode';
+import { foldApprovals, type Approval } from '@khala/contracts/m1/channel-event';
+import { ApprovalCard, type ApprovalsPort } from './ApprovalCard';
 import { TimelineComposer, type TimelineComposerHandle } from './TimelineComposer';
 
 export type { TimelineComposerHandle } from './TimelineComposer';
@@ -91,6 +93,8 @@ export interface TimelineScreenProps {
   typing?: TypingPort;
   /** Hosted only: the encrypted media repo. Without it there is no "+" button and images show by name. */
   media?: MediaPort;
+  /** Shows approval requests as cards; without it they stay plain event pills. */
+  approvals?: ApprovalsPort;
   /** The empty thread's Invite button. KM-183 opens the invite popover. */
   onInvite?: () => void;
   /** The clock for day separator labels; tests pin it. */
@@ -394,13 +398,14 @@ function TypingLine({ typing, roomId }: Readonly<{ typing: TypingPort | undefine
 
 export function TimelineScreen({
   describeParticipant, controller, onReadLatest, catchingUp = false, roomPort, roomId, viewer, viewerInitials = null, extraParticipants = [], members = [], renderReviewAction, sendBlockedReason = null, pendingStore, evidence,
-  unreadableActivity = false, composerRef, onOpenParticipant, onMentionRoster, onInvite, seenBy, agentState, typing, media, now = () => new Date(), timeOptions = {},
+  unreadableActivity = false, composerRef, onOpenParticipant, onMentionRoster, onInvite, seenBy, agentState, typing, media, approvals, now = () => new Date(), timeOptions = {},
 }: TimelineScreenProps) {
   const colorFor = useHumanColor();
   const data = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
   const hydratingBacklog = controller.isHydratingBacklog();
   const rows = useMemo(() => dedupeByKey(data.rows ?? data.items.map(item => ({ kind: 'message' as const, item })),
-    row => row.kind === 'channel_event' ? row.content.key : undefined), [data.rows, data.items]);
+    // Another event with the same key must not hide a request.
+    row => row.kind === 'channel_event' && row.content.kind !== 'approval_request' ? row.content.key : undefined), [data.rows, data.items]);
   const evidenceView = useSyncExternalStore(
     evidence?.subscribe ?? noEvidenceSubscribe,
     evidence?.getSnapshot ?? (() => NO_EVIDENCE),
@@ -718,6 +723,16 @@ export function TimelineScreen({
   // While encrypted history is still being scanned, the persisted participant
   // name is a better provisional label than implying that the key is missing.
   const namesUnavailable = data.namesReady === false && data.nameScan !== 'checking';
+  const showRow = (row: HTMLElement) => {
+    row.scrollIntoView({ block: 'center' });
+    if (listRef.current) readHere(listRef.current);
+    row.tabIndex = -1;
+    row.focus({ preventScroll: true });
+  };
+  const showEvent = (eventId: string) => {
+    const row = listRef.current?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(eventId)}"]`);
+    if (row) showRow(row);
+  };
   const revealedNotification = useRef<string | null>(null);
   // Notification clicks may arrive before this channel's async history does.
   useEffect(() => {
@@ -730,10 +745,7 @@ export function TimelineScreen({
       const row = listRef.current?.querySelector<HTMLElement>(`[data-event-id="${CSS.escape(eventId)}"]`);
       if (row) {
         revealedNotification.current = hash;
-        row.scrollIntoView({ block: 'center' });
-        if (listRef.current) readHere(listRef.current);
-        row.tabIndex = -1;
-        row.focus({ preventScroll: true });
+        showRow(row);
       } else if (data.nextCursor !== null) void controller.loadOlder();
     };
     reveal();
@@ -886,6 +898,12 @@ export function TimelineScreen({
   const focusTarget = focusCandidate && isReadableItem(focusCandidate) ? focusCandidate : undefined;
   const focusImage = focusTarget?.content.image;
 
+  const approvalRequests = new Map<string, Approval>(approvals ? foldApprovals(rows.flatMap(row => row.kind === 'channel_event' ? [{
+    eventId: row.eventId, sender: approvals.userIdOf(row.participant.participantId) ?? '', at: row.receivedAt, content: row.content }] : []))
+    .map(approval => [approval.request, approval]) : []);
+  const waitingForViewer = [...approvalRequests.values()].filter(approval => !approval.decision && approval.to !== '' && approval.to === approvals?.viewerUserId);
+  const loadedIds = new Set<string>(rows.map(row => row.kind === 'message' ? row.item.ref.eventId : row.eventId));
+
   // Flatten rows into thread entries: day separators and events break runs (§7.1, §8).
   const today = now();
   const entries: ThreadEntry[] = [];
@@ -900,6 +918,16 @@ export function TimelineScreen({
   };
   for (const row of rows) {
     if (row.kind === 'channel_event') {
+      const approval = approvalRequests.get(row.eventId);
+      if (approvals && approval) {
+        const asker = identityFor(row.participant, fullNameFor(row.participant, null));
+        entries.push({ type: 'break', key: row.eventId, node: <ApprovalCard approval={approval} url={row.content.url} port={approvals}
+          asker={<><b>{asker.label}</b>{asker.kind !== 'agent' ? null : asker.isViewerOwned ? ' (your agent)' : asker.ownerLabel ? ` (${asker.ownerLabel}’s agent)` : ' (agent)'}</>}
+          blocked={sendBlocked} timeOptions={timeOptions} onShowAbout={loadedIds.has(approval.about) ? () => showEvent(approval.about) : undefined} /> });
+        continue;
+      }
+      // A decision shows on its card. One that does not count shows nowhere, so it can never pass for an approval.
+      if (approvals && row.content.kind === 'approval') continue;
       entries.push({ type: 'break', key: row.eventId, node: <ChannelEventPill id={row.eventId}
         content={row.content} senderName={row.participant.displayName} receivedAt={row.receivedAt}
         timeOptions={timeOptions} /> });
@@ -1009,6 +1037,9 @@ export function TimelineScreen({
           <EvidenceAnnouncer text={evidenceView.announcement?.text ?? null} />
         </>
       ) : null}
+      {waitingForViewer.length > 0 ? <button type="button" className="kh-approval-bar" onClick={() => showEvent(waitingForViewer[0]!.request)}>
+        {waitingForViewer.length} approval{waitingForViewer.length === 1 ? '' : 's'} waiting
+      </button> : null}
       <div className="timeline__viewport">
         {isLoadingOlder && data.nextCursor !== null ? <div className="timeline__history-loading">
           <LoadingSpinner label="Loading earlier messages" />

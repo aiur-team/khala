@@ -1,4 +1,5 @@
 import { decodeLocalChannelsPage, decodeLocalEventsPage, LOCAL_OWNER_ID, LOCAL_OWNER_USER_ID, type LocalEvent, type LocalChannelSummary } from '@khala/contracts/m1/local';
+import { CHANNEL_EVENT_TYPE, decodeChannelEvent, foldApprovals, type ApprovalEvent } from '@khala/contracts/m1/channel-event';
 import type { Disposer, RoomId } from '@khala/contracts/messaging/index';
 import type { ConversationSummary } from '../../ui/conversation';
 import { sortConversations, type ConversationIndexPort } from '../human/conversations';
@@ -7,7 +8,7 @@ import { LOCAL_CHANNELS_PATH, localRoomPath, type LocalHttp } from './http';
 
 export const LAST_SEEN_KEY_PREFIX = 'khala.local.last-seen.v1:';
 export type LocalConversations = ConversationIndexPort & Readonly<{
-  rememberEvent(event: Pick<LocalEvent, 'roomId' | 'eventId' | 'seq'>): void;
+  rememberEvent(event: Pick<LocalEvent, 'roomId' | 'eventId' | 'seq'> & Partial<Pick<LocalEvent, 'type' | 'sender' | 'content'>>): void;
   /** When a member took its current name in a channel (its latest membership event), from the live channel list. */
   memberSince(roomId: RoomId, userId: string): number | null;
   syncStatus: SyncStatusPort;
@@ -35,6 +36,10 @@ export function createLocalConversations(http: LocalHttp, options?: Readonly<{
   const abort = new AbortController();
   const listeners = new Set<() => void>();
   const eventSequences = new Map<string, Map<string, number>>();
+  /** Approval events seen per channel, by sequence. */
+  const approvals = new Map<string, Map<number, ApprovalEvent>>();
+  const approvalsWaiting = (roomId: string) => foldApprovals([...approvals.get(roomId) ?? []].sort(([a], [b]) => a - b).map(([, event]) => event))
+    .filter(approval => !approval.decision && approval.to === LOCAL_OWNER_USER_ID).length;
   // Retain read markers in memory too when storage is absent or throws.
   const seen = new Map<string, number>();
   const unread = new Map<string, number>();
@@ -81,6 +86,7 @@ export function createLocalConversations(http: LocalHttp, options?: Readonly<{
       id: s.roomId, title: s.name, preview: s.preview,
       timestamp: s.preview === null ? null : new Date(s.lastTs).toISOString(),
       unreadCount: needsUnread(s) ? unread.get(s.roomId) || null : null,
+      ...(approvalsWaiting(s.roomId) ? { approvalsWaiting: approvalsWaiting(s.roomId) } : {}),
       members: s.members.filter(m => m.userId !== LOCAL_OWNER_USER_ID).map(m => ({
         id: m.userId, kind: m.kind, displayName: m.displayName, ownerId: LOCAL_OWNER_ID,
         ...(m.harness ? { harness: m.harness } : {}),
@@ -138,6 +144,14 @@ export function createLocalConversations(http: LocalHttp, options?: Readonly<{
     subscribe,
     syncStatus: { live: ownerId => ownerId === LOCAL_OWNER_ID && live, subscribe },
     rememberEvent(event) {
+      if (event.type === CHANNEL_EVENT_TYPE && event.sender !== undefined && !approvals.get(event.roomId)?.has(event.seq)) {
+        const decoded = decodeChannelEvent(event.content);
+        if (decoded.ok && (decoded.value.kind === 'approval_request' || decoded.value.kind === 'approval')) {
+          const known = approvals.get(event.roomId) ?? new Map<number, ApprovalEvent>();
+          approvals.set(event.roomId, known.set(event.seq, { eventId: event.eventId, sender: event.sender, at: '', content: decoded.value }));
+          rebuild();
+        }
+      }
       let sequences = eventSequences.get(event.roomId);
       if (!sequences) { sequences = new Map(); eventSequences.set(event.roomId, sequences); }
       sequences.set(event.eventId, event.seq);

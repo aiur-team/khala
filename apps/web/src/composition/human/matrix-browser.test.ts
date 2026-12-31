@@ -3,8 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ClientEvent, EventStatus, EventType, Filter, SyncState, MatrixEvent, MatrixEventEvent, Preset, RoomEvent, RoomMemberEvent, Visibility, type EventTimeline, type MatrixClient, type Room } from 'matrix-js-sdk';
 import { CryptoEvent, DecryptionFailureCode, EventShieldColour, EventShieldReason, type CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
 import { decodeContentLimits, type MessageContent, type ParticipantView, type RoomId, type EventId } from '@khala/contracts/messaging/index';
+import { encodeChannelEvent } from '@khala/contracts/m1/channel-event';
 import type { ConversationSummary } from '../../ui/conversation';
-import { createSharedConversationIndex, markMatrixRoomRead, memberPresence, hasReadEvent, subscribeTyping, sendTyping, memberSince, departedName, readChannelColors, setOwnArchived, viewerArchived, migrateLegacyArchives, setOwnChannelColors, setOwnChannelName, canRenameChannel, renameChannel, createMatrixRoomRequest, ensureCrossSigning, shareHistoryWithAddedAgents, isPreJoinUndecryptable, decryptTimelineEvents, paginateHistoricalEvents, projectJoinedEncryptedRooms, projectMatrixTimelineEvent, sendRoomMessage, startMatrixClient, subscribeConversationIndex, subscribeRoomDecryption, waitForEncryptedRoom, MatrixSubstrate, SYNC_TIMELINE_LIMIT, observeMembership } from './matrix-browser';
+import { createSharedConversationIndex, markMatrixRoomRead, memberPresence, hasReadEvent, subscribeTyping, sendTyping, memberSince, departedName, readChannelColors, setOwnArchived, viewerArchived, migrateLegacyArchives, setOwnChannelColors, setOwnChannelName, canRenameChannel, renameChannel, createMatrixRoomRequest, ensureCrossSigning, shareHistoryWithAddedAgents, isPreJoinUndecryptable, decryptTimelineEvents, paginateHistoricalEvents, projectJoinedEncryptedRooms, projectMatrixTimelineEvent, sendApproval, sendRoomMessage, startMatrixClient, subscribeConversationIndex, subscribeRoomDecryption, waitForEncryptedRoom, MatrixSubstrate, SYNC_TIMELINE_LIMIT, observeMembership } from './matrix-browser';
 
 describe('Matrix browser safety boundaries', () => {
   it('sends hosted read markers and clears counts without erasing a newer arrival', async () => {
@@ -236,6 +237,31 @@ describe('Matrix browser safety boundaries', () => {
     expect(notify).toHaveBeenCalledOnce();
     dispose();
     expect(decryptListeners.size).toBe(0);
+  });
+
+  it('counts approvals waiting for the viewer in the loaded timeline, and posts a decision', async () => {
+    const limits = decodeContentLimits({ maxBodyBytes: 32_768, maxDisplayNameBytes: 255, maxRoomTitleBytes: 255 });
+    if (!limits.ok) throw new Error('invalid test limits');
+    const event = (id: string, sender: string, input: Record<string, unknown>) => {
+      const encoded = encodeChannelEvent(input);
+      if (!encoded.ok) throw new Error('invalid fixture');
+      return { getId: () => id, getSender: () => sender, getType: () => 'com.khala.event.v1', getContent: () => encoded.value, isDecryptionFailure: () => false, getTs: () => 1 };
+    };
+    const ask = (id: string, to: string) => event(id, '@agent:s', { kind: 'approval_request', summary: 'Deploy it', data: { to } });
+    const reply = (id: string, sender: string, request: string) => event(id, sender, { kind: 'approval', data: { request, decision: 'approved' } });
+    let events = [ask('$1', '@me:s'), ask('$2', '@me:s'), ask('$3', '@other:s'), reply('$4', '@agent:s', '$1'), reply('$5', '@me:s', '$2')];
+    const room = { roomId: '!r:s', name: 'R', getMember: () => null, getJoinedMembers: () => [], getMyMembership: () => 'join', hasEncryptionStateEvent: () => true,
+      getAccountData: () => undefined, getLastLiveEvent: () => undefined, hasUserReadEvent: () => true, getUnreadNotificationCount: () => 0,
+      getLiveTimeline: () => ({ getEvents: () => events }) };
+    const sendEvent = vi.fn(async () => ({ event_id: '$x' }));
+    const client = { getUserId: () => '@me:s', getRooms: () => [room], getRoom: () => room, sendEvent } as unknown as MatrixClient;
+    expect(projectJoinedEncryptedRooms(client, limits.value)[0]).toMatchObject({ approvalsWaiting: 1 });
+    events = [...events, reply('$6', '@me:s', '$1')];
+    expect(projectJoinedEncryptedRooms(client, limits.value)[0]).not.toHaveProperty('approvalsWaiting');
+    expect(await sendApproval(client, '!r:s', '$1', 'denied', 'txn')).toBe('sent');
+    expect(sendEvent).toHaveBeenCalledWith('!r:s', 'com.khala.event.v1', expect.objectContaining({ kind: 'approval', data: { request: '$1', decision: 'denied' } }), 'txn');
+    sendEvent.mockRejectedValueOnce(new Error('offline'));
+    expect(await sendApproval(client, '!r:s', '$1', 'denied', 'txn')).toBe('failed');
   });
 
   it('republishes only the current room when an existing event decrypts after sync', () => {

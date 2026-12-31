@@ -17,6 +17,7 @@ const fake = (): KhalaAgentClient => ({
   sendImage: vi.fn(async () => ({ eventId: '$img' })),
   downloadImage: vi.fn(async () => ({ path: '/state/images/x.png', name: 'x.png', mimetype: 'image/png', w: 1, h: 1 })),
   sendChannelEvent: vi.fn(async () => ({ eventId: '$event' })),
+  approvals: vi.fn(async () => []),
   leave: vi.fn(async channel => ({ left: channel, channels: [] })),
   setMode: vi.fn(async (mode: 'steer' | 'sync' | 'async') => ({ channel: 'Review', previous: 'sync' as const, mode })),
   close: vi.fn(async () => {}),
