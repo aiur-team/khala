@@ -2,16 +2,16 @@
 // channel link the agent passes to `join` (contracts C7).
 
 import { CopyIcon } from './icons';
+import { InfoButton } from './InfoButton';
 import { copyWithToast, LinkStatus, type CopyableLink } from './InvitePopover';
 import { useToast } from './Toast';
 
 export function AddAgentPopover({ link }: Readonly<{ link: CopyableLink }>) {
   const toast = useToast();
   return <>
-    <div className="kh-pop-h">Add agent</div>
-    <button type="button" className="kh-btn pri kh-btn-ic" disabled={link.status === 'busy' || link.copying}
+    <div className="kh-row2"><button type="button" className="kh-btn pri kh-btn-ic" disabled={link.status === 'busy' || link.copying}
       onClick={() => void copyWithToast(link, toast)}><CopyIcon />Copy link</button>
-    <span className="kh-hint">paste into your agent</span>
+      <InfoButton about="adding agents">Paste the link into your agent.</InfoButton></div>
     <LinkStatus link={link} />
   </>;
 }

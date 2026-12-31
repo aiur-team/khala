@@ -9,10 +9,11 @@ import { AGENT_NAME_MAX, checkName, type NameError } from '@khala/contracts/m1/n
 import { Avatar } from '../../ui/khala/Avatar';
 import { colorSwatch } from '../../ui/khala/human-colors';
 import { harnessDisplayName, harnessLogo, initials } from '../../ui/khala/identity';
-import { CheckIcon, PencilIcon, TrashIcon, XIcon } from '../../ui/khala/icons';
+import { CheckIcon, PencilIcon, TrashIcon } from '../../ui/khala/icons';
 import { MODE_COPY, ModeIcon, modeTip } from '../../ui/khala/ModeIcon';
 import { Popover } from '../../ui/khala/Popover';
 import { Segmented } from '../../ui/khala/Segmented';
+import { useToast } from '../../ui/khala/Toast';
 import type { AgentMember, ChannelMembers, HumanMember } from './members';
 import { ownerOfLabel } from './roster-model';
 
@@ -61,6 +62,7 @@ export function RenameAgent({ participantId, name, renameAgent, autoFocus = fals
   renameAgent: RenameAgentHandler;
   autoFocus?: boolean;
 }>) {
+  const toast = useToast();
   const input = useRef<HTMLInputElement>(null);
   const [draft, setDraft] = useState(name);
   // The pane is laid out a render after it mounts, so focus on the next frame rather than with `autoFocus`.
@@ -89,7 +91,7 @@ export function RenameAgent({ participantId, name, renameAgent, autoFocus = fals
     if (controller.signal.aborted) return;
     setSending(false);
     // The server's name wins over what was typed.
-    if (result.kind === 'ok') setDraft(result.name);
+    if (result.kind === 'ok') { setDraft(result.name); toast('Renamed'); }
     else setStatus(result.message);
   }
   return <form className="kh-d-rename" noValidate onSubmit={event => { event.preventDefault(); if (checked.ok && !sending) void submit(); }}>
@@ -175,13 +177,14 @@ export function ListenerTimeout({ agent, value, onChange }: Readonly<{
   value: IdleMuteMinutes;
   onChange(minutes: IdleMuteMinutes): Promise<'sent' | 'failed'>;
 }>) {
+  const toast = useToast();
   const [pending, setPending] = useState<IdleMuteMinutes | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => { if (pending === value) setPending(null); }, [pending, value]);
   async function choose(minutes: IdleMuteMinutes): Promise<void> {
     setPending(minutes);
     setFailed(false);
-    if (await onChange(minutes).catch(() => 'failed' as const) === 'sent') return;
+    if (await onChange(minutes).catch(() => 'failed' as const) === 'sent') { toast('Saved'); return; }
     setPending(null);
     setFailed(true);
   }
@@ -215,9 +218,12 @@ function ModeControl({ agent, mode, locked, onSetMode, rename, children }: Reado
   children: ReactNode;
 }>) {
   const label = agentLabel(agent);
+  const toast = useToast();
   const anchor = useRef<HTMLButtonElement>(null);
   const activeItem = useRef<HTMLButtonElement>(null);
   const request = useRef(0);
+  /** The agent showed another mode when asked, so its report is what confirms the change. */
+  const changing = useRef(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [pending, setPending] = useState<ListeningMode | null>(null);
   const [statusKind, setStatus] = useState<'waiting' | 'offline' | 'failed' | null>(null);
@@ -231,7 +237,8 @@ function ModeControl({ agent, mode, locked, onSetMode, rename, children }: Reado
     if (pending === null || mode !== pending) return;
     setPending(null);
     setStatus(null);
-  }, [mode, pending]);
+    if (changing.current) toast('Saved');
+  }, [mode, pending, toast]);
   useEffect(() => {
     if (pending === null) return undefined;
     const timer = setTimeout(() => {
@@ -259,10 +266,12 @@ function ModeControl({ agent, mode, locked, onSetMode, rename, children }: Reado
     // The displayed member state may still be the SDK's stale reload cache.
     // An explicit selection must send even when it matches that display.
     const id = ++request.current;
+    changing.current = next !== mode;
     setPending(next);
     setStatus('waiting');
     const result = await onSetMode(agent.participantId, next).catch(() => 'failed' as const);
-    if (result === 'sent' || id !== request.current) return;
+    if (id !== request.current) return;
+    if (result === 'sent') { if (!changing.current) toast('Saved'); return; }
     setPending(null);
     setStatus('failed');
   }
@@ -272,6 +281,7 @@ function ModeControl({ agent, mode, locked, onSetMode, rename, children }: Reado
     anchor.current?.focus();
     const result = await onSetMode(agent.participantId, shown, !locked).catch(() => 'failed' as const);
     setStatus(result === 'sent' ? null : 'failed');
+    if (result === 'sent') toast('Saved');
   }
 
   /** A menu pick closes the menu and returns focus to the trigger, as Escape does. */
@@ -293,7 +303,7 @@ function ModeControl({ agent, mode, locked, onSetMode, rename, children }: Reado
             role="menuitemradio" aria-checked={value === shown} className={`kh-mi${value === shown ? ' on' : ''}`}
             data-v={value} onClick={() => chooseFromMenu(value)}><ModeIcon mode={value} />{name}<em>{desc}</em></button>)}
           {locked === undefined ? null : <button type="button" role="menuitemcheckbox" aria-checked={locked} className={`kh-mi${locked ? ' on' : ''}`}
-            onClick={() => void toggleLock()}>Lock mode<em>{label} can't change its own mode</em></button>}
+            title={`${label} can't change its own mode`} onClick={() => void toggleLock()}>Lock mode</button>}
         </div>
       </Popover>
     </span></div>
@@ -341,10 +351,15 @@ function AgentRow({ agent, mode, locked, onOpen, onRename, onSetMode }: Readonly
   </div>;
 }
 
-/** A viewer-row button that opens `render` in a popover: Add agent, Colours. */
 export type RemoveHumanHandler = (ownerId: string) => Promise<'removed' | 'failed'>;
 
-function RemoveHuman({ human, agents, remove }: Readonly<{ human: HumanMember; agents: readonly AgentMember[]; remove: RemoveHumanHandler }>) {
+export type RemoveAgentHandler = (participantId: string) => Promise<'removed' | 'failed'>;
+
+/** The one Remove control for humans and agents: a trash button that asks before it acts. */
+function RemoveMember({ name, label, small = false, question, also, remove }: Readonly<{
+  name: string; label: string; small?: boolean; question: string; also?: string | undefined; remove(): Promise<'removed' | 'failed'>;
+}>) {
+  const toast = useToast();
   const anchor = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
@@ -355,51 +370,31 @@ function RemoveHuman({ human, agents, remove }: Readonly<{ human: HumanMember; a
     inFlight.current = true;
     setSending(true);
     setError('');
-    const result = await remove(human.ownerId).catch(() => 'failed' as const);
+    const result = await remove().catch(() => 'failed' as const);
     inFlight.current = false;
     setSending(false);
-    if (result === 'removed') setOpen(false);
+    if (result === 'removed') { setOpen(false); toast('Removed'); }
     else setError('Couldn’t remove. Try again.');
   }
-  return <span className="kh-racts">
-    <button type="button" ref={anchor} className="kh-ib sm" aria-label={`Remove ${human.name}`} aria-haspopup="dialog" aria-expanded={open}
-      onClick={() => { setError(''); setOpen(current => !current); }}><XIcon /></button>
+  return <>
+    <button type="button" ref={anchor} className={`kh-ib${small ? ' sm' : ''} no`} aria-label={label} title={label} aria-haspopup="dialog" aria-expanded={open}
+      onClick={() => { setError(''); setOpen(current => !current); }}><TrashIcon /></button>
     {open ? <Popover anchor={anchor} open={open} onClose={() => setOpen(false)}>
-      <div role="dialog" aria-label={`Remove ${human.name}`}>
-        <p>Remove {human.name} and their agents from this channel?</p>
-        {agents.length ? <p className="kh-remove-agents">Also removes {agents.map(agentLabel).join(', ')}</p> : null}
+      <div role="dialog" aria-label={`Remove ${name}`}>
+        <p>{question}</p>
+        {also ? <p className="kh-remove-agents">{also}</p> : null}
         {error ? <p role="alert">{error}</p> : null}
         <div className="kh-row2"><button type="button" className="kh-btn danger" disabled={sending} onClick={() => void confirm()}>{sending ? 'Removing…' : 'Remove'}</button>
           <button type="button" className="kh-btn" onClick={() => { setOpen(false); anchor.current?.focus(); }}>Cancel</button></div>
       </div>
     </Popover> : null}
-  </span>;
+  </>;
 }
-
-export type RemoveAgentHandler = (participantId: string) => Promise<'removed' | 'failed'>;
 
 /** The agent detail pane's Remove from channel action, behind a confirm (#1396). */
 export function RemoveAgent({ agent, remove }: Readonly<{ agent: AgentMember; remove: RemoveAgentHandler }>) {
-  const [confirming, setConfirming] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState('');
-  const label = agentLabel(agent);
-  async function confirm() {
-    if (sending) return;
-    setSending(true);
-    setError('');
-    const result = await remove(agent.participantId).catch(() => 'failed' as const);
-    setSending(false);
-    // On success the agent leaves the roster and the pane closes.
-    if (result !== 'removed') setError('Remove failed');
-  }
-  if (!confirming) return <button type="button" className="kh-ib no" aria-label="Remove from channel" title="Remove from channel"
-    onClick={() => setConfirming(true)}><TrashIcon /></button>;
-  return <span className="kh-d-confirm" role="group" aria-label={`Remove ${label}`}>
-    <button type="button" className="kh-ib danger" aria-label="Remove" title="Remove" disabled={sending} onClick={() => void confirm()}><TrashIcon /></button>
-    <button type="button" className="kh-ib" aria-label="Cancel" title="Cancel" onClick={() => { setConfirming(false); setError(''); }}><XIcon /></button>
-    {error ? <span className="kh-d-rename-err" role="alert">{error}</span> : null}
-  </span>;
+  const name = agentLabel(agent);
+  return <RemoveMember name={name} label="Remove from channel" question={`Remove ${name} from this channel?`} remove={() => remove(agent.participantId)} />;
 }
 
 export type ChannelRosterProps = Readonly<{
@@ -440,7 +435,9 @@ export function ChannelRoster({ members, phase, onOpen, onRename, modeFor, locke
             <span><b>{group.human.displayName}</b><em>Not in this channel</em></span>{agentCount}
           </div>}
           {human && creatorOwnerId === members.viewer.ownerId && human.ownerId !== creatorOwnerId && onRemoveHuman
-            ? <RemoveHuman human={human} agents={agents} remove={onRemoveHuman} /> : null}
+            ? <span className="kh-racts"><RemoveMember small name={human.name} label={`Remove ${human.name}`}
+              question={`Remove ${human.name} and their agents from this channel?`}
+              also={agents.length ? `Also removes ${agents.map(agentLabel).join(', ')}` : undefined} remove={() => onRemoveHuman(human.ownerId)} /></span> : null}
         </div>
         {agents.length > 0 ? <div className="kh-ra">{agents.map(agent => <AgentRow key={agent.participantId} agent={agent}
           mode={modeFor?.(agent.participantId) ?? 'sync'} locked={lockedFor?.(agent.participantId)} onOpen={onOpen} onRename={onRename} onSetMode={onSetMode} />)}</div> : null}

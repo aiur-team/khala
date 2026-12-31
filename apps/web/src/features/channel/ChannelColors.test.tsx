@@ -1,10 +1,14 @@
-import { renderToStaticMarkup } from 'react-dom/server';
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup as renderStatic } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { ToastProvider } from '../../ui/khala/Toast';
 import type { OwnerId, ParticipantId } from '@khala/contracts/messaging/ids';
 import { channelPalette, colorOf } from '../../ui/khala/human-colors';
 import { ChannelColorsPicker, colorsKey, nextIndex } from './ChannelColors';
 import type { ChannelAgentView } from './controller';
 import { resolveMembers } from './members';
+
+const renderToStaticMarkup = (node: ReactNode) => renderStatic(<ToastProvider>{node}</ToastProvider>);
 
 const save = async () => 'sent' as const;
 const agents = [

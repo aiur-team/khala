@@ -4,8 +4,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { DEBUG_AGENT_NAME } from '@khala/contracts/m1/harness';
 import { AgentIcon, BugIcon, ChevronLeftIcon, GearIcon, PaletteIcon, PencilIcon, ShareIcon } from '../../ui/khala/icons';
+import { InfoButton } from '../../ui/khala/InfoButton';
 import { Popover } from '../../ui/khala/Popover';
 import { Switch } from '../../ui/khala/Switch';
+import { useToast } from '../../ui/khala/Toast';
 
 export type SettingsPage = 'menu' | 'rename' | 'invite' | 'agent' | 'colors';
 export type DebugSetting = Readonly<{
@@ -21,16 +23,17 @@ export const DEBUG_HINT = `Adds ${DEBUG_AGENT_NAME} for everyone here. Mention i
 
 /** The switch's transition outlives the popover, so the header button owns it. */
 export function useDebugSwitch(setting: DebugSetting | undefined) {
+  const toast = useToast();
   const [pending, setPending] = useState<boolean | null>(null);
   const [error, setError] = useState('');
   const on = setting?.on ?? false;
   useEffect(() => {
     if (pending === null) return undefined;
-    if (pending === on) { setPending(null); return undefined; }
+    if (pending === on) { setPending(null); toast(on ? 'Debug on' : 'Debug off'); return undefined; }
     const timer = setTimeout(() => { setPending(null); setError(pending ? 'The debug agent isn’t answering. Try again later.' : 'Couldn’t remove the debug agent. Try again.'); },
       DEBUG_JOIN_TIMEOUT_MS);
     return () => clearTimeout(timer);
-  }, [on, pending]);
+  }, [on, pending, toast]);
   if (!setting) return undefined;
   return { on: pending ?? on, busy: pending !== null, locked: setting.locked, error, async set(next: boolean) {
     setError('');
@@ -42,20 +45,20 @@ export function useDebugSwitch(setting: DebugSetting | undefined) {
 
 export function DebugRow({ debug }: Readonly<{ debug: NonNullable<ReturnType<typeof useDebugSwitch>> }>) {
   return <>
-    <div className="kh-cs-row"><BugIcon /><span>Debug</span>
+    <div className="kh-cs-row"><BugIcon /><span className="kh-lk">Debug<InfoButton about="Debug">{DEBUG_HINT}</InfoButton></span>
       <Switch label="Debug" checked={debug.on} disabled={debug.busy || debug.locked} onChange={next => void debug.set(next)}
         {...(debug.locked ? { title: 'Only the person who switched it on or the channel owner can switch it off' } : {})} /></div>
-    <span className="kh-hint">{DEBUG_HINT}</span>
     {debug.busy ? <span className="kh-hint" role="status">{debug.on ? 'Adding the debug agent…' : 'Removing the debug agent…'}</span> : null}
     {debug.error ? <span className="kh-hint" role="alert">{debug.error}</span> : null}
   </>;
 }
 
-function Page({ onBack, children }: Readonly<{ onBack(): void; children: ReactNode }>) {
+/** One settings page; its back button doubles as the page's title. */
+function Page({ title, onBack, children }: Readonly<{ title: string; onBack(): void; children: ReactNode }>) {
   const back = useRef<HTMLButtonElement>(null);
   // The row that opened this page is gone; a page with a field focuses that instead (Popover).
   useEffect(() => { if (!back.current?.parentElement?.contains(document.activeElement)) back.current?.focus(); }, []);
-  return <><button ref={back} type="button" className="kh-cs-row kh-cs-back" onClick={onBack}><ChevronLeftIcon /><span>Channel settings</span></button>{children}</>;
+  return <><button ref={back} type="button" className="kh-cs-row kh-cs-back" aria-label={`${title}, back to channel settings`} onClick={onBack}><ChevronLeftIcon /><span>{title}</span></button>{children}</>;
 }
 
 export function ChannelSettings({ page, onPage, renderRename, renderShare, renderAddAgent, renderColors, debug: setting }: Readonly<{
@@ -84,7 +87,7 @@ export function ChannelSettings({ page, onPage, renderRename, renderShare, rende
       onClick={() => onPage(page === null ? 'menu' : null)}><GearIcon /></button>
     {/* Keyed by page, so each page is placed and focused like a popover of its own. */}
     <Popover key={page ?? 'menu'} anchor={cog} open={page !== null} onClose={close}>
-      {current ? <Page onBack={() => onPage('menu')}>{current.render?.()}</Page> : <>
+      {current ? <Page title={current.label} onBack={() => onPage('menu')}>{current.render?.()}</Page> : <>
         <div className="kh-pop-h">Channel settings</div>
         <div className="kh-cs">{pages.map(item => item.render ? <button key={item.id} type="button" className="kh-cs-row"
           onClick={() => onPage(item.id)}>{item.icon}<span>{item.label}</span></button> : null)}</div>

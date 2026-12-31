@@ -95,7 +95,7 @@ function Harness() {
         return 'asked';
       }}
       onSetChannelColors={async () => 'sent'}
-      renderRename={() => <RenameChannel title="Release channel" maxBytes={255} rename={async () => ({ kind: 'ok', title: 'Release channel' })} onDone={() => undefined} />}
+      renderRename={close => <RenameChannel title="Release channel" maxBytes={255} rename={async title => ({ kind: 'ok', title })} onDone={close} />}
       humanParticipants={humans} describeParticipant={describeParticipant}
       modeFor={participantId => modes[participantId] ?? 'sync'} idleMuteFor={() => 240}
       onSetMode={async (participantId, mode) => {

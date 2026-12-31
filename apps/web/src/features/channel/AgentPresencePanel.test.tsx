@@ -1,11 +1,15 @@
-import { renderToStaticMarkup } from 'react-dom/server';
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup as renderStatic } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { ToastProvider } from '../../ui/khala/Toast';
 import { HARNESS_REGISTRY } from '@khala/contracts/m1/harness';
 import type { OwnerId, ParticipantId } from '@khala/contracts/messaging/ids';
 import { KhalaApp } from '../../ui/khala/KhalaApp';
 import { CLOUD_TIP, ChannelRoster, ListenerTimeout, MemberAvatar, RemoveAgent, RenameAgent, submitRename, type RenameAgentHandler, type RenameAgentResult } from './AgentPresencePanel';
 import type { ChannelAgentView } from './controller';
 import { resolveMembers } from './members';
+
+const renderToStaticMarkup = (node: ReactNode) => renderStatic(<ToastProvider>{node}</ToastProvider>);
 
 const mira = 'owner_mira' as OwnerId;
 const scout: ChannelAgentView = {
@@ -30,7 +34,7 @@ describe('ListenerTimeout', () => {
 describe('RemoveAgent', () => {
   it('is one icon-only button with a name and tooltip', () => {
     const html = renderToStaticMarkup(<RemoveAgent agent={members([scout]).agents[0]!} remove={async () => 'removed'} />);
-    expect(html).toMatch(/^<button type="button" class="kh-ib no" aria-label="Remove from channel" title="Remove from channel"><svg [^>]*>.*<\/svg><\/button>$/);
+    expect(html).toMatch(/^<button type="button" class="kh-ib no" aria-label="Remove from channel" title="Remove from channel" aria-haspopup="dialog" aria-expanded="false"><svg [^>]*>.*<\/svg><\/button>$/);
   });
 });
 

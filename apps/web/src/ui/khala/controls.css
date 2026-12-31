@@ -8,6 +8,8 @@
 .kh-ib.sm { width: 28px; height: 28px; border-radius: 8px; } .kh-ib.sm svg { width: 15px; height: 15px; }
 .kh-ib.ok { color: var(--good-ink); } .kh-ib.ok:hover { background: var(--good-soft); }
 .kh-ib.no:hover { color: var(--block); background: var(--block-soft); }
+/* A disabled mode button still shows the agent's mode, so it keeps full contrast. */
+.kh-ib:disabled { cursor: default; } .kh-ib:disabled:not(.kh-mode-btn) { opacity: .4; }
 .kh-ib[aria-expanded="true"] { background: var(--surface-3); color: var(--fg); }
 @media (pointer: coarse) { .kh-ib { width: 44px; height: 44px; } .kh-ib.sm { width: 36px; height: 36px; } }
 @media (hover: hover) { .kh-card [data-tip]:hover::after { content: attr(data-tip); position: absolute; top: calc(100% + 6px); right: 0; z-index: 30; white-space: nowrap; font-size: .7rem; font-weight: 600; line-height: 1.2; letter-spacing: 0; text-transform: none; padding: 5px 8px; border-radius: 7px; background: var(--fg); color: var(--surface); pointer-events: none; } }
@@ -24,7 +26,7 @@
 button.kh-cs-row { cursor: pointer; }
 button.kh-cs-row:hover { background: var(--surface-3); }
 div.kh-cs-row { padding: 0; }
-.kh-cs-back { margin: -.3rem -.4rem 0; color: var(--muted); }
+.kh-cs-back { margin: -.3rem -.4rem 0; font-weight: 600; }
 @media (pointer: coarse) { .kh-cs-row { min-height: 44px; } }
 .kh-f { display: flex; align-items: center; justify-content: space-between; gap: .6rem; font-size: .84rem; }
 .kh-f > span:first-child { color: var(--muted); }
@@ -60,8 +62,10 @@ div.kh-cs-row { padding: 0; }
 .kh-btn:disabled { opacity: .4; cursor: default; }
 .kh-btn-ic { display: flex; align-items: center; justify-content: center; gap: .45rem; } .kh-btn-ic svg { width: 15px; height: 15px; }
 .kh-hint { font-size: .74rem; color: var(--faint); text-align: center; margin-top: -.3rem; }
-/* Touch has no hover, so `title`/`data-tip` explanations never show; spell them out. */
-.kh-touch-hint { display: none; } @media (hover: none) { .kh-touch-hint { display: block; } }
+/* `InfoButton`: anchored under its button where supported, else centred by the browser. */
+.kh-ib.kh-info { border-radius: 50%; }
+.kh-info-pop { box-sizing: border-box; width: min(270px, calc(100vw - 16px)); padding: .65rem .75rem; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); color: var(--fg); box-shadow: var(--shadow-lg); font-size: .8rem; font-weight: 400; line-height: 1.45; text-align: left; }
+@supports (position-area: bottom) { .kh-info-pop { position-area: bottom; margin: 6px 8px; position-try-fallbacks: flip-block; } }
 .kh-tbtn { align-self: flex-start; border: 0; background: none; padding: .2rem 0; font: inherit; font-size: .84rem; font-weight: 600; color: var(--block); cursor: pointer; }
 .kh-tbtn:hover { text-decoration: underline; }
 .kh-sep { height: 1px; background: var(--line); margin: 0 -.75rem; }

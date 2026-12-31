@@ -1167,7 +1167,7 @@ The Delete button enables only when the typed name equals the title; Enter confi
 <span class="kh-hint">paste into your agent</span>
 ```
 
-**M1: live.** It copies the channel link the agent passes to `khala_join` (contracts.md C7) and toasts "Copied". The design's follow-up `.kh-ask` adoption chip is [M2]. In M1 the agent's confirmation URL (KM-134) completes the join.
+**M1: live.** The hint sits behind an information button (`InfoButton`), as do Invite's and Debug's. It copies the channel link the agent passes to `khala_join` (contracts.md C7) and toasts "Copied". The design's follow-up `.kh-ask` adoption chip is [M2]. In M1 the agent's confirmation URL (KM-134) completes the join.
 
 **`new`:** §4.3.
 
