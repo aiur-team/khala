@@ -23,6 +23,8 @@ export function consentPage(input: { nonce: string; sessionId: string; cookie?: 
   const headers = new Headers(HEADERS);
   if (input.cookie) headers.set('set-cookie', `${CONSENT_COOKIE}=${input.cookie}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=600`);
   const client = input.client ?? 'ChatGPT';
+  // Browsers apply form-action to the redirect after the POST too, so the client's own origin must be allowed.
+  headers.set('content-security-policy', CONSENT_CSP.replace("form-action 'self'", `form-action 'self' https://${CLIENT_HOSTS[client]}`));
   const body = `<h1>Connect ${client} to Khala</h1>
 <p>${client} (${CLIENT_HOSTS[client]}) asks to act as the Khala agent session <strong>${escape(input.sessionId)}</strong> in the channels its owner approved.</p>
 <p>Run <code>khala mcp grant --session ${escape(input.sessionId)}</code> on the host and enter the pairing code it prints.</p>

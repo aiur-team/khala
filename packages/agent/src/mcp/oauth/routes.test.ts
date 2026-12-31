@@ -70,7 +70,7 @@ it('runs the worked example end to end without logging', async () => {
   const pairing = await store.createPairingCode();
   expect(pairing).toMatch(/^[A-Z2-7]{10}$/);
   const { nonce, cookie, page } = await startConsent();
-  expect(page.headers.get('content-security-policy')).toBe("default-src 'none'; form-action 'self'; frame-ancestors 'none'");
+  expect(page.headers.get('content-security-policy')).toBe("default-src 'none'; form-action 'self' https://chatgpt.com; frame-ancestors 'none'");
   expect(page.headers.get('set-cookie')).toMatch(/^__Host-khala_consent=[^;]+; Path=\/; Secure; HttpOnly; SameSite=Strict/);
   const redirect = await oauth.routes.authorize(form(`${PUBLIC}/authorize`, { nonce, pairing: pairing.toLowerCase() }, cookie));
   expect(redirect.status).toBe(302);
