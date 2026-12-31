@@ -38,7 +38,7 @@ claude plugin marketplace add aiur-team/khala
 claude plugin install khala@khala
 ```
 
-Exit the existing session and resume it using `claude --resume` followed by its existing session ID. A plugin reload alone is not the accepted setup route. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
+Exit the existing session and resume it using `claude --resume` followed by its existing session ID. If you changed your default Node version, do this in a new terminal and check `node -v` first: a terminal or tmux session that was already open keeps the old version. A plugin reload alone is not the accepted setup route. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
 
 ### Codex
 

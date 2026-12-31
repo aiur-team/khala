@@ -439,6 +439,9 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       const channelDir = attempt.files.dir;
       await writeStateFile(channelDir, 'session.json', credentials);
       if (!current(attempt)) return;
+      // Before the first sync, which can take the process down with it: the approval is already given, so a restart must not need another.
+      if (rejoinable && rejoinSecret) await writeStateFile(channelDir, 'resume.json', { link: attempt.link, label: attempt.label, workspace, secretHash: secretHash(), roomId: credentials.roomId, ...(credentials.transport === 'local' ? { localCredentials: credentials } : {}) } satisfies ResumeAuthorization);
+      await removeJoinFile(filesForDir(dir), attempt.link);
       const restoreStopAtEventId = savedEntries.at(-1)?.eventId;
       const start = () => (options.startSession ?? startChannelSession)(credentials, { ...(credentials.transport === 'local' ? {} : { cryptoStore: { dir: channelDir, root: stateRoot(options.env) } }), ...(restoreStopAtEventId ? { restoreStopAtEventId } : {}), checkRemoved: async () => {
         try {
@@ -580,9 +583,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         if (username !== null) attempt.appends = attempt.appends.then(() => saveHostedUsername(username, options.env)).catch(() => {});
       }
       await wait(attempt.appends);
-      await removeJoinFile(filesForDir(dir), attempt.link);
       if (current(attempt)) {
-        if (rejoinable && rejoinSecret) await writeStateFile(channelDir, 'resume.json', { link: attempt.link, label: attempt.label, workspace, secretHash: secretHash(), roomId: credentials.roomId, ...(credentials.transport === 'local' ? { localCredentials: credentials } : {}) } satisfies ResumeAuthorization);
         await setStatus(attempt, 'connected', attempt.cryptoReset || session.cryptoReset ? 'crypto_reset' : undefined);
         if (credentials.accessToken !== issuedCredentials.accessToken) {
           // Control currently creates a device for each rejoin. Once the saved

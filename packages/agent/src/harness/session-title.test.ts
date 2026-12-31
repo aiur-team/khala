@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sessionTitleName } from './session-title';
 
 let root: string;
@@ -58,4 +58,15 @@ it('returns null for unsupported harnesses, unusable titles, unsafe ids and miss
   expect(await sessionTitleName('opencode', id, { HOME: root })).toBeNull();
   expect(await sessionTitleName('claude', '../escape', { HOME: root })).toBeNull();
   expect(await sessionTitleName('codex', id, { CODEX_HOME: path.join(root, 'absent') })).toBeNull();
+});
+
+it('never names an agent after the computer (#1537)', async () => {
+  const hostname = vi.spyOn(os, 'hostname').mockReturnValue('Mayas-MacBook.local');
+  try {
+    const env = { CLAUDE_CONFIG_DIR: path.join(root, 'claude') };
+    for (const [title, expected] of [['Mayas-MacBook.local', null], ['mayas-macbook', null], ['Mayas-MacBook-graceful-unicorn', null], ['Mayas-MacBook - Release', 'Mayas-MacBook-Release']] as const) {
+      await claudeTranscript(jsonl({ type: 'custom-title', customTitle: title, sessionId: id }));
+      expect(await sessionTitleName('claude', id, env), title).toBe(expected);
+    }
+  } finally { hostname.mockRestore(); }
 });

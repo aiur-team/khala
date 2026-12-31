@@ -1395,6 +1395,21 @@ it('restores two local channels independently without consuming their single-use
   expect(f.api.requestJoin).not.toHaveBeenCalled(); expect(f.api.pollJoin).not.toHaveBeenCalled();
   expect(f.start).toHaveBeenCalledTimes(2);
 });
+it('reconnects without a link after the process died in the first sync of a confirmed join (#1536)', async () => {
+  const f = await multiClient();
+  const [control] = f.controls;
+  delete (control!.creds as AgentCredentials).transport;
+  f.start.mockReturnValueOnce(new Promise<never>(() => {}));
+  void f.join(0).catch(() => {});
+  await vi.waitFor(() => expect(f.start).toHaveBeenCalledOnce(), 5_000);
+  // A crash closes nothing, so the first client is left as it is.
+  const crashed = client;
+  client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi', env: { XDG_STATE_HOME: root }, now, joinApi: f.api, startSession: f.start });
+  try {
+    await expect(client.join(undefined, 'Codex')).resolves.toMatchObject({ state: 'connected' });
+    expect(f.api.requestJoin).toHaveBeenLastCalledWith(expect.objectContaining({ roomId: control!.creds.roomId, rejoinSecret: expect.any(String) }), expect.anything());
+  } finally { await crashed.close(); }
+});
 it('restores two hosted channels through fresh secret-confirmed joins without storing bearer credentials', async () => {
   const f = await multiClient();
   for (const control of f.controls) delete (control.creds as AgentCredentials).transport;
