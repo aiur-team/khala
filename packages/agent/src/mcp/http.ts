@@ -1,6 +1,7 @@
 // Streamable HTTP door for `khala mcp --http` (RM-05, KTD1/KTD5). Stateless: POST /mcp returns JSON, no SSE, no
 // Mcp-Session-Id. The bearer token is the only identity. Never log headers, tokens or bodies.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { MentionEvents } from './events';
 import type { OAuth, OAuthHandler } from './oauth/routes';
 import type { ToolRegistry } from './registry';
 import { handleMcpMessage, MAX_FRAME_BYTES } from './server';
@@ -14,6 +15,7 @@ export type McpHttpOptions = {
   publicUrl: string;
   tools: ToolRegistry;
   oauth: OAuth;
+  events?: MentionEvents;
   log?: (line: string) => void;
 };
 
@@ -103,7 +105,8 @@ export function createMcpHttpServer(options: McpHttpOptions) {
     inFlight.set(grant.grantId, count + 1);
     try {
       logHandshake(message);
-      const response = await handleMcpMessage(message, { tools: options.tools, lenientInitialize: true });
+      const response = await handleMcpMessage(message, { tools: options.tools, lenientInitialize: true,
+        ...(options.events ? { events: (method, params) => options.events!.handle(method, params, grant.grantId) } : {}) });
       return response === undefined ? send(res, 202) : send(res, 200, response);
     } finally {
       const left = (inFlight.get(grant.grantId) ?? 1) - 1;

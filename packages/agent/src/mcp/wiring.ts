@@ -20,7 +20,7 @@ export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
   createWaker?: typeof createCodexWaker;
   supersedePollMs?: number;
 } = {}): ClientFactory {
-  return ({ harness, sessionId, rejoinable }) => {
+  return ({ harness, sessionId, rejoinable, onInboxAppend }) => {
     const files = sessionFiles(harness, sessionId, env);
     const adapter = adapterFor(harness);
     const drivers = adapter?.wakeLadder;
@@ -43,7 +43,7 @@ export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
       return `Arm run_shell_command with ${JSON.stringify({ command: installed.command + ' --session ' + sessionId, is_background: true })}. When it completes, call the Khala read tool, then re-arm the same one-shot watcher.`;
     };
     const client = (deps.createClient ?? createKhalaAgentClient)({ harness, sessionId, ...(rejoinable !== undefined ? { rejoinable } : {}), env,
-      ...(waker ? { onInboxAppend: () => waker.notify() } : {}) });
+      ...(waker || onInboxAppend ? { onInboxAppend: entry => { waker?.notify(); onInboxAppend?.(entry); } } : {}) });
     // Restore authorization before the first tool call. Clear the previous process's join before
     // delegating any operation, so an expired join cannot reject a fresh one.
     // A Claude agent is its folder: the newest session there takes it over and an older one stands down.

@@ -94,7 +94,7 @@ describe('khala mcp --http', () => {
     expect(sent.isError).toBe(true);
     const forged = await result(await post(base, tool('read', {}, { threadId: 'B', sessionId: 'B', harness: 'claude' }), token));
     expect(JSON.parse(forged.content[0]!.text).messages.map((m: { channel: string }) => m.channel)).toEqual(['P']);
-    expect(createClient.mock.calls).toEqual([[{ harness: 'chatgpt', sessionId: 'A', rejoinable: true }]]);
+    expect(createClient.mock.calls).toEqual([[{ harness: 'chatgpt', sessionId: 'A', rejoinable: true, onInboxAppend: expect.any(Function) }]]);
 
     rooms['chatgpt/A'].delete('P'); // the client saw `removed`
     expect((await result(await post(base, tool('read', { channel: 'P' }), token))).structuredContent?.error).toBe('channel_unknown');

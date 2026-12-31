@@ -2,6 +2,7 @@ import { museCliPath } from '../wake/muse-monitor';
 import { Console } from 'node:console';
 import type { Readable, Writable } from 'node:stream';
 import type { Harness } from '@khala/contracts/m1/agent-join';
+import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import { KhalaClientError, type KhalaAgentClient } from '../client';
 import { codexStartupSessions } from './startup-sessions';
 import { createToolRegistry } from './registry';
@@ -9,6 +10,7 @@ import { runMcpServer } from './server';
 import { resolveHarness, resolveSession } from './session-id';
 import { createKhalaTools } from './tools';
 import { createRealClientFactory } from './wiring';
+import { createMentionEvents } from './events';
 import { createMcpHttpServer } from './http';
 import { createOAuth } from './oauth/routes';
 import { openGrantStore } from './oauth/store';
@@ -19,7 +21,7 @@ import type { ResolvedSession } from '../harness/session-sources';
 
 export const DEFAULT_KHALA_ORIGIN = 'https://khala.aiur.team';
 
-export type ClientFactory = (input: { harness: Harness; sessionId: string; rejoinable?: boolean }) => KhalaAgentClient;
+export type ClientFactory = (input: { harness: Harness; sessionId: string; rejoinable?: boolean; onInboxAppend?: (entry: InboxEntry) => void }) => KhalaAgentClient;
 
 export function createPlaceholderClient(): KhalaAgentClient {
   return {
@@ -155,10 +157,19 @@ async function runMcpHttp(argv: readonly string[], deps: { createClient: ClientF
   // Validate --khala-origin before a client exists (createKhalaTools throws on a non-https origin).
   try { remoteTools(createPlaceholderClient()); } catch { process.stderr.write('khala: --khala-origin must be an https origin\n'); return 2; }
   // The one client for the bound session; _meta never selects another. It resumes saved channels and keeps syncing while idle.
-  const client = deps.createClient({ harness, sessionId, rejoinable: true });
+  const client = deps.createClient({ harness, sessionId, rejoinable: true, onInboxAppend: entry => {
+    void events.notify(entry).catch(() => { process.stderr.write('khala: mention_event_failed\n'); });
+  } });
   const tools = remoteTools(client);
-  const oauth = createOAuth({ store: openGrantStore({ sessionDir: dir }), publicUrl: origin.origin, session: { harness, sessionId } });
-  const server = createMcpHttpServer({ port, publicUrl: origin.origin, tools, oauth });
+  const store = openGrantStore({ sessionDir: dir });
+  const oauth = createOAuth({ store, publicUrl: origin.origin, session: { harness, sessionId } });
+  const events = createMentionEvents({ sessionDir: dir,
+    activeGrants: async () => new Set((await store.listGrants()).filter(grant => !grant.revoked).map(grant => grant.id)),
+    channel: async roomId => {
+      const channel = (await client.status()).channels?.find(item => item.roomId === roomId);
+      return channel ? { name: channel.channel, you: channel.you, mode: channel.listeningMode } : null;
+    } });
+  const server = createMcpHttpServer({ port, publicUrl: origin.origin, tools, oauth, events });
   try {
     const bound = await server.listen().catch(() => null);
     if (bound === null) { process.stderr.write(`khala: cannot listen on 127.0.0.1:${port}\n`); return 1; }
@@ -169,6 +180,7 @@ async function runMcpHttp(argv: readonly string[], deps: { createClient: ClientF
     });
     return 0;
   } finally {
+    events.close();
     await server.close();
     await Promise.resolve().then(() => client.close()).catch(() => {});
   }
