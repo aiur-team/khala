@@ -229,7 +229,11 @@ export async function createDeviceLink({ client, crypto, crossSigning, signals, 
   }
 
   function asked(ask: LinkAsk): void {
-    if (settled.has(ask.id)) return;
+    if (settled.has(ask.id)) {
+      // The other device leaves the answer to this one, which won't give it: asking again hands it the prompt.
+      if (asking && deviceId < ask.deviceId) asking.repeat();
+      return;
+    }
     const repeated = lastAsk.get(ask.deviceId) === ask.id;
     lastAsk.set(ask.deviceId, ask.id);
     if (attempt) {
@@ -238,11 +242,13 @@ export async function createDeviceLink({ client, crypto, crossSigning, signals, 
       attempt.stop.abort();
       attempt = null;
     }
-    if (asking && deviceId > ask.deviceId) {
+    const yields = asking !== null && deviceId > ask.deviceId;
+    if (yields && !repeated) {
       // Both devices were tapped. Exactly one may go on, so they agree on which: the other one, given a request.
-      if (!repeated) asking.repeat();
+      asking?.repeat();
       return;
     }
+    // Still asking after that: the other one can't answer, so this one offers Approve too (#1518).
     // One prompt at a time. A third device asks again until its turn comes.
     if (prompt && prompt.deviceId !== ask.deviceId) return;
     const expiry = setTimeout(() => hidePrompt(ask.id), ASK_TTL_MS);
@@ -255,8 +261,8 @@ export async function createDeviceLink({ client, crypto, crossSigning, signals, 
     prompt = { id: ask.id, deviceId: ask.deviceId, approve: () => { void approveAsk(ask); }, expiry };
     void wouldUnlinkOthers(ask).catch(() => true).then(unlinksOthers => {
       if (prompt?.id !== ask.id) return;
-      // Tapping both devices is a yes on both, unless that yes would unlink others.
-      if (asking && !unlinksOthers) approve();
+      // Tapping both devices is a yes on both, unless that yes would unlink others or could cross the other one's.
+      if (asking && !unlinksOthers && !yields) approve();
       else set({ kind: 'incoming', from: ask.deviceKind, unlinksOthers });
     });
   }

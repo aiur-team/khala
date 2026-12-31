@@ -180,6 +180,34 @@ it.each([['ONE', 'TWO'], ['TWO', 'ONE']])('sends one request when both devices w
   expect(pages.map(page => page.kind())).toEqual(['linked', 'linked']);
 });
 
+it('offers Approve on the other device when the one that should answer said “Not mine” before it was tapped (#1518)', async () => {
+  const { open, requests } = account();
+  const one = await open('ONE'), two = await open('TWO');
+  two.link.start();
+  await settle();
+  one.link.dismiss(); // “Not mine”
+  one.link.start();
+  await settle();
+  expect([one.kind(), two.kind()]).toEqual(['waiting', 'incoming']);
+  two.link.approve();
+  await compared(one, two);
+  expect(requests).toEqual([['TWO', 'ONE']]);
+  expect([one.kind(), two.kind()]).toEqual(['linked', 'linked']);
+});
+
+it('offers Approve on the other device when the one that should answer drops every request (#1518)', async () => {
+  const { open } = account();
+  const one = await open('ONE'), two = await open('TWO');
+  const emit = one.client.emit.bind(one.client);
+  one.client.emit = (event: string | symbol, ...args: unknown[]) => event !== ClientEvent.ReceivedToDeviceMessage && emit(event, ...args);
+  for (const page of [one, two]) page.link.start();
+  await vi.advanceTimersByTimeAsync(15_000);
+  expect([one.kind(), two.kind()]).toEqual(['waiting', 'incoming']);
+  two.link.approve();
+  await compared(one, two);
+  expect([one.kind(), two.kind()]).toEqual(['linked', 'linked']);
+});
+
 it('makes sure it can receive the answer, at once and each time it asks again', async () => {
   const phone = await account().open('PHONE');
   expect(phone.refresh).not.toHaveBeenCalled();
@@ -235,6 +263,8 @@ it('shows one request at a time when two devices ask', async () => {
   one.link.start();
   await vi.advanceTimersByTimeAsync(40_000);
   expect(laptop.shown).toEqual(['incoming', 'idle', 'incoming']);
+  two.link.dismiss(); // “Not mine”, for the request from ONE
+  expect(two.kind()).toBe('waiting');
   two.link.dismiss();
   await vi.advanceTimersByTimeAsync(15_000);
   expect(laptop.shown).toEqual(['incoming', 'idle', 'incoming', 'idle', 'incoming']);
