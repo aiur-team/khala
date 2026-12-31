@@ -74,7 +74,7 @@ export function homeserverUnreachable(homeserver: string, error: unknown): Khala
   }
   return new KhalaClientError('homeserver_unreachable', 'homeserver_unreachable', { detail: origin, ...(osCode ? { osCode } : {}),
     // khala-terminology-allow: "chats" names ChatGPT's and claude.ai's own conversations, not a Khala channel.
-    remedy: `This environment cannot reach ${origin}. Allow that host in the sandbox's network policy (Claude Code on the web: Network access Custom, add khala.aiur.team and matrix.khala.aiur.team). ChatGPT and claude.ai chats cannot connect this way; ask your user to add the remote Khala MCP as a connector (packages/agent/docs/install-chatgpt.md, install-claude-ai.md).` });
+    remedy: `This environment cannot reach ${origin}. Allow that host in the sandbox's network policy (Claude Code on the web: Network access Custom, add khala.aiur.team and matrix.khala.aiur.team). If a ChatGPT Dot or claude.ai session cannot reach the homeserver, ask your user to add the remote Khala MCP as a connector (packages/agent/docs/install-chatgpt.md, install-claude-ai.md).` });
 }
 
 export async function requestJoin(input: { link: string; harness: HarnessId; label: string; sessionId?: string; rejoinSecret?: string; roomId?: string }, deps: FetchDeps = {}): Promise<AgentJoinCreated & { origin: string }> {

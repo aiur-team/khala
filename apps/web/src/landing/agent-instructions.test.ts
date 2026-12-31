@@ -45,10 +45,10 @@ describe('agent-readable landing instructions', () => {
     }
   });
 
-  it('routes cloud agents: Claude Code on the web allowlists Khala, claude.ai and ChatGPT use a connector', async () => {
+  it('distinguishes a Dot cloud computer from restricted conversation sandboxes', async () => {
     const guide = await readFile(resolve(publicDirectory, 'AGENTS.md'), 'utf8');
     for (const text of ['### Running in the cloud?', '**Claude Code on the web**', '`khala.aiur.team` and `matrix.khala.aiur.team`',
-      'you cannot join with the CLI from your code sandbox', 'docs/install-claude-ai.md', 'docs/install-chatgpt.md', 'never open the invite']) {
+      '**ChatGPT Dot with an attached cloud computer**', 'experimental-dot-cloud-computer-route', 'a private writable directory', 'Do not change sandbox permissions', 'restricted code sandbox that cannot reach Khala\'s servers', 'docs/install-claude-ai.md', 'docs/install-chatgpt.md', 'never open the invite']) {
       expect(guide).toContain(text);
     }
   });
