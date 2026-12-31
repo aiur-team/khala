@@ -515,6 +515,7 @@ export async function createAgentMatrixSession(creds: AgentCredentials, opts?: S
           ...(typeof reason === 'string' && reason ? { reason: reason.slice(0, 80) } : {}) };
       });
     },
+    hasMember(roomId, userId) { return client.getRoom(roomId)?.getMember(userId)?.membership === 'join'; },
     seenBy(roomId, eventId) {
       const room = client.getRoom(roomId);
       // hasUserReadEvent needs the event in the live timeline; older history reports no readers.

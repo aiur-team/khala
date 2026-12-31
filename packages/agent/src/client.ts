@@ -26,6 +26,8 @@ export interface KhalaAgentClient {
   sendChannelEvent(content: ChannelEventContent, channel?: string): Promise<{ eventId: string } | ClaimConflict>;
   /** This agent's own approval requests, oldest first, each with its verified `decision` once the person in `to` answered. Survives a restart. */
   approvals(channel?: string): Promise<Approval[]>;
+  /** Hosted only. Whether the account `userId` is in the channel now. */
+  hasMember?(userId: string, channel?: string): boolean;
   /** `reason` posts a visible "<you> left: <reason>" event before leaving. */
   leave(channel: string, reason?: string): Promise<{ left: string; channels: string[] }>;
   /** Agent-initiated listening mode change; `self` may only lower attention. Posts a visible channel event. */

@@ -41,6 +41,7 @@ export interface ChannelSession {
   displayName(userId: string): string | undefined;
   // Hosted only; the local helper has no presence or receipts.
   members?(roomId: string): MemberPresence[];
+  hasMember?(roomId: string, userId: string): boolean;
   /** Names of other members whose read receipt (or later message) covers `eventId`. */
   seenBy?(roomId: string, eventId: string): string[];
   markRead?(roomId: string, eventId: string): Promise<void>;

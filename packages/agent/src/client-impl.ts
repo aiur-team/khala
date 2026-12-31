@@ -1062,6 +1062,10 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         throw new KhalaClientError('send_failed');
       }
     },
+    hasMember(userId, channel) {
+      const { session, credentials } = requireSession(channel);
+      return session.hasMember?.(credentials.roomId, userId) === true;
+    },
     async approvals(channel) {
       await initialize();
       const { session, credentials, attempt } = requireSession(channel);
