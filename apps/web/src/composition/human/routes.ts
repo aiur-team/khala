@@ -91,11 +91,12 @@ export function createHumanRouteCodec(options: HumanRouteCodecOptions): HumanRou
     // `/channels` without an id is what remains when a channel link is trimmed; it opens the index.
     if ((parsed.pathname === roomsRoot || `${parsed.pathname}/` === roomsRoot) && parsed.search === '') return { kind: 'conversations', path: conversationsPath() };
     if (parsed.pathname === archivedPath() && parsed.search === '') return { kind: 'archived', path: archivedPath() };
+    // Chat apps add tracking parameters to links people share (ChatGPT adds
+    // `utm_source`), so confirm, join and channel links ignore extra parameters.
     if (parsed.pathname === `${base}/agent/confirm`) {
-      const keys = [...parsed.searchParams.keys()];
-      const joinId = parsed.searchParams.get('joinId');
-      if (keys.length !== 1 || keys[0] !== 'joinId' || !joinId || !/^[A-Za-z0-9_-]{1,128}$/.test(joinId)) return notFound(requestedPath);
-      return { kind: 'agent_confirm', path: requestedPath, joinId };
+      const [joinId, ...rest] = parsed.searchParams.getAll('joinId');
+      if (rest.length > 0 || !joinId || !/^[A-Za-z0-9_-]{1,128}$/.test(joinId)) return notFound(requestedPath);
+      return { kind: 'agent_confirm', path: agentConfirmPath(joinId), joinId };
     }
     if (parsed.pathname === joinRoot) {
       const decoded = parseJoinLocation(parsed.href);
@@ -108,7 +109,7 @@ export function createHumanRouteCodec(options: HumanRouteCodecOptions): HumanRou
     }
     // Canonical share links from the control invitation service use the
     // `/join/<inviteRef>` path form; both forms resolve to the same join route.
-    if (parsed.pathname.startsWith(`${joinRoot}/`) && !parsed.search) {
+    if (parsed.pathname.startsWith(`${joinRoot}/`) && !parsed.searchParams.has('invite')) {
       const encoded = parsed.pathname.slice(joinRoot.length + 1);
       if (!encoded || encoded.includes('/')) return notFound(requestedPath);
       try {
@@ -118,7 +119,7 @@ export function createHumanRouteCodec(options: HumanRouteCodecOptions): HumanRou
         return notFound(requestedPath);
       }
     }
-    if (parsed.pathname.startsWith(roomsRoot) && !parsed.search) {
+    if (parsed.pathname.startsWith(roomsRoot)) {
       const encoded = parsed.pathname.slice(roomsRoot.length);
       if (!encoded || encoded.includes('/')) return notFound(requestedPath);
       let raw: string;
