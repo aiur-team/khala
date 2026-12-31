@@ -20,7 +20,7 @@ function subscribeActiveDeviceLink(listener: () => void): () => void {
 }
 const useActiveDeviceLink = () => useSyncExternalStore(subscribeActiveDeviceLink, readActiveDeviceLink, readActiveDeviceLink);
 
-/** Starts linking from the channel list or from a channel's notice. */
+/** Starts linking from the channel list. */
 export function linkDevice(): void {
   if (activeDeviceLink) activeDeviceLink.start();
   else startRequestedBeforeReady = true;

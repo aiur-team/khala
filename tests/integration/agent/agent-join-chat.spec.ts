@@ -144,7 +144,6 @@ test('a real MCP agent chats and restores two channel inboxes without tool calls
     const unverified = 'Alice\'s browser device is not verified, so it cannot share earlier messages. Run once on a fresh stack '
       + `to seed ${historyOwnerProfile(environment.environmentId)}, or delete a stale one.`;
     await expect.poll(async () => {
-      if (await alice.getByText(/Earlier messages weren't shared with/u).isVisible()) throw new Error(unverified);
       const read = await agent.call('read', { limit: 30 });
       const messages = read.structuredContent.messages as InboxEntry[] | undefined;
       return (messages ?? []).map(message => message.body).filter(body => history.includes(body));

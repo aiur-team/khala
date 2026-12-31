@@ -658,8 +658,7 @@ describe('browser cross-signing and shared history', () => {
     const settle = () => new Promise(resolve => setTimeout(resolve, 0));
     it('shares with an agent this user invites, once', async () => {
       const { emitter, client, crypto } = setup([]);
-      const onUnshared = vi.fn();
-      const stop = shareHistoryWithAddedAgents(client, crypto, () => 2000, onUnshared);
+      const stop = shareHistoryWithAddedAgents(client, crypto, () => 2000);
       const invited = member(agent, 'invite', '@me:test', 1000);
       emitter.emit(RoomMemberEvent.Membership, {}, invited);
       emitter.emit(RoomMemberEvent.Membership, {}, invited);
@@ -667,7 +666,6 @@ describe('browser cross-signing and shared history', () => {
       emitter.emit(RoomMemberEvent.Membership, {}, invited);
       await settle();
       expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledExactlyOnceWith('!room:test', agent);
-      expect(onUnshared).not.toHaveBeenCalled();
       stop();
       expect(emitter.listenerCount(RoomMemberEvent.Membership)).toBe(0);
       expect(emitter.listenerCount(CryptoEvent.UserTrustStatusChanged)).toBe(0);
@@ -678,20 +676,17 @@ describe('browser cross-signing and shared history', () => {
       await settle();
       expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledExactlyOnceWith('!room:test', agent);
     });
-    it('reports, not shares, from an unverified device, then shares once device approval verifies it', async () => {
+    it('waits on an unverified device, then shares once device approval verifies it', async () => {
       const added = { ...member(agent, 'invite', '@me:test', 1000), name: 'Claude · Kevin' };
       const { emitter, client, crypto, status } = setup([], false);
-      const onUnshared = vi.fn();
-      shareHistoryWithAddedAgents(client, crypto, () => 2000, onUnshared);
+      shareHistoryWithAddedAgents(client, crypto, () => 2000);
       emitter.emit(RoomMemberEvent.Membership, {}, added);
       await settle();
       expect(crypto.shareRoomHistoryWithUser).not.toHaveBeenCalled();
-      expect(onUnshared).toHaveBeenLastCalledWith([{ roomId: '!room:test', userId: agent, name: 'Claude' }]);
       // Not marked shared: a repeat membership event checks again rather than skipping.
       emitter.emit(RoomMemberEvent.Membership, {}, added);
       await settle();
       expect(crypto.getUserVerificationStatus).toHaveBeenCalledTimes(2);
-      expect(onUnshared).toHaveBeenCalledOnce();
       // Another user's trust change is not this device's approval.
       emitter.emit(CryptoEvent.UserTrustStatusChanged, '@other:test', { isVerified: () => true });
       await settle();
@@ -700,7 +695,6 @@ describe('browser cross-signing and shared history', () => {
       emitter.emit(CryptoEvent.UserTrustStatusChanged, '@me:test', { isVerified: () => true });
       await settle();
       expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledExactlyOnceWith('!room:test', agent);
-      expect(onUnshared).toHaveBeenLastCalledWith([]);
       emitter.emit(CryptoEvent.UserTrustStatusChanged, '@me:test', { isVerified: () => true });
       await settle();
       expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledOnce();
@@ -903,7 +897,7 @@ describe('device rotation (#1416)', () => {
     vi.spyOn(event, 'getClaimedEd25519Key').mockReturnValue(key);
     return event;
   };
-  async function project(shieldReason: EventShieldReason | null) {
+  async function project(shieldReason: EventShieldReason | null, extra: readonly MatrixEvent[] = []) {
     const decoded = decodeContentLimits({ maxBodyBytes: 32_768, maxDisplayNameBytes: 255, maxRoomTitleBytes: 255 });
     if (!decoded.ok) throw new Error('limits');
     const roomId = '!room:example.test' as RoomId;
@@ -919,12 +913,17 @@ describe('device rotation (#1416)', () => {
     const substrate = new MatrixSubstrate({ active: { client, generation: 1, principal: { verifiedEmail: 'o@example.test' } } } as never,
       decoded.value, { resolve: vi.fn(async () => new Map([[agent, participant]])) });
     return (substrate as unknown as { events: (events: readonly MatrixEvent[], roomId: RoomId) => Promise<readonly { kind: string; authorDeviceId?: string }[]> })
-      .events([message('$old', 'KH_AGENT_OLD', 'old-key'), message('$new', 'KH_AGENT_NEW', 'new-key')], roomId);
+      .events([message('$old', 'KH_AGENT_OLD', 'old-key'), message('$new', 'KH_AGENT_NEW', 'new-key'), ...extra], roomId);
   }
 
   it('keeps projecting a channel whose earlier messages came from a since-deleted agent device', async () => {
     const events = await project(EventShieldReason.UNKNOWN_DEVICE);
     expect(events.map(event => [event.kind, event.authorDeviceId])).toEqual([['message', 'KH_AGENT_OLD'], ['message', 'KH_AGENT_NEW']]);
+  });
+
+  it("leaves out the SDK's local copy of a message being sent, which the timeline already shows as pending", async () => {
+    const events = await project(EventShieldReason.UNKNOWN_DEVICE, [message('~!room:example.test:txn_1', 'KH_AGENT_NEW', 'new-key')]);
+    expect(events).toHaveLength(2);
   });
 
   it('shows a placeholder, not a failed page, when the SDK reports a sender mismatch', async () => {
