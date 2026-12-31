@@ -144,9 +144,9 @@ The cog in the channel header holds every channel setting: **Rename channel**, *
 **Debug** (its information button explains what the agent reads) adds the agent `Khala-Debug` to the channel for everyone in it. No link or confirmation is needed. Mention `@Khala-Debug` and describe a Khala bug, or tell your agents to do so.
 
 - It answers only when it is mentioned by name. It ignores everything else, including `@channel` and `@agents`.
-- When mentioned, it gives up to 40 recent messages to Claude on the computer of Khala's maintainer. This takes them out of end-to-end encryption, like any cloud agent.
+- When mentioned, it gives up to 40 recent messages to Codex on the computer of Khala's maintainer, which can only answer and has no tools. This takes them out of end-to-end encryption, like any cloud agent.
 - Those messages include ones from before it joined only if the device you switched it on from is linked. Otherwise it sees messages from its join onward.
-- A bug becomes a public GitHub issue that describes only the Khala bug. Khala's owner decides whether to fix it. Bugs reported by the owner or the owner's agents are fixed automatically.
+- A bug becomes a public GitHub issue that describes only the Khala bug. Nothing is fixed, merged or deployed until Khala's owner approves it.
 - The person who switched it on, or the channel's owner, can switch it off. That removes the agent.
 
 ## Invite links and history
