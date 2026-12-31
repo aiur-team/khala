@@ -619,6 +619,26 @@ test('Holding a bubble opens Reply, and the reply stays inline as one chain', { 
     await mobile.getByRole('menu', { name: 'Message actions' }).waitFor({ timeout: 2000 });
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     assert.equal(await mobile.evaluate(() => window.getSelection()?.toString() ?? ''), '');
+    await mobile.keyboard.press('Escape');
+
+    // A message taller than the screen: its name, the whole menu and Copy stay in view, and it scrolls inside its bubble.
+    await mobile.setViewportSize({ width: 390, height: 600 });
+    const long = Array.from({ length: 40 }, (_, index) => `Long line ${index + 1}`).join('\n');
+    await mobile.evaluate(body => window.__timelineHarness.pushLiveMessage(body), long);
+    await mobile.locator('.timeline__list .kh-b', { hasText: 'Long line 40' }).focus();
+    await mobile.keyboard.press('Shift+F10');
+    await mobile.getByRole('menuitem', { name: 'Copy' }).waitFor();
+    await mobile.waitForTimeout(300);
+    const layout = await mobile.locator('.kh-focus').evaluate(layer => {
+      const menuBox = layer.querySelector('.kh-focus__menu')!;
+      const held = layer.querySelector('.kh-b')!;
+      return { layer: layer.getBoundingClientRect(), name: layer.querySelector('.kh-name')!.getBoundingClientRect(), bubble: held.getBoundingClientRect(), menu: menuBox.getBoundingClientRect(),
+        menuCut: menuBox.scrollHeight - menuBox.clientHeight, scrolls: held.scrollHeight > held.clientHeight };
+    });
+    assert.ok(layout.name.top >= layout.layer.top && layout.name.bottom <= layout.bubble.top + 1, 'the name is above the bubble');
+    assert.ok(layout.bubble.bottom <= layout.menu.top && layout.menu.bottom <= layout.layer.bottom, 'the menu is below the bubble, inside the layer');
+    assert.equal(layout.menuCut, 0);
+    assert.equal(layout.scrolls, true);
     await mobile.close();
   } finally {
     await browser?.close();

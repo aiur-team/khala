@@ -181,15 +181,18 @@
 @media (pointer: coarse) { .kh-b { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; } }
 
 /* The focus layer: the held bubble (menu) or the reply thread over a blurred, dimmed timeline. */
-.kh-focus { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; justify-content: flex-end; gap: .5rem; padding: .75rem; }
+.kh-focus { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; justify-content: flex-end; gap: .5rem; padding: .75rem; container-type: size; }
 .kh-focus[data-mode="menu"] { justify-content: center; }
 .kh-focus__scrim { position: absolute; inset: 0; border: 0; padding: 0; background: rgb(0 0 0 / .35); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); cursor: default; }
 .kh-focus > :not(.kh-focus__scrim) { position: relative; }
+/* A long message scrolls inside its own bubble, so its name stays in view and the menu below keeps its full height. */
+.kh-focus .kh-b { max-height: max(5rem, 45cqh); overflow-y: auto; overscroll-behavior: contain; }
+.kh-focus[data-mode="menu"] .kh-b { max-height: max(4rem, calc(100cqh - 12rem)); }
 .kh-focus__chain { flex: 0 1 auto; max-height: 100%; background: transparent; padding: 0; }
 .kh-focus__title { display: flex; align-items: center; justify-content: space-between; margin: 0; font-size: .78rem; font-weight: 600; color: var(--fg); }
 .kh-focus[data-mode="menu"] .kh-b { animation: kh-lift .18s ease-out both; }
-@keyframes kh-lift { from { transform: scale(1); } to { transform: scale(1.03); } }
-.kh-focus__menu { align-self: center; display: flex; flex-direction: column; min-width: 12rem; overflow: hidden; border-radius: 12px;
+@keyframes kh-lift { from { transform: scale(.97); } to { transform: none; } }
+.kh-focus__menu { flex: none; align-self: center; display: flex; flex-direction: column; min-width: 12rem; overflow: hidden; border-radius: 12px;
   background: var(--surface-2); box-shadow: 0 10px 30px rgb(0 0 0 / .35); }
 .kh-focus__menu button { padding: .7rem 1rem; font: inherit; text-align: left; color: var(--fg); background: none; border: 0; cursor: pointer; }
 .kh-focus__menu button + button { border-top: 1px solid var(--line); }
