@@ -88,6 +88,8 @@ export function createHumanRouteCodec(options: HumanRouteCodecOptions): HumanRou
     if (parsed.origin !== origin || parsed.username || parsed.password) return notFound(requestedPath);
     if (parsed.pathname === createPath() && parsed.search === '') return { kind: 'conversations', path: createPath() };
     if (parsed.pathname === conversationsPath() && parsed.search === '') return { kind: 'conversations', path: conversationsPath() };
+    // `/channels` without an id is what remains when a channel link is trimmed; it opens the index.
+    if ((parsed.pathname === roomsRoot || `${parsed.pathname}/` === roomsRoot) && parsed.search === '') return { kind: 'conversations', path: conversationsPath() };
     if (parsed.pathname === archivedPath() && parsed.search === '') return { kind: 'archived', path: archivedPath() };
     if (parsed.pathname === `${base}/agent/confirm`) {
       const keys = [...parsed.searchParams.keys()];

@@ -16,6 +16,14 @@ describe('createHumanRouteCodec', () => {
     expect(codec.parse('/channels/room_1')).toEqual({ kind: 'channel', path: '/channels/room_1', roomId: 'room_1' });
   });
 
+  test('opens the index at the bare channels path', () => {
+    expect(codec.parse('/channels')).toEqual({ kind: 'conversations', path: '/conversations' });
+    expect(codec.parse('/channels/')).toEqual({ kind: 'conversations', path: '/conversations' });
+    expect(codec.parse('/channels?x=1')).toEqual({ kind: 'not_found', path: '/channels?x=1' });
+    const based = createHumanRouteCodec({ origin: 'https://preview.example', basePath: '/khala' });
+    expect(based.parse('/khala/channels')).toEqual({ kind: 'conversations', path: '/khala/conversations' });
+  });
+
   test.each(['/channels/room_1/tools', '/channel-requests', '/channel-requests/careq_ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq'])('rejects removed route %s', path => {
     expect(codec.parse(path)).toEqual({ kind: 'not_found', path });
   });

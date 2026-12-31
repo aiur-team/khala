@@ -57,7 +57,7 @@ index; only the `+` action opens channel creation.
 ## Routes and entry
 
 The site root `/` belongs to the public landing page (`netlify.toml`), so the
-application routes live below it: `/new` opens the signed-in index, `/join?invite=…`
+application routes live below it: `/new` and `/channels` open the signed-in index, `/join?invite=…`
 admits a shared link, `/agent/confirm?joinId=…` confirms an agent request, `/channels/<id>` opens a channel, and
 `/channels/<id>/tools` remains a direct link for recipient review. The SPA entry reads
 an optional `?mount=hosted-content` parameter to boot in host-content mode,
