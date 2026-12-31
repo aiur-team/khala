@@ -107,3 +107,30 @@ it('stands down when a newer session in the folder claims the agent, and says it
     await vi.waitFor(async () => expect(JSON.parse(await fs.readFile(path.join(files.dir, 'released.json'), 'utf8'))).toMatchObject({ pid: process.pid }));
   } finally { newer.kill(); await client.close(); }
 });
+
+it('leaves the agent with a newer live session when an older one restarts its server, until it calls join', async () => {
+  const env = envFor('session-a');
+  const agentId = (await resolveSession('claude', undefined, env))!.sessionId;
+  const files = sessionFiles('claude', agentId, env);
+  await ensureStateDir(files.dir);
+  // Started after this test process, as a newer Claude and its MCP server would be.
+  const newer = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  let info: Awaited<ReturnType<typeof readProcess>> = null;
+  await vi.waitFor(async () => { info = await readProcess(newer.pid!); expect(info).not.toBeNull(); });
+  if (!/^\d+$/u.test(info!.startTime)) { newer.kill(); return; } // Start times are only comparable on Linux.
+  const proc = { pid: newer.pid!, startTime: info!.startTime };
+  await writeJsonAtomic(path.join(files.dir, 'owner.json'), { ...proc, harness: proc });
+  await writeJsonAtomic(path.join(files.dir, 'released.json'), proc);
+  const owner = async () => (JSON.parse(await fs.readFile(path.join(files.dir, 'owner.json'), 'utf8')) as { pid: number }).pid;
+  const session = fakeSession(), start = vi.fn(async () => session);
+  const client = createRealClientFactory(env, { supersedePollMs: 20,
+    createClient: options => createKhalaAgentClient({ ...options, env, joinApi: joinApi(), startSession: start }) })({ harness: 'claude', sessionId: agentId });
+  try {
+    await expect(client.status()).rejects.toMatchObject({ message: 'superseded', extra: { remedy: expect.stringContaining('join') } });
+    expect(await owner()).toBe(newer.pid);
+    expect(start).not.toHaveBeenCalled();
+    await expect(client.join('http://127.0.0.1:47830/join/abcdefgh', 'Claude')).resolves.toMatchObject({ state: 'connected' });
+    expect(await owner()).toBe(process.pid);
+    await expect(client.status()).resolves.toMatchObject({ state: 'connected' });
+  } finally { newer.kill(); await client.close(); }
+});
