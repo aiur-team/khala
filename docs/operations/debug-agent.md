@@ -38,6 +38,7 @@ After=network-online.target
 WorkingDirectory=/path/to/khala-checkout/packages/agent
 ExecStart=/path/to/node --conditions=khala-source --import tsx src/debug/host.ts
 Environment=PATH=/path/to/node/bin:/home/<user>/.local/bin:/usr/bin
+EnvironmentFile=-%h/.config/khala/debug-host.env
 Restart=always
 RestartSec=10
 
@@ -45,6 +46,12 @@ RestartSec=10
 WantedBy=default.target
 ```
 
-To update it, check out the new `main`, run `pnpm install --frozen-lockfile` and restart the unit. Channels survive a restart, and the homeserver keeps summonses that arrive while it is down (their grants expire after 10 minutes).
+### Claude login
+
+An ordinary Claude sign-in ends after a while, and the agent then says it cannot look right now. Run `claude setup-token`, save the token in `~/.config/khala/debug-host.env` as one line, `CLAUDE_CODE_OAUTH_TOKEN=<token>`, run `chmod 600` on that file, and restart the unit.
+
+### Updates
+
+To update the service, check out the new `main`, run `pnpm install --frozen-lockfile` and restart the unit. Channels survive a restart, and the homeserver keeps summonses that arrive while it is down (their grants expire after 10 minutes).
 
 Logs (`journalctl --user -u khala-debug`) contain event names and errors, never message text.
