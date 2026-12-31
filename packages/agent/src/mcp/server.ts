@@ -1,6 +1,7 @@
 import type { Readable, Writable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { KHALA_AGENT_VERSION } from '../version';
+import { EventsError } from './events';
 import type { ToolRegistry } from './registry';
 import { JSON_RPC_VERSION, failure, hasOnly, plainObject, success, toolError, type JsonRpcId, type JsonRpcResponse } from './tool';
 
@@ -20,12 +21,15 @@ export type McpMessageContext = Readonly<{
   serverInfo?: Readonly<{ name: string; version: string }> | undefined;
   /** Ignore unknown `initialize` params keys. HTTP only; stdio stays strict. */
   lenientInitialize?: boolean | undefined;
+  /** MCP Events (`events/*`), HTTP only: a stdio agent is woken by its own harness. */
+  events?: ((method: string, params: unknown) => Promise<unknown>) | undefined;
 }>;
 
 type ServerContext = Readonly<{
   tools: ToolRegistry;
   serverInfo: Readonly<{ name: string; version: string }>;
   lenientInitialize: boolean;
+  events: McpMessageContext['events'];
 }>;
 
 /**
@@ -122,6 +126,7 @@ export async function handleMcpMessage(message: unknown, context: McpMessageCont
     tools: context.tools,
     serverInfo: context.serverInfo ?? { name: 'khala', version: KHALA_AGENT_VERSION },
     lenientInitialize: context.lenientInitialize === true,
+    events: context.events,
   }, notification);
   return notification ? undefined : response;
 }
@@ -147,7 +152,7 @@ async function handleMessage(
       if (!validInitializeParams(params, context.lenientInitialize)) return failure(id, -32602, 'Invalid params');
       return success(id, {
         protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: { tools: { listChanged: false } },
+        capabilities: { tools: { listChanged: false }, ...(context.events ? { events: {} } : {}) },
         serverInfo: context.serverInfo,
       });
     case 'ping':
@@ -159,7 +164,14 @@ async function handleMessage(
     case 'tools/call':
       return callTool(id, params, meta, context, notification);
     default:
+      if (context.events && message.method.startsWith('events/')) return callEvents(id, message.method, params, context.events);
       return failure(id, -32601, 'Method not found');
+  }
+}
+
+async function callEvents(id: JsonRpcId, method: string, params: unknown, events: NonNullable<McpMessageContext['events']>): Promise<JsonRpcResponse> {
+  try { return success(id, await events(method, params)); } catch (error) {
+    return error instanceof EventsError ? failure(id, error.code, error.message, error.data) : failure(id, -32603, 'Internal error');
   }
 }
 

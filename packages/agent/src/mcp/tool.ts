@@ -6,7 +6,7 @@ export type JsonRpcResponse = Readonly<{
   jsonrpc: typeof JSON_RPC_VERSION;
   id: JsonRpcId;
   result?: unknown;
-  error?: Readonly<{ code: number; message: string }>;
+  error?: Readonly<{ code: number; message: string; data?: unknown }>;
 }>;
 
 export type McpToolDefinition = Readonly<{
@@ -34,8 +34,8 @@ export function success(id: JsonRpcId, result: unknown): JsonRpcResponse {
   return { jsonrpc: JSON_RPC_VERSION, id, result };
 }
 
-export function failure(id: JsonRpcId, code: number, message: string): JsonRpcResponse {
-  return { jsonrpc: JSON_RPC_VERSION, id, error: { code, message } };
+export function failure(id: JsonRpcId, code: number, message: string, data?: unknown): JsonRpcResponse {
+  return { jsonrpc: JSON_RPC_VERSION, id, error: { code, message, ...(data === undefined ? {} : { data }) } };
 }
 
 export function hasOnly(value: Record<string, unknown>, allowed: readonly string[]): boolean {
