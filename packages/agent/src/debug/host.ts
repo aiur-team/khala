@@ -11,7 +11,7 @@ import path from 'node:path';
 import { Writable } from 'node:stream';
 import { promisify } from 'node:util';
 import { AGENT_JOIN_PATH } from '@khala/contracts/m1/agent-join';
-import { DEBUG_AGENT_NAME, DEBUG_GRANT_HEADER, DEBUG_HARNESS, DEBUG_JOIN_EVENT } from '@khala/contracts/m1/harness';
+import { DEBUG_AGENT_NAME, DEBUG_GRANT_HEADER, DEBUG_HARNESS, DEBUG_HOST_LOCALPART, DEBUG_JOIN_EVENT } from '@khala/contracts/m1/harness';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import { createKhalaAgentClient } from '../client-impl';
 import { parseChannelLink } from '../join';
@@ -20,7 +20,9 @@ import { createHourlyLimit, isKhalaOwner, isPinged, readTriage, TRIAGE_SCHEMA, w
 
 type Config = Readonly<{
   /** Khala's app origin; a summons for any other origin is ignored. */
-  origin: string; homeserver: string; accessToken: string;
+  origin: string; homeserver: string;
+  /** The same value as control's `KHALA_DEBUG_HOST_PASSWORD`. */
+  password: string;
   /** Matrix user ids of Khala's owners: their bugs, and their agents', are fixed without asking. */
   owners: readonly string[];
   /** GitHub repository, its checkout, and the todo app's checkout. */
@@ -213,15 +215,27 @@ async function tend(): Promise<void> {
   }
 }
 
+/** Control creates the account at the first summons, so until then this fails and `listen` retries. */
+async function login(): Promise<string> {
+  const response = await fetch(new URL('/_matrix/client/v3/login', config.homeserver), { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ type: 'm.login.password', identifier: { type: 'm.id.user', user: DEBUG_HOST_LOCALPART }, password: config.password, device_id: DEBUG_HOST_LOCALPART }),
+    signal: AbortSignal.timeout(60_000) });
+  if (!response.ok) throw new Error(`login_${response.status}`);
+  return (await response.json() as { access_token: string }).access_token;
+}
+
 /** Long-polls only the to-device queue, which the homeserver keeps while this service is down. */
 async function listen(): Promise<never> {
   let since = await fs.readFile(cursorFile, 'utf8').then(text => (JSON.parse(text) as { since: string }).since, () => undefined);
   const filter = JSON.stringify({ room: { rooms: [] }, presence: { types: [] }, account_data: { types: [] } });
+  let accessToken: string | undefined;
   for (;;) {
     try {
+      accessToken ??= await login();
       const url = new URL('/_matrix/client/v3/sync', config.homeserver);
       url.search = new URLSearchParams({ filter, timeout: '30000', ...(since ? { since } : {}) }).toString();
-      const response = await fetch(url, { headers: { authorization: `Bearer ${config.accessToken}` }, signal: AbortSignal.timeout(60_000) });
+      const response = await fetch(url, { headers: { authorization: `Bearer ${accessToken}` }, signal: AbortSignal.timeout(60_000) });
+      if (response.status === 401) accessToken = undefined;
       if (!response.ok) throw new Error(`sync_${response.status}`);
       const body = await response.json() as { next_batch: string; to_device?: { events?: { type?: string; content?: Record<string, unknown> }[] } };
       since = body.next_batch;

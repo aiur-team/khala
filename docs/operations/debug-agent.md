@@ -11,13 +11,15 @@ The owner approves someone else's bug by telling the agent `fix #<number>` in an
 
 ## Set up
 
-Create the account `khala-debug-host` on the homeserver (`register_new_matrix_user --no-admin`), log in once, and write `~/.config/khala/debug-host.json` with mode 600:
+Set `KHALA_DEBUG_HOST_PASSWORD` on the Netlify site to a long random value and deploy. Without it the switch reports that the agent could not be added. Control creates the account `khala-debug-host` with that password the first time someone switches Debug on.
+
+Write `~/.config/khala/debug-host.json` with mode 600:
 
 ```json
 {
   "origin": "https://khala.aiur.team",
   "homeserver": "https://<homeserver>",
-  "accessToken": "<access token of khala-debug-host>",
+  "password": "<the same password>",
   "owners": ["@khala_<encoded owner id>:<server>"],
   "repo": "aiur-team/khala",
   "checkout": "/path/to/khala",

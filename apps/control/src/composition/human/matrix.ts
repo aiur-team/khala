@@ -43,8 +43,8 @@ export type MatrixHumanOptions = Readonly<{
   registrationSharedSecret: string;
   registrationIngressToken?: string | null;
   passwordDerivationSecret: string;
-  /** Signs a Debug join for one link; without it Debug is unavailable. */
-  debugGrant?: (link: string) => string;
+  /** Signs a Debug join for one link, and the debug service's account password. Without it Debug is unavailable. */
+  debug?: Readonly<{ grant(link: string): string; hostPassword: string }>;
   store: ControlStore;
   fetch?: Fetch;
   timeoutMs?: number;
@@ -291,9 +291,9 @@ export function createMatrixHumanServices(options: MatrixHumanOptions): MatrixHu
     return response;
   }
 
-  async function exists(ownerId: OwnerId, call?: CallOptions): Promise<'found' | 'absent' | 'unavailable'> {
+  async function exists(userId: string, call?: CallOptions): Promise<'found' | 'absent' | 'unavailable'> {
     try {
-      const response = await request(`/_matrix/client/v3/profile/${encodeURIComponent(accountId(ownerId))}`, {}, call);
+      const response = await request(`/_matrix/client/v3/profile/${encodeURIComponent(userId)}`, {}, call);
       if (response.status === 200) return 'found';
       const value = await body(response);
       // Synapse's profile endpoint returns M_UNKNOWN for an unregistered user,
@@ -306,29 +306,29 @@ export function createMatrixHumanServices(options: MatrixHumanOptions): MatrixHu
     }
   }
 
-  async function register(ownerId: OwnerId, call?: CallOptions): Promise<'created' | 'unavailable' | 'outcome_unknown'> {
+  async function register(username: string, accountPassword: string, call?: CallOptions): Promise<'created' | 'unavailable' | 'outcome_unknown'> {
     try {
       const ingressHeaders = registrationIngressToken ? { 'X-Khala-Registration-Ingress': registrationIngressToken } : {};
       const nonceResponse = await request('/_synapse/admin/v1/register', { headers: { accept: 'application/json', ...ingressHeaders } }, call);
       const nonceBody = await body(nonceResponse);
       if (nonceResponse.status !== 200 || typeof nonceBody?.nonce !== 'string') return 'unavailable';
-      const username = ownerMatrixLocalpart(ownerId);
+      const userId = `@${username}:${serverName}`;
       const adminFlag = 'notadmin';
       const mac = createHmac('sha1', registrationSecret)
         .update(nonceBody.nonce).update('\0')
         .update(username).update('\0')
-        .update(password(ownerId)).update('\0')
+        .update(accountPassword).update('\0')
         .update(adminFlag)
         .digest('hex');
       const response = await request('/_synapse/admin/v1/register', {
         method: 'POST',
         headers: { accept: 'application/json', 'content-type': 'application/json', ...ingressHeaders },
-        body: JSON.stringify({ nonce: nonceBody.nonce, username, password: password(ownerId), admin: false, mac }),
+        body: JSON.stringify({ nonce: nonceBody.nonce, username, password: accountPassword, admin: false, mac }),
       }, call);
       const value = await body(response);
-      if (response.status === 200 && value?.user_id === accountId(ownerId)) return 'created';
+      if (response.status === 200 && value?.user_id === userId) return 'created';
       if (response.status === 400 && value?.errcode === 'M_USER_IN_USE') {
-        return await exists(ownerId, call) === 'found' ? 'created' : 'unavailable';
+        return await exists(userId, call) === 'found' ? 'created' : 'unavailable';
       }
       return response.status >= 500 ? 'outcome_unknown' : 'unavailable';
     } catch (error) {
@@ -336,6 +336,21 @@ export function createMatrixHumanServices(options: MatrixHumanOptions): MatrixHu
         ? 'unavailable'
         : 'outcome_unknown';
     }
+  }
+
+  const debugHostId = `@${DEBUG_HOST_LOCALPART}:${serverName}`;
+  let debugHostReady = false;
+  /** Creates the debug service's account, with the device it signs in as so that summonses wait for it there. */
+  async function ensureDebugHost(hostPassword: string): Promise<boolean> {
+    if (debugHostReady) return true;
+    const found = await exists(debugHostId);
+    if (found === 'absent') {
+      if (await register(DEBUG_HOST_LOCALPART, hostPassword) !== 'created') return false;
+      const response = await request('/_matrix/client/v3/login', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'm.login.password', identifier: { type: 'm.id.user', user: debugHostId }, password: hostPassword, device_id: DEBUG_HOST_LOCALPART }) });
+      if (!response.ok) return false;
+    }
+    return debugHostReady = found !== 'unavailable';
   }
 
   async function login(ownerId: OwnerId, deviceId: DeviceId, call?: CallOptions, diagnostic?: LocalParticipantDiagnostic): Promise<MatrixLogin | null> {
@@ -402,12 +417,12 @@ export function createMatrixHumanServices(options: MatrixHumanOptions): MatrixHu
 
   const directory: MessagingAccountDirectory = {
     async lookup(externalId, call) {
-      const result = await exists(externalId, call);
+      const result = await exists(accountId(externalId), call);
       if (result === 'found') return { kind: 'found', accountId: accountId(externalId) };
       return result === 'absent' ? { kind: 'absent' } : { kind: 'unavailable' };
     },
     async create(externalId, call) {
-      const result = await register(externalId, call);
+      const result = await register(ownerMatrixLocalpart(externalId), password(externalId), call);
       if (result === 'created') return { kind: 'created', accountId: accountId(externalId) };
       return { kind: result };
     },
@@ -779,10 +794,10 @@ export function createMatrixHumanServices(options: MatrixHumanOptions): MatrixHu
     },
     async summonDebugAgent(principal, link) {
       const session = await controlLogin(principal.ownerId);
-      if (!session || !options.debugGrant) return false;
+      if (!session || !options.debug || !await ensureDebugHost(options.debug.hostPassword)) return false;
       const response = await request(`/_matrix/client/v3/sendToDevice/${DEBUG_JOIN_EVENT}/${randomUUID()}`, { method: 'PUT',
         headers: { authorization: `Bearer ${session.accessToken}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ messages: { [`@${DEBUG_HOST_LOCALPART}:${serverName}`]: { '*': { link, grant: options.debugGrant(link) } } } }) });
+        body: JSON.stringify({ messages: { [debugHostId]: { '*': { link, grant: options.debug.grant(link) } } } }) });
       return response.ok;
     },
     async removeAgent(principal, roomId, userId) {

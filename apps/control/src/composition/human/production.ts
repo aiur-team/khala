@@ -115,7 +115,7 @@ export function createProductionHumanRuntimeLoader(dependencies: ProductionHuman
       registrationSharedSecret: env.matrixRegistrationSharedSecret,
       registrationIngressToken: env.matrixRegistrationIngressToken,
       passwordDerivationSecret: env.matrixPasswordDerivationSecret,
-      debugGrant: link => debugGrant(env.invitationHmacSecret, link, clock()),
+      ...(env.debugHostPassword ? { debug: { grant: link => debugGrant(env.invitationHmacSecret, link, clock()), hostPassword: env.debugHostPassword } } : {}),
       store,
       ...(dependencies.fetch ? { fetch: dependencies.fetch } : {}),
     });

@@ -1,32 +1,16 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 import { ownerMatrixUserId } from '../../../apps/control/src/composition/human/matrix-identity';
-import { DEBUG_HOST_LOCALPART } from '../../../packages/contracts/src/m1/harness';
 import { freshPage, readLiveHumanEnvironment, signIn } from '../human/fixtures';
 
 const agentPackage = fileURLToPath(new URL('../../../packages/agent', import.meta.url));
 const git = (...args: string[]) => execFileSync('git', args, { stdio: 'pipe', env: { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.test',
   GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.test' } });
-async function hostToken(homeserver: string): Promise<string> {
-  const state = JSON.parse(await readFile(path.join(path.dirname(process.env.KHALA_E2E_DISPOSABLE_ENV!), 'state.json'), 'utf8')) as
-    { synapsePort: number; secrets: { registrationSharedSecret: string } };
-  const register = `http://127.0.0.1:${state.synapsePort}/_synapse/admin/v1/register`;
-  const password = createHmac('sha256', state.secrets.registrationSharedSecret).update(DEBUG_HOST_LOCALPART).digest('hex');
-  const { nonce } = await (await fetch(register)).json() as { nonce: string };
-  const mac = createHmac('sha1', state.secrets.registrationSharedSecret).update(`${nonce}\0${DEBUG_HOST_LOCALPART}\0${password}\0notadmin`).digest('hex');
-  const headers = { 'content-type': 'application/json' };
-  // Fails harmlessly when an earlier run registered it.
-  await fetch(register, { method: 'POST', headers, body: JSON.stringify({ nonce, username: DEBUG_HOST_LOCALPART, password, admin: false, mac }) });
-  const login = await fetch(`${homeserver}/_matrix/client/v3/login`, { method: 'POST', headers, body: JSON.stringify({ type: 'm.login.password',
-    identifier: { type: 'm.id.user', user: DEBUG_HOST_LOCALPART }, password }) });
-  expect(login.ok).toBe(true);
-  return (await login.json() as { access_token: string }).access_token;
-}
 async function send(page: Page, text: string) {
   await page.getByLabel('Message', { exact: true }).fill(text);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
@@ -63,13 +47,13 @@ test('the Debug switch adds an agent that answers only a mention, files bugs and
     git('-C', checkout, 'commit', '-qm', 'start', '--allow-empty');
     git('-C', checkout, 'push', '-qu', 'origin', 'main');
   }
-  const accessToken = await hostToken(environment.homeserverOrigin);
   let host: ChildProcess | undefined;
   let hostLog = '';
   const startHost = async (owners: string[]) => {
     host?.kill();
     const config = path.join(home, 'config.json');
-    await writeFile(config, JSON.stringify({ origin: environment.appOrigin, homeserver: environment.homeserverOrigin, accessToken, owners,
+    await writeFile(config, JSON.stringify({ origin: environment.appOrigin, homeserver: environment.homeserverOrigin,
+      password: process.env.KHALA_E2E_DEBUG_HOST_PASSWORD, owners,
       repo: 'o/r', checkout: path.join(home, 'khala'), todo: path.join(home, 'todo') }));
     hostLog = '';
     host = spawn(process.execPath, ['--conditions=khala-source', '--import', 'tsx', 'src/debug/host.ts'], { cwd: agentPackage,
