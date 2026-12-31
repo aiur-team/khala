@@ -193,6 +193,7 @@ export type HistorySharer = Readonly<{
   getUserVerificationStatus(userId: string): Promise<{ isVerified(): boolean }>;
 }>;
 /** An agent this device could not hand earlier messages to, because the device is not verified yet. */
+export type UnsharedHistory = Readonly<{ roomId: string; userId: string; name: string }>;
 /** An agent accepts a key bundle only within 24 h of its join (matrix-js-sdk MAX_INVITE_ACCEPTANCE_MS_FOR_KEY_BUNDLE). */
 const HISTORY_SHARE_WINDOW_MS = 24 * 60 * 60_000;
 
@@ -200,25 +201,27 @@ const HISTORY_SHARE_WINDOW_MS = 24 * 60 * 60_000;
  * Hands this device's channel history to each agent this user added (MSC4268), since the control server's
  * invite carries no keys. Covers the live invite and, on a later load, a recent join stamped `com.khala.invited_by`.
  * The SDK silently sends nothing unless its own cross-signing identity verified this device (#1474), so an
- * unverified device waits and shares once device approval verifies it.
+ * unverified device reports those agents through `onUnshared` and shares once device approval verifies it.
  * Keys travel Olm-encrypted; the server sees ciphertext.
  */
 export function shareHistoryWithAddedAgents(client: Pick<MatrixClient, 'getRooms' | 'getUserId' | 'on' | 'off'>,
-  crypto: HistorySharer, now: () => number = Date.now): () => void {
+  crypto: HistorySharer, now: () => number = Date.now,
+  onUnshared: (agents: readonly UnsharedHistory[]) => void = () => undefined): () => void {
   const me = client.getUserId();
   const shared = new Set<string>(); // Shared, or a share in flight.
-  const unshared = new Map<string, Readonly<{ roomId: string; userId: string }>>();
-  const share = async (key: string, agent: Readonly<{ roomId: string; userId: string }>) => {
+  const unshared = new Map<string, UnsharedHistory>();
+  let stopped = false;
+  const share = async (key: string, agent: UnsharedHistory) => {
     shared.add(key);
     try {
       // The same check the SDK makes before it would otherwise return without sending.
       if (!(await crypto.getUserVerificationStatus(me!)).isVerified()) {
         shared.delete(key);
-        unshared.set(key, agent);
+        if (!stopped && !unshared.has(key)) { unshared.set(key, agent); onUnshared([...unshared.values()]); }
         return;
       }
       await crypto.shareRoomHistoryWithUser(agent.roomId, agent.userId);
-      unshared.delete(key);
+      if (unshared.delete(key) && !stopped) onUnshared([...unshared.values()]);
     } catch { shared.delete(key); }
   };
   const consider = (roomId: string, member: RoomMember) => {
@@ -228,7 +231,7 @@ export function shareHistoryWithAddedAgents(client: Pick<MatrixClient, 'getRooms
       : member.membership === 'join' && event.getContent()['com.khala.invited_by'] === me;
     const key = `${roomId}\0${member.userId}`;
     if (!addedByMe || shared.has(key)) return;
-    void share(key, { roomId, userId: member.userId });
+    void share(key, { roomId, userId: member.userId, name: senderLabel(conversationMember(member.userId, member.name)) });
   };
   for (const room of client.getRooms()) {
     if (room.getMyMembership() === 'join') for (const member of room.getMembers()) consider(room.roomId, member);
@@ -242,6 +245,7 @@ export function shareHistoryWithAddedAgents(client: Pick<MatrixClient, 'getRooms
   client.on(RoomMemberEvent.Membership, changed);
   client.on(CryptoEvent.UserTrustStatusChanged, trusted);
   return () => {
+    stopped = true;
     client.off(RoomMemberEvent.Membership, changed);
     client.off(CryptoEvent.UserTrustStatusChanged, trusted);
   };
@@ -618,8 +622,10 @@ class MatrixRuntime {
                 void ensureCrossSigning(crypto, session.userId,
                   AbortSignal.any([signal, crossSigningAbort.signal])).then(async result => {
                   if (crossSigningAbort.signal.aborted) return;
-                  const stop = shareHistoryWithAddedAgents(client, crypto as CryptoApi & HistorySharer);
-                  crossSigningAbort.signal.addEventListener('abort', stop, { once: true });
+                  const { setUnsharedHistory } = await import('./history-share-notice');
+                  if (crossSigningAbort.signal.aborted) return;
+                  const stop = shareHistoryWithAddedAgents(client, crypto as CryptoApi & HistorySharer, Date.now, setUnsharedHistory);
+                  crossSigningAbort.signal.addEventListener('abort', () => { stop(); setUnsharedHistory([]); }, { once: true });
                   const { showDeviceLink } = await import('./device-link');
                   const stopLink = showDeviceLink(await createDeviceLink({ client, crypto: crypto as CryptoApi & LinkCrypto, crossSigning: result,
                     signals: linkSignals, refresh: liveSync.refresh, replaceAccountKeys: () => accountKeys.replace(crypto, session.userId) }));

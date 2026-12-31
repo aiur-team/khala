@@ -669,7 +669,8 @@ describe('browser cross-signing and shared history', () => {
     const settle = () => new Promise(resolve => setTimeout(resolve, 0));
     it('shares with an agent this user invites, once', async () => {
       const { emitter, client, crypto } = setup([]);
-      const stop = shareHistoryWithAddedAgents(client, crypto, () => 2000);
+      const onUnshared = vi.fn();
+      const stop = shareHistoryWithAddedAgents(client, crypto, () => 2000, onUnshared);
       const invited = member(agent, 'invite', '@me:test', 1000);
       emitter.emit(RoomMemberEvent.Membership, {}, invited);
       emitter.emit(RoomMemberEvent.Membership, {}, invited);
@@ -677,6 +678,7 @@ describe('browser cross-signing and shared history', () => {
       emitter.emit(RoomMemberEvent.Membership, {}, invited);
       await settle();
       expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledExactlyOnceWith('!room:test', agent);
+      expect(onUnshared).not.toHaveBeenCalled();
       stop();
       expect(emitter.listenerCount(RoomMemberEvent.Membership)).toBe(0);
       expect(emitter.listenerCount(CryptoEvent.UserTrustStatusChanged)).toBe(0);
@@ -687,17 +689,20 @@ describe('browser cross-signing and shared history', () => {
       await settle();
       expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledExactlyOnceWith('!room:test', agent);
     });
-    it('waits on an unverified device, then shares once device approval verifies it', async () => {
+    it('reports, not shares, from an unverified device, then shares once device approval verifies it', async () => {
       const added = { ...member(agent, 'invite', '@me:test', 1000), name: 'Claude · Kevin' };
       const { emitter, client, crypto, status } = setup([], false);
-      shareHistoryWithAddedAgents(client, crypto, () => 2000);
+      const onUnshared = vi.fn();
+      shareHistoryWithAddedAgents(client, crypto, () => 2000, onUnshared);
       emitter.emit(RoomMemberEvent.Membership, {}, added);
       await settle();
       expect(crypto.shareRoomHistoryWithUser).not.toHaveBeenCalled();
+      expect(onUnshared).toHaveBeenLastCalledWith([{ roomId: '!room:test', userId: agent, name: 'Claude' }]);
       // Not marked shared: a repeat membership event checks again rather than skipping.
       emitter.emit(RoomMemberEvent.Membership, {}, added);
       await settle();
       expect(crypto.getUserVerificationStatus).toHaveBeenCalledTimes(2);
+      expect(onUnshared).toHaveBeenCalledOnce();
       // Another user's trust change is not this device's approval.
       emitter.emit(CryptoEvent.UserTrustStatusChanged, '@other:test', { isVerified: () => true });
       await settle();
@@ -706,6 +711,7 @@ describe('browser cross-signing and shared history', () => {
       emitter.emit(CryptoEvent.UserTrustStatusChanged, '@me:test', { isVerified: () => true });
       await settle();
       expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledExactlyOnceWith('!room:test', agent);
+      expect(onUnshared).toHaveBeenLastCalledWith([]);
       emitter.emit(CryptoEvent.UserTrustStatusChanged, '@me:test', { isVerified: () => true });
       await settle();
       expect(crypto.shareRoomHistoryWithUser).toHaveBeenCalledOnce();
