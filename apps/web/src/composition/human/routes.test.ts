@@ -66,13 +66,19 @@ describe('agent confirmation routes', () => {
   const codec = createHumanRouteCodec({ origin: 'https://khala.aiur.team', basePath: '/' });
   test('preserves the confirmation path and join identifier', () => {
     expect(codec.parse('/agent/confirm?joinId=j_7Qx2')).toEqual({ kind: 'agent_confirm', path: '/agent/confirm?joinId=j_7Qx2', joinId: 'j_7Qx2' });
-    expect(codec.parse('/agent/confirm?joinId=%6A1')).toEqual({ kind: 'agent_confirm', path: '/agent/confirm?joinId=%6A1', joinId: 'j1' });
+    expect(codec.parse('/agent/confirm?joinId=%6A1')).toEqual({ kind: 'agent_confirm', path: '/agent/confirm?joinId=j1', joinId: 'j1' });
     const based = createHumanRouteCodec({ origin: 'https://khala.aiur.team', basePath: '/khala' });
     expect(based.agentConfirmPath('j1')).toBe('/khala/agent/confirm?joinId=j1');
     expect(based.parse(based.agentConfirmPath('j1')).kind).toBe('agent_confirm');
   });
+  test('ignores tracking parameters that chat apps add to shared links', () => {
+    const tag = 'utm_source=chatgpt.com';
+    expect(codec.parse(`/agent/confirm?joinId=j1&${tag}`)).toEqual({ kind: 'agent_confirm', path: '/agent/confirm?joinId=j1', joinId: 'j1' });
+    expect(codec.parse(`/join/inv_abc?${tag}`)).toEqual({ kind: 'join', path: '/join?invite=inv_abc', inviteRef: 'inv_abc' });
+    expect(codec.parse(`${codec.roomPath('!room:khala.example')}?${tag}`)).toMatchObject({ kind: 'channel', roomId: '!room:khala.example' });
+  });
   test.each(['/agent/confirm', '/agent/confirm/j_7Qx2', '/agent/confirm?joinId=a&joinId=b',
-    '/agent/confirm?joinId=x&y=1', '/agent/confirm?joinId=%2F', '/agent/confirm?joinId=',
+    '/agent/confirm?joinId=%2F', '/agent/confirm?joinId=',
     `/agent/confirm?joinId=${'x'.repeat(129)}`, '/agent/confirm?joinId=a%20b',
     'https://other.example/agent/confirm?joinId=j1'])('rejects invalid confirmation link %s', path => {
     expect(codec.parse(path).kind).toBe('not_found');
