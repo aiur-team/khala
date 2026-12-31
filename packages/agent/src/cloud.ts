@@ -201,6 +201,10 @@ export function bridgeFailure(error: unknown, socket: string): Record<string, un
     return { ok: false, error: 'socket_path_too_long', ...(code ? { code } : {}), length,
       hint: 'The bridge socket path exceeds the unix socket limit. Set XDG_STATE_HOME to a shorter private directory.' };
   }
+  if (code === 'EPERM' || code === 'EACCES') {
+    return { ok: false, error: 'socket_permission_denied', code,
+      hint: 'This environment denied the local bridge connection. Use a supported MCP transport or an environment that permits the bridge; do not change sandbox permissions.' };
+  }
   return { ok: false, error: 'bridge_failed', ...(code ? { code } : {}) };
 }
 
@@ -226,7 +230,7 @@ export default async function main(argv: readonly string[], env: NodeJS.ProcessE
     const failure = bridgeFailure(error, socket);
     const last = (await fs.readFile(path.join(thread.dir, 'bridge.log'), 'utf8').catch(() => '')).trim().split('\n').at(-1);
     print({ error: 'bridge_unavailable', hint: `The Khala Cloud bridge did not start; see ${path.join(thread.dir, 'bridge.log')}.`,
-      ...(failure.error === 'socket_path_too_long' ? { reason: failure.error, remedy: failure.hint } : {}), ...(last ? { lastLog: redact(last) } : {}) });
+      ...(['socket_path_too_long', 'socket_permission_denied'].includes(String(failure.error)) ? { reason: failure.error, remedy: failure.hint } : {}), ...(last ? { lastLog: redact(last) } : {}) });
     return 1;
   }
 }

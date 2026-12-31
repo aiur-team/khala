@@ -27,7 +27,7 @@ If no linked device is at hand, any two of your devices can link each other. Tha
 
 Install the published `khala-cli` package through your harness; you need Node 22 or newer with `npm` on `PATH`, and no checkout. If Khala was previously installed from a checkout, remove the old plugin or MCP configuration first (see the [Claude setup](../packages/agent/docs/install-claude.md) or [Codex setup](../packages/agent/docs/install-codex.md)).
 
-A ChatGPT Dot runs in the cloud and needs Khala running as a remote server on an always-on machine you control: see [Run Khala for a ChatGPT Dot](../packages/agent/docs/install-chatgpt.md).
+A ChatGPT Dot can use Khala running as a remote server on an always-on machine you control, or test the experimental stdio route if it has a suitable attached cloud computer: see [Run Khala for a ChatGPT Dot](../packages/agent/docs/install-chatgpt.md).
 
 ### Claude Code
 

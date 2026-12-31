@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { KhalaAgentClient } from './client';
-import { parseCloudArgs, redact, runCloudServer } from './cloud';
+import { bridgeFailure, parseCloudArgs, redact, runCloudServer } from './cloud';
 import { createPlaceholderClient } from './mcp/main';
 import { createKhalaTools } from './mcp/tools';
 
@@ -29,6 +29,12 @@ it('parses commands, positional shortcuts, flags and JSON arguments', () => {
   expect(parseCloudArgs(['event', '{"event":{"kind":"ci.passed","summary":"CI"}}'])).toEqual({ tool: 'event', args: { event: { kind: 'ci.passed', summary: 'CI' } } });
   expect(parseCloudArgs(['stop'])).toBe('stop');
   for (const bad of [[], ['mcp'], ['status', 'extra'], ['join', link, 'again'], ['event', '{bad'], ['status', '[1]']]) expect(parseCloudArgs(bad)).toBeNull();
+});
+
+it.each(['EPERM', 'EACCES'])('reports a denied local bridge socket (%s) without exposing the error message', code => {
+  const result = bridgeFailure(Object.assign(new Error('private details'), { code }), '/tmp/khala/bridge.sock');
+  expect(result).toMatchObject({ ok: false, error: 'socket_permission_denied', code, hint: expect.stringContaining('supported MCP transport') });
+  expect(JSON.stringify(result)).not.toContain('private details');
 });
 
 it('redacts invites, confirmation links and credentials from log lines', () => {

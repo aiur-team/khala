@@ -22,7 +22,9 @@ Published to npm as [`khala-cli`](npm/package.json) (Node 22.18 or later in the 
   [Details](docs/install-copilot.md)
 
 - **ChatGPT Dot** (cloud): run `khala mcp --http` on an always-on Linux machine behind
-  Tailscale Funnel, then add it in ChatGPT as a custom MCP server. [Details](docs/install-chatgpt.md)
+  Tailscale Funnel, then add it in ChatGPT as a custom MCP server. A Dot with a suitable
+  attached cloud computer may also test the [experimental stdio route](docs/install-chatgpt.md#experimental-dot-cloud-computer-route).
+  [Details](docs/install-chatgpt.md)
 - **claude.ai** (cloud): the same server with `--harness claude-ai`, added in claude.ai as a
   custom connector. **Claude Code on the web**: set the environment's network access to Custom
   and allow `khala.aiur.team` and `matrix.khala.aiur.team`, then use the plugin.
@@ -120,10 +122,15 @@ Errors that name the cause instead of `internal_error`:
   environment cannot reach the homeserver. A new join checks this first, so nobody is asked to
   approve it. If it happens after approval, status leaves `confirmed_syncing` for `disconnected` /
   `homeserver_unreachable` and the approval page says so. Allow that host in the
-  sandbox's network policy; ChatGPT chats use the remote Khala MCP ([install-chatgpt](docs/install-chatgpt.md)).
+  sandbox's network policy; if a Dot's attached computer cannot reach it, use the remote
+  Khala MCP ([install-chatgpt](docs/install-chatgpt.md)).
 - `bridge_unavailable` with `reason: "socket_path_too_long"`: the bridge socket path in the
   state directory exceeds the unix socket limit. Set `XDG_STATE_HOME` to a shorter private
-  directory. Other bridge start failures leave a `bridge_failed` line (with `code`) in `bridge.log`.
+  directory.
+- `bridge_unavailable` with `reason: "socket_permission_denied"`: the executor denied the
+  Unix-socket connection. Do not weaken the executor's permissions. Use a supported MCP
+  transport, or a different environment that permits the bridge.
+  Other bridge start failures leave a `bridge_failed` line (with `code`) in `bridge.log`.
 
 Keep the session identity: Khala uses the inherited `CODEX_THREAD_ID`. Never invent another
 session ID. Encrypted history from before a new device joined cannot be decrypted.
