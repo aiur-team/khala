@@ -23,6 +23,8 @@ export type ConversationSummary = Readonly<{
   preview: string | null;
   timestamp: string | null;
   unreadCount: number | null;
+  /** Loaded approval requests that wait for the viewer's answer. */
+  approvalsWaiting?: number;
   /** Joined members other than the viewer, in member order. */
   members?: readonly ConversationMember[];
   /** Who sent the latest message: a human's first name or an agent's label. */
@@ -115,7 +117,8 @@ export function ConversationList({ conversations, selectedId, query, onQueryChan
         const preview = previewText(item);
         const time = item.timestamp ? clockLabel(new Date(item.timestamp), timeOptions) : null;
         const members = (item.members ?? []).slice(0, 2);
-        const label = [item.title, preview, time, item.unreadCount ? `${item.unreadCount} unread` : null].filter(Boolean).join(', ');
+        const approval = item.approvalsWaiting ? `${item.approvalsWaiting} approval${item.approvalsWaiting === 1 ? '' : 's'} waiting` : null;
+        const label = [item.title, approval, preview, time, item.unreadCount ? `${item.unreadCount} unread` : null].filter(Boolean).join(', ');
         const row = <button key={item.id} type="button" className={`kh-cv${selectedId === item.id ? ' is-active' : ''}${item.unreadCount ? ' unread' : ''}`}
           data-kh-convo={item.id} aria-label={label} aria-current={selectedId === item.id ? 'page' : undefined} onClick={() => onSelect(item.id)}>
           <span className="kh-cv-av" aria-hidden="true">
@@ -124,6 +127,7 @@ export function ConversationList({ conversations, selectedId, query, onQueryChan
           </span>
           <span className="kh-cv-t">
             <span><b dir="auto">{item.title}</b>{item.timestamp ? <time dateTime={item.timestamp}>{time}</time> : null}</span>
+            {approval ? <span className="kh-cv-approval">{approval}</span> : null}
             <span className="kh-cv-pv" dir="auto">{preview}</span>
           </span>
         </button>;

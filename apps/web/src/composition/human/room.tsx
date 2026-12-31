@@ -402,6 +402,16 @@ function HumanRoom({ context, roomId, navigate, routes }: {
           }}
           {...(context.typing ? { typing: context.typing } : {})}
           {...(context.media ? { media: context.media } : {})}
+          approvals={{
+            viewerUserId: matrixUserId(viewer.participantId),
+            userIdOf: matrixUserId,
+            nameOf: userId => {
+              const detail = context.describeMatrixUser?.(userId);
+              return detail && detail.kind !== 'unknown' ? detail.displayName : undefined;
+            },
+            ...(context.decideApproval ? { decide: (request: string, decision: 'approved' | 'denied') =>
+              context.decideApproval!(roomId, request, decision, `approval-${crypto.randomUUID()}`) } : {}),
+          }}
           {...(pendingStore ? { pendingStore } : {})}
           unreadableActivity={selectedConversation?.preview === null && selectedConversation.timestamp !== null} />
       )}

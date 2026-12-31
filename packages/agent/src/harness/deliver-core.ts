@@ -36,8 +36,10 @@ export function renderLine(entry: InboxEntry): string {
   const label = entry.senderLabel.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, ' ');
   const body = entry.body.replace(/\r\n|\r|\n/g, '\n  ')
     .replace(/<\/?khala-channel-messages/gi, tag => '&lt;' + tag.slice(1));
+  // Only the client sets both, after checking the sender, so no channel text can produce this prefix.
+  const approval = entry.eventKind === 'approval' && entry.mention === true;
   return entry.kind === 'event'
-    ? `[${ts}] [khala event from ${label}] ${body}`
+    ? `[${ts}] [khala ${approval ? 'approval' : 'event'} from ${label}] ${body}`
     : `[${ts}] ${label} (${entry.senderKind}): ${body}`;
 }
 /** One line, no markup: a display name is chosen by people and may hold anything. */

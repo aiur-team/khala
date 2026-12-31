@@ -598,3 +598,32 @@ it('Approve joins off: only the member who issued the agent\'s link gets a no-cl
   expect((await f.handlers.confirm(f.request('POST'))).status).toBe(200);
   expect(await access()).toBeUndefined();
 });
+
+it('keeps one account across every rejoin of a client that rotates its secret, and still refuses it once removed', async () => {
+  const f = await fixture({ username: 'Kevin', harness: 'codex' });
+  const userIdFor = (identity: string, owner: OwnerId) => agentIdentity(identity, owner, 'matrix.test', secret).userId;
+  f.deps.provisioner.agentUserId.mockImplementation(userIdFor);
+  f.deps.provisioner.provision.mockImplementation(async input => ({ kind: 'ok', credentials: { ...credentials, userId: userIdFor(input.identityId ?? input.joinId, input.ownerId) } }));
+  const { createAgentJoinAgentHandlers } = await import('./agent-routes');
+  const agents = createAgentJoinAgentHandlers({ ...f.deps, origin: 'https://khala.test', homeserver: credentials.homeserver, secret,
+    roomName: async () => 'Channel', inviteAgent: async () => true, announceRejoin: async () => true, autoConfirm: createAgentJoinHumanHandlers(f.deps).autoConfirm });
+  let rejoinSecret = 'S'.repeat(43);
+  const initial = await f.joins.read(f.joinId); if (initial.kind !== 'found') throw Error();
+  await f.joins.replace(f.joinId, initial.revision, { ...initial.record, sessionId: 'thread-1', rejoinSecretHash: hashPollSecret(rejoinSecret) }, 'session');
+  const approved = await (await f.handlers.confirm(f.request('POST'))).json() as { agentUserId: string };
+  const rejoin = async () => agents.rejoin(new Request('https://khala.test/api/agent/rejoin', { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-khala-rejoin-rotation': '1' },
+    body: JSON.stringify({ roomId: credentials.roomId, harness: 'codex', sessionId: 'thread-1', rejoinSecret, label: 'Codex' }) }));
+  for (let day = 1; day <= 4; day += 1) {
+    f.advance();
+    const response = await rejoin();
+    expect(response.status, `rejoin ${day}`).toBe(201);
+    const created = await response.json() as { joinId: string; rejoinSecret: string };
+    const read = await f.joins.read(created.joinId);
+    expect(read.kind === 'found' && read.record.agentUserId, `rejoin ${day}`).toBe(approved.agentUserId);
+    rejoinSecret = created.rejoinSecret;
+  }
+  await setAgentRemoved(f.store, credentials.roomId as RoomId, approved.agentUserId, true);
+  f.advance();
+  expect((await rejoin()).status).toBe(404);
+});

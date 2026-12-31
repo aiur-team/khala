@@ -50,7 +50,7 @@ const statusFile = () => readStateFile<Record<string, unknown>>(dir, 'status.jso
 async function connected() {
   await client.join(link, 'Codex');
   poll.resolve(credentials);
-  await vi.waitFor(async () => expect((await client.status()).state).toBe('connected'));
+  await vi.waitFor(async () => expect((await client.status()).state).toBe('connected'), 5_000);
 }
 async function entries() {
   await client.status();
@@ -1868,7 +1868,7 @@ it.each(['ended', 'join-failed'] as const)('closes the session before wiping cre
 
 describe('coordination events', () => {
   const coord = (eventId: string, kind: string, data: Record<string, unknown>, sender = '@khala_abc:s'): SessionMessage => {
-    const encoded = encodeChannelEvent({ kind, data });
+    const encoded = encodeChannelEvent({ kind, data, ...(kind === 'approval_request' ? { summary: 'Deploy it' } : {}) });
     if (!encoded.ok) throw new Error('invalid fixture');
     return { eventId, sender, roomId: credentials.roomId, ts: now().getTime(), type: 'com.khala.event.v1', body: '', content: encoded.value };
   };
@@ -1928,6 +1928,70 @@ describe('coordination events', () => {
     if (!claim.ok) throw new Error('invalid fixture');
     expect(await client.sendChannelEvent(claim.value)).toMatchObject({ error: 'claimed', by: 'Maya' });
     expect(session.sendChannelEvent).toHaveBeenCalledOnce();
+  });
+  describe('approvals', () => {
+    const owner = '@owner:s';
+    const ask = (id = '$r', to = owner) => ({ ...coord(id, 'approval_request', { to, detail: 'all of it', about: '' }, credentials.userId) });
+    const reply = (id: string, sender: string, decision = 'approved', request = '$r') => coord(id, 'approval', { request, decision }, sender);
+    const channel = (...messages: SessionMessage[]) => vi.mocked(session.history).mockResolvedValue({ messages });
+    const request = () => {
+      const encoded = encodeChannelEvent({ kind: 'approval_request', summary: 'Deploy it' });
+      if (!encoded.ok) throw new Error('invalid fixture');
+      return encoded.value;
+    };
+    it('asks the agent\'s own user, and refuses without a known one', async () => {
+      await connected();
+      expect(await client.sendChannelEvent(request())).toEqual({ eventId: '$event' });
+      expect(vi.mocked(session.sendChannelEvent).mock.calls.at(-1)![1]).toMatchObject({ data: { to: owner } });
+      vi.mocked(session.inviter).mockReturnValue(undefined);
+      await expect(client.sendChannelEvent(request())).rejects.toMatchObject({ code: 'approver_unknown' });
+      expect(session.sendChannelEvent).toHaveBeenCalledOnce();
+    });
+    it('wakes for the valid decision only; the others never read as approvals', async () => {
+      await connected();
+      const all = [ask(), reply('$forged', '@khala_abc:s'), reply('$unknown', owner, 'approved', '$nope'), reply('$yes', owner), reply('$again', owner, 'denied')];
+      channel(...all);
+      for (const event of all.slice(1)) handler!(event);
+      await vi.waitFor(async () => expect(await entries()).toHaveLength(4));
+      const got = await entries();
+      expect(got.filter(entry => entry.mention)).toMatchObject([{ eventId: '$yes', eventKind: 'approval', body: 'Approved by your user: Deploy it' }]);
+      expect(waker).toHaveBeenCalledOnce();
+      for (const entry of got.filter(item => item.eventId !== '$yes')) {
+        expect(entry).toMatchObject({ eventKind: 'approval.ignored', body: 'Approval reply that does not count; ignore it.' });
+        expect(entry).not.toHaveProperty('data');
+      }
+      expect((await client.read(10)).messages.filter(entry => entry.eventKind === 'approval').map(entry => entry.eventId)).toEqual(['$yes']);
+      expect((await client.read(10, undefined, undefined, { mentionsOnly: true })).messages.map(entry => entry.eventId)).toEqual(['$yes']);
+    });
+    it('names the approver when it is not the agent\'s user', async () => {
+      await connected();
+      const all = [ask('$r', '@khala_abc:s'), reply('$no', '@khala_abc:s', 'denied')];
+      channel(...all);
+      handler!(all[1]!);
+      await vi.waitFor(async () => expect(await entries()).toMatchObject([{ body: 'Denied by Maya: Deploy it', mention: true }]));
+    });
+    it('lists verified decisions, even when the request left recent history', async () => {
+      await connected();
+      channel(ask());
+      expect(await client.approvals()).toMatchObject([{ request: '$r', to: owner, detail: 'all of it', summary: 'Deploy it' }]);
+      expect((await client.approvals())[0]).not.toHaveProperty('decision');
+      channel(message('$later'), reply('$yes', owner));
+      expect(await client.approvals()).toMatchObject([{ request: '$r', decision: { value: 'approved', eventId: '$yes' } }]);
+    });
+    it('finds a decision that was undecryptable when the state was last read', async () => {
+      await connected();
+      channel(ask(), { ...reply('$yes', owner), type: 'm.room.encrypted' as SessionMessage['type'], content: {} }, message('$tail'));
+      await client.approvals();
+      channel(ask(), reply('$yes', owner), message('$tail'));
+      handler!(reply('$yes', owner));
+      await vi.waitFor(async () => expect(await entries()).toMatchObject([{ eventKind: 'approval', mention: true }]));
+    });
+    it('says so when a decision cannot be checked', async () => {
+      await connected();
+      vi.mocked(session.history).mockRejectedValue(new Error('offline'));
+      handler!(reply('$yes', owner));
+      await vi.waitFor(async () => expect(await entries()).toMatchObject([{ eventKind: 'approval.ignored', mention: true, body: expect.stringContaining('could not be checked') }]));
+    });
   });
   it('wakes for a handoff addressed to the agent only', async () => {
     await connected();

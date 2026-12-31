@@ -88,6 +88,19 @@ describe('mention notifications', () => {
     expect(FakeNotification.requestPermission).not.toHaveBeenCalled();
     h.dispose();
   });
+  it('notifies the person an approval request asks, and nobody else', async () => {
+    const h = harness();
+    Object.assign(h.context, { describeParticipant: () => ({ kind: 'human', matrixUserId: '@me:s' }) });
+    const ask = (id: string, to: string) => ({ kind: 'channel_event', eventId: id, participant: sender, receivedAt: new Date(Date.now() + 1000).toISOString(),
+      content: { v: 1, kind: 'approval_request', summary: 'Deploy it', body: 'Deploy it', data: { to, detail: '', about: '' } } }) as unknown as TimelineEntriesView['entries'][number];
+    h.emit([], [], [ask('$other', '@someone:s'), ask('$unaddressed', ''), ask('$mine', '@me:s')]);
+    h.emit([], [], [ask('$mine', '@me:s')]);
+    await settle();
+    expect(FakeNotification.instances.map(item => item.options.body)).toEqual(['Global agent asks for your approval: Deploy it']);
+    FakeNotification.instances[0]!.onclick!();
+    expect(h.open).toHaveBeenCalledWith(roomId, '$mine');
+    h.dispose();
+  });
   it('never notifies for an archived channel, even after it is unarchived', async () => {
     const h = harness();
     h.setArchived(true);

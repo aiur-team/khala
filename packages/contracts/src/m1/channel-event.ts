@@ -1,4 +1,5 @@
-import { type Decoded, decodeWith, displayText, fail, label, literal, object, safeInteger, utcTimestamp, utf8Length, version } from '../messaging/decode';
+import { type Decoded, decodeWith, displayText, fail, identifier, label, literal, object, safeInteger, utcTimestamp, utf8Length, version } from '../messaging/decode';
+import { readMatrixUserId } from './agent-join';
 
 export const CHANNEL_EVENT_TYPE = 'com.khala.event.v1' as const;
 export const CHANNEL_EVENT_STATUSES = ['info', 'pending', 'success', 'failure', 'attention'] as const;
@@ -7,7 +8,7 @@ export const MAX_CHANNEL_EVENT_BYTES = 4096;
 export type ChannelEventSubject = Readonly<{ ticket?: string; pr?: number; branch?: string; repo?: string; sha?: string }>;
 export type ChannelEventSource = Readonly<{ system: string; topic?: string; event_id?: string }>;
 /** Coordination kinds carry a validated `data` payload; every other kind is free-form. */
-export const COORDINATION_KINDS = ['handoff', 'handoff_ack', 'verdict', 'claim', 'release', 'note'] as const;
+export const COORDINATION_KINDS = ['handoff', 'handoff_ack', 'verdict', 'claim', 'release', 'note', 'approval_request', 'approval'] as const;
 export type CoordinationKind = (typeof COORDINATION_KINDS)[number];
 export type CoordinationData = Readonly<Record<string, string | number>>;
 export type ChannelEventInput = Readonly<{
@@ -80,13 +81,17 @@ const short = (input: unknown, path: string) => display(input, path, 256, 64);
 const reason = (input: unknown, path: string) => display(input, path, 800, 200);
 function readData(kind: CoordinationKind, input: unknown): CoordinationData {
   const fields = { handoff: ['ticket', 'from', 'to', 'reason', 'state'], handoff_ack: ['ticket'], verdict: ['pr', 'verdict', 'reason'],
-    claim: ['key'], release: ['key'], note: ['key', 'value'] }[kind];
-  const r = object(input, 'data', fields);
+    claim: ['key'], release: ['key'], note: ['key', 'value'], approval_request: ['to', 'detail', 'about'], approval: ['request', 'decision'] }[kind];
+  const r = object(kind === 'approval_request' && typeof input === 'object' && input !== null && !Array.isArray(input)
+    ? { to: '', detail: '', about: '', ...input } : input, 'data', fields);
   const read = (key: string) => {
     const value = r.field(key);
+    if (kind === 'approval_request') return readApprovalField(key, value, r.at(key));
     switch (key) {
       case 'pr': { const pr = safeInteger(value, r.at(key)); if (pr === 0) fail(r.at(key), 'invalid_value'); return pr; }
       case 'verdict': return literal(value, r.at(key), ['approved', 'changes_requested']);
+      case 'request': return identifier(value, r.at(key));
+      case 'decision': return literal(value, r.at(key), ['approved', 'denied']);
       case 'reason': return reason(value, r.at(key));
       case 'key': return nonempty(label(value, r.at(key), 128), r.at(key));
       // An empty value clears the note.
@@ -96,6 +101,17 @@ function readData(kind: CoordinationKind, input: unknown): CoordinationData {
   };
   return Object.fromEntries(fields.map(key => [key, read(key)]));
 }
+/** Every field may be empty; an empty `to` is not addressed yet, and no decision ever matches it. */
+function readApprovalField(key: string, value: unknown, path: string): string {
+  if (value === '') return '';
+  if (key === 'to') return readMatrixUserId(value, path);
+  if (key === 'about') return identifier(value, path);
+  if (typeof value !== 'string') fail(path, 'wrong_type');
+  if ([...value].length > 1500) fail(path, 'too_long');
+  // Line breaks and tabs only: the approver must see exactly what they approve, so nothing hidden or reordered.
+  for (const line of value.split(/[\n\t]/u)) displayText(line, path, MAX_CHANNEL_EVENT_BYTES);
+  return value;
+}
 function coordinationSummary(kind: CoordinationKind, d: CoordinationData): string {
   switch (kind) {
     case 'handoff': return `handoff ${d.ticket} ${d.from} → ${d.to} (${d.state}): ${d.reason}`;
@@ -104,6 +120,8 @@ function coordinationSummary(kind: CoordinationKind, d: CoordinationData): strin
     case 'claim': return `claimed ${d.key}`;
     case 'release': return `released ${d.key}`;
     case 'note': return d.value === '' ? `note ${d.key} cleared` : `note ${d.key} = ${d.value}`;
+    case 'approval_request': return fail('summary', 'missing_field');
+    case 'approval': return `${d.decision} a request`;
   }
 }
 
@@ -159,11 +177,11 @@ export function encodeChannelEvent(input: unknown): Decoded<ChannelEventContent>
         if (r.has('data')) fail('data', 'invalid_value');
         return { ...raw, v: 1, body: '' };
       }
-      const data = readData(kind, r.field('data'));
-      const derived = coordinationSummary(kind, data);
+      const data = readData(kind, kind === 'approval_request' && !r.has('data') ? {} : r.field('data'));
+      const derived = kind === 'approval_request' && r.has('summary') ? '' : coordinationSummary(kind, data);
       return { ...raw, v: 1, body: '', data,
         ...(r.has('summary') ? {} : { summary: [...derived].length > 200 ? [...derived].slice(0, 199).join('') + '…' : derived }),
-        ...(r.has('status') || kind !== 'verdict' ? {} : { status: data.verdict === 'approved' ? 'success' : 'attention' }) };
+        ...(r.has('status') || kind !== 'verdict' && kind !== 'approval_request' ? {} : { status: data.verdict === 'approved' ? 'success' : 'attention' }) };
     });
     if (!checked.ok) return checked;
     const decoded = decodeChannelEvent(checked.value);
@@ -186,7 +204,7 @@ export function statusFor(content: Pick<ChannelEventInput, 'kind' | 'status'>): 
     case 'ci.passed': case 'pr.merged': case 'agent.unblocked': return 'success';
     case 'ci.failed': return 'failure';
     case 'pr.ready_for_review': case 'pr.parked_ready': return 'pending';
-    case 'agent.paused': case 'agent.blocked': case 'agent.pause.request': return 'attention';
+    case 'approval_request': case 'agent.paused': case 'agent.blocked': case 'agent.pause.request': return 'attention';
     default: return content.kind.startsWith('agent.attention.') && !content.kind.endsWith('.resolved') ? 'attention' : 'info';
   }
 }
@@ -213,6 +231,33 @@ export function foldCoordination(events: Iterable<CoordinationEvent>): Coordinat
     else if (kind === 'note') { notes.delete(s('key')); if (s('value') !== '') notes.set(s('key'), s('value')); }
   }
   return { openHandoffs: [...handoffs.values()], activeClaims: [...claims.values()], notes: Object.fromEntries(notes) };
+}
+export type ApprovalEvent = Readonly<{ eventId: string; sender: string; at: string; content: Pick<ChannelEventInput, 'kind' | 'data'> & Readonly<{ summary?: string }> }>;
+export type Approval = Readonly<{
+  /** Event ID of the request. */
+  request: string; sender: string; to: string; summary: string; detail: string; about: string; at: string;
+  /** Always made by `to`; absent while waiting. */
+  decision?: Readonly<{ value: 'approved' | 'denied'; eventId: string; at: string }>;
+}>;
+/**
+ * The only rule for approvals, shared by every client. `events` run oldest first and `sender` is the
+ * authenticated Matrix sender. A decision counts only when it follows its request, comes from the person the
+ * request asks, and is the first such decision. Everything else is ignored, so check `decision`, never text.
+ */
+export function foldApprovals(events: Iterable<ApprovalEvent>): Approval[] {
+  const requests = new Map<string, Approval>();
+  for (const { eventId, sender, at, content: { kind, data, summary = '' } } of events) {
+    if (!data) continue;
+    if (kind === 'approval_request' && !requests.has(eventId)) {
+      requests.set(eventId, { request: eventId, sender, to: String(data.to), summary, detail: String(data.detail), about: String(data.about), at });
+    } else if (kind === 'approval') {
+      const request = requests.get(String(data.request));
+      if (!request || request.decision || request.to !== sender) continue;
+      if (data.decision !== 'approved' && data.decision !== 'denied') continue;
+      requests.set(request.request, { ...request, decision: { value: data.decision, eventId, at } });
+    }
+  }
+  return [...requests.values()];
 }
 export function dedupeByKey<T>(items: readonly T[], keyOf: (item: T) => string | undefined): T[] {
   const seen = new Set<string>();

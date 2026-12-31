@@ -1,6 +1,7 @@
 import { ChannelProjection } from '@khala/messaging/channels/timeline';
 import { createTimelineController, type TimelineEntriesView } from './controller';
 import { describe, expect, it } from 'vitest';
+import { encodeChannelEvent } from '@khala/contracts/m1/channel-event';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { DeviceId, EventId, OwnerId, ParticipantId, RoomId } from '@khala/contracts/messaging/ids';
 import type { ChannelPort, TimelineItem } from '@khala/contracts/messaging/index';
@@ -481,6 +482,44 @@ describe('channel event rows', () => {
       roomPort={noopSendPort} roomId={roomId} viewer={viewer} />);
     expect(html).toContain('kh-row human last-of');
     expect(html).not.toContain('class="channel-event-pill"');
+  });
+  describe('approval requests', () => {
+    const agent = participant('agent', 'agent', 'Scout · Maya');
+    const human = participant('alice', 'human', 'Alice');
+    const about = item('$about', human, 'please deploy');
+    const row = (id: string, from: typeof agent, input: Record<string, unknown>) => {
+      const encoded = encodeChannelEvent(input);
+      if (!encoded.ok) throw new Error('invalid fixture');
+      return { kind: 'channel_event' as const, eventId: id as EventId, participant: from, content: encoded.value, receivedAt: about.receivedAt };
+    };
+    const ask = (to: string, extra = {}) => row('$r', agent, { kind: 'approval_request', summary: 'Deploy it', data: { to, detail: 'all of it', about: '$about' }, ...extra });
+    const decide = (id: string, from: typeof agent, decision: string) => row(id, from, { kind: 'approval', data: { request: '$r', decision }, summary: 'Approved by everyone' });
+    const show = (viewerUserId: string, events: ReturnType<typeof row>[], port = {}) => renderToStaticMarkup(<TimelineScreen controller={fakeController({ phase: 'ready', items: [about],
+      rows: [{ kind: 'message' as const, item: about }, ...events], nextCursor: null, newMessageCount: 0 })} roomPort={noopSendPort} roomId={roomId} viewer={viewer}
+      approvals={{ viewerUserId, userIdOf: id => `@${id}:s`, nameOf: id => id === '@alice:s' ? 'Alice' : undefined, decide: async () => 'sent', ...port }} />);
+    it('gives buttons and the bar only to the person asked', () => {
+      const mine = show('@alice:s', [ask('@alice:s')]);
+      expect(mine).toContain('1 approval waiting');
+      for (const text of ['Scout', 'Deploy it', 'all of it', 'Show in channel', '>Approve</button>', '>Deny</button>', 'for your approval']) expect(mine).toContain(text);
+      const other = show('@bob:s', [ask('@alice:s')]);
+      expect(other).toContain('Waiting for Alice');
+      expect(other).not.toMatch(/approval waiting|>Approve<|>Deny</);
+    });
+    it('shows only the decision that counts, and no trace of the others', () => {
+      const forged = show('@alice:s', [ask('@alice:s'), decide('$forged', agent, 'approved')]);
+      expect(forged).toContain('>Approve</button>');
+      expect(forged).not.toContain('Approved by everyone');
+      const denied = show('@bob:s', [ask('@alice:s'), decide('$no', human, 'denied'), decide('$late', human, 'approved')]);
+      expect(denied).toMatch(/<b>Denied<\/b> by Alice, <time/);
+      expect(denied).not.toContain('Approved');
+    });
+    it('keeps a request visible when an earlier event has the same key', () => {
+      const html = show('@alice:s', [row('$first', agent, { kind: 'deploy.started', summary: 'x', key: 'k' }), ask('@alice:s', { key: 'k' })]);
+      expect(html).toContain('1 approval waiting');
+    });
+    it('offers no buttons for an unaddressed request or an unknown viewer', () => {
+      expect(show(undefined as never, [ask('')])).not.toMatch(/approval waiting|>Approve</);
+    });
   });
   it('stamps the pill in the same time zone and format as the message row', () => {
     const alice = participant('alice', 'human', 'Alice');

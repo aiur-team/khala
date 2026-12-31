@@ -25,6 +25,12 @@ function render(conversations: readonly ConversationSummary[], props: Partial<Pa
 const avatars = (html: string) => html.match(/<span class="kh-cv-av" aria-hidden="true">(.*?)<\/span><span class="kh-cv-t">/u)?.[1] ?? '';
 
 describe('ConversationList', () => {
+  it('marks a channel with approvals waiting, in text and in its label', () => {
+    const html = render([{ ...bare, approvalsWaiting: 2 }]);
+    expect(html).toContain('aria-label="Release 0.9 go / no-go, 2 approvals waiting, ');
+    expect(html).toContain('<span class="kh-cv-approval">2 approvals waiting</span>');
+    expect(render([bare])).not.toContain('kh-cv-approval');
+  });
   it('renders the worked example row', () => {
     const html = render([release]);
     expect(html).toContain('<button type="button" class="kh-cv unread" data-kh-convo="!r1:khala.local" aria-label="Release 0.9 go / no-go, Sonnet: Pushing both fixes now., 10:11, 3 unread">');

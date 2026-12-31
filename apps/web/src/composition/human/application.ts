@@ -69,6 +69,8 @@ export interface HumanApplicationPorts {
   readonly subscribeMembership?: (roomId: RoomId, listener: () => void) => Disposer;
   /** Sends the owner's listening-mode command to their agent; `locked` and `idleMuteMin`, when given, change the mode lock and listener timeout. */
   readonly setListeningMode?: (roomId: RoomId, matrixUserId: string, mode: ListeningMode, txnId: string, locked?: boolean, idleMuteMin?: IdleMuteMinutes) => Promise<'sent' | 'failed'>;
+  /** Posts the viewer's answer to one approval request; `txnId` makes a retry safe. */
+  readonly decideApproval?: (roomId: RoomId, request: string, decision: 'approved' | 'denied', txnId: string) => Promise<'sent' | 'failed'>;
   readonly identity: IdentityPort;
   readonly device: DevicePort;
   readonly room: RoomPort & Partial<Pick<ChannelService, 'observeEntries'>>;
