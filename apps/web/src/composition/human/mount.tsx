@@ -394,7 +394,7 @@ export function HumanApplicationScreen({
       case 'not_found':
         return (
           <KhalaPageFrame model={{ title: 'Page not found', labelledBy: 'khala-not-found' }}>
-            <p role="alert">This Khala link is not valid.</p>
+            <p role="alert">This Khala link is not valid. Check that you copied the whole link, or ask the person who shared it for a new one.</p>
           </KhalaPageFrame>
         );
     }
