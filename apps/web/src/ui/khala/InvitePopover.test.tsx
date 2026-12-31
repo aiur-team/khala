@@ -1,7 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { APPROVE_JOINS_HINT, copyWithToast, InvitePopover, LINK_LIFETIMES, TOUCH_HINT, type ApproveJoins, type CopyableLink } from './InvitePopover';
+import { APPROVE_JOINS_HINT, copyWithToast, InvitePopover, LINK_LIFETIMES, LOCKED_HINT, type ApproveJoins, type CopyableLink } from './InvitePopover';
 import { ToastProvider } from './Toast';
 
 const link = (overrides: Partial<CopyableLink> = {}): CopyableLink => ({
@@ -43,7 +42,6 @@ describe('InvitePopover', () => {
     expect(html).toContain('<span class="kh-seg lock" role="radiogroup" aria-label="History">');
     expect(html).toMatch(/aria-checked="true" class="on" data-v="open" title="Coming soon" disabled=""/);
     expect(html).toMatch(/aria-checked="true" class="on" data-v="join" title="Coming soon" disabled=""/);
-    expect(html).toContain('class="kh-lk" data-tip="Humans see messages from when they join">History<svg');
     // Every locked segment says it is coming; Approve joins never does.
     const disabled = (html.match(/<button[^>]*disabled=""[^>]*>/g) ?? []).filter(button => !button.includes('role="switch"'));
     expect(disabled).toHaveLength(4);
@@ -51,10 +49,11 @@ describe('InvitePopover', () => {
     expect(html).not.toMatch(/role="switch"[^>]*Coming soon/);
   });
 
-  it('spells out the locked controls on touch screens, where title tooltips never show', () => {
-    expect(render(link())).toContain(`<span class="kh-hint kh-touch-hint">${TOUCH_HINT}</span>`);
-    const css = readFileSync(new URL('./controls.css', import.meta.url), 'utf8');
-    expect(css).toContain('.kh-touch-hint { display: none; } @media (hover: none) { .kh-touch-hint { display: block; } }');
+  it('keeps the explanations behind info buttons, which also work on touch screens', () => {
+    const html = render(link());
+    expect(html).toContain(`class="kh-info-pop">${LOCKED_HINT}</span>`);
+    expect(html).toContain(`class="kh-info-pop">${APPROVE_JOINS_HINT}</span>`);
+    expect(html).not.toContain('kh-hint');
   });
 
   it('shows the stored Approve joins state, changeable only by the owner', () => {

@@ -43,6 +43,7 @@ export const PencilIcon = stroke(<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 
 export const LockIcon = stroke(<><rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" /></>);
 export const PlusIcon = stroke(<path d="M12 5v14M5 12h14" />, 2.2, false);
 export const SearchIcon = stroke(<><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>, 2, false);
+export const InfoIcon = stroke(<><circle cx="12" cy="12" r="9" /><path d="M12 11v5M12 8h.01" /></>);
 export const ChevronLeftIcon = stroke(<path d="m15 18-6-6 6-6" />, 2.4);
 export const ChevronDownIcon = stroke(<path d="m6 9 6 6 6-6" />, 2.4);
 export const ChipsToggleIcon = stroke(<path d="m6 15 6-6 6 6" />, 2.6);

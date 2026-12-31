@@ -5,6 +5,7 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import type { ChannelColorKey, ChannelColors } from '@khala/contracts/m1/colors';
 import { CheckIcon } from '../../ui/khala/icons';
+import { useToast } from '../../ui/khala/Toast';
 import { colorOf } from '../../ui/khala/human-colors';
 import '../profile/profile.css';
 
@@ -61,6 +62,7 @@ export function ChannelColorsPicker({ save, channelColor, shownColor, palette, a
   /** The viewer's own agents and their current colours. */
   agents: readonly ColorAgent[];
 }>) {
+  const toast = useToast();
   const saved: ChannelColors = { ...(channelColor ? { color: channelColor } : {}),
     agents: Object.fromEntries(agents.map(agent => [agent.matrixUserId, agent.color])) };
   // The last choice shows at once, until the member event carrying it comes back through sync.
@@ -87,7 +89,9 @@ export function ChannelColorsPicker({ save, channelColor, shownColor, palette, a
     const request = ++latest.current;
     // Saving writes every agent's current colour, so a default becomes a stored choice.
     queued.current = () => void save(next).catch(() => 'failed' as const).then(result => {
-      if (result === 'failed' && request === latest.current) { setPending(null); setError('Couldn’t save. Try again.'); }
+      if (request !== latest.current) return;
+      if (result === 'sent') toast('Saved');
+      else { setPending(null); setError('Couldn’t save. Try again.'); }
     });
     timer.current = setTimeout(flush, SAVE_DELAY_MS);
   }

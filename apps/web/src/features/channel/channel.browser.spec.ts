@@ -161,7 +161,7 @@ test('channel header, roster, popovers and detail pane', { timeout: 120_000 }, a
     await page.locator('.kh-pop').getByRole('button', { name: 'Add agent' }).click();
     await pop.getByRole('button', { name: 'Copy link' }).click();
     await page.waitForFunction(() => window.__copied.length === 2);
-    assert.equal(await pop.locator('.kh-hint').first().textContent(), 'paste into your agent');
+    assert.equal(await pop.locator('.kh-hint').count(), 0, 'no embedded explanation');
     await page.keyboard.press('Escape');
 
     // Rename from the roster: only the viewer's own agents, opening the pane with the field focused.
@@ -492,9 +492,9 @@ test('the agent pane removes the viewer’s own agent, and anyone’s only for t
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await scout.getByRole('button', { name: 'Remove from channel' }).click();
-    await scout.getByRole('button', { name: 'Cancel' }).click();
+    await page.locator('.kh-pop').getByRole('button', { name: 'Cancel' }).click();
     await scout.getByRole('button', { name: 'Remove from channel' }).click();
-    await scout.getByRole('group', { name: 'Remove Scout' }).getByRole('button', { name: 'Remove', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Remove Scout' }).getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(page.locator('.kh-card.has-detail')).toHaveCount(0);
     await expect(page.locator('.kh-stack .kh-av[aria-label="Scout"]')).toHaveCount(0);
     // Mira owns the channel: she may remove Theo's agent too.
@@ -533,6 +533,84 @@ test('a failed copy leaves the link selected for copying by hand', { timeout: 90
       return input.selectionStart === 0 && input.selectionEnd === input.value.length;
     }), true);
     assert.equal(await page.locator('.kh-toast.on').count(), 0);
+  } finally {
+    await browser?.close();
+    if (server) await new Promise<void>(resolve => server!.httpServer!.close(() => resolve()));
+    await rm(outDir, { recursive: true, force: true });
+    await rm(chromiumProfileRoot, { recursive: true, force: true });
+  }
+});
+
+test('channel and agent menu actions confirm on screen, and Debug explains itself behind an info button', { timeout: 90_000 }, async () => {
+  const outDir = await mkdtemp(join(tmpdir(), 'khala-channel-dist-'));
+  const chromiumProfileRoot = await mkdtemp('/tmp/khala-channel-profile-');
+  let server: PreviewServer | undefined;
+  let browser: Browser | undefined;
+  try {
+    await build({ root: harnessRoot, build: { outDir, emptyOutDir: true }, logLevel: 'error' });
+    server = await preview({ root: harnessRoot, build: { outDir }, preview: { host: '127.0.0.1', port: 0 } });
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || '/usr/bin/chromium', headless: true,
+      args: ['--no-sandbox'], env: { ...process.env, TMPDIR: chromiumProfileRoot } });
+    // A phone: the detail pane covers the thread, and the toast must still show over it.
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      const page = await browser.newPage({ viewport });
+      await page.goto(server.resolvedUrls!.local[0]!);
+      const pop = page.locator('.kh-pop');
+      const toast = async (text: string) => {
+        const shown = page.locator('.kh-toast.on', { hasText: text });
+        await shown.waitFor({ timeout: 5_000 });
+        // The toast ignores the pointer, so hit-test it with that lifted.
+        assert.equal(await shown.evaluate(element => {
+          element.style.pointerEvents = 'auto';
+          const box = element.getBoundingClientRect();
+          const top = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+          element.style.pointerEvents = '';
+          return element.contains(top) || `${top?.outerHTML.slice(0, 200)} at ${JSON.stringify(box)}`;
+        }), true, `${text} is not covered`);
+        await page.locator('.kh-toast:not(.on)').waitFor({ state: 'attached' });
+      };
+      const settings = page.locator('.kh-hacts').getByRole('button', { name: 'Channel settings' });
+
+      await settings.click();
+      const info = pop.getByRole('button', { name: 'About Debug' });
+      const explanation = pop.getByText('public GitHub issues');
+      assert.equal(await explanation.isVisible(), false);
+      await info.click();
+      assert.equal(await explanation.isVisible(), true);
+      const box = (await explanation.boundingBox())!;
+      assert.ok(box.x >= 0 && box.x + box.width <= viewport.width && box.y >= 0 && box.y + box.height <= viewport.height, 'the explanation is on screen');
+      await info.focus();
+      await page.keyboard.press('Escape');
+      assert.equal(await explanation.isVisible(), false);
+      assert.equal(await pop.isVisible(), true, 'Escape closes only the explanation');
+      await pop.getByRole('switch', { name: 'Debug' }).click();
+      await toast('Debug on');
+      await pop.getByRole('switch', { name: 'Debug' }).click();
+      await toast('Debug off');
+
+      await pop.getByRole('button', { name: 'Rename channel' }).click();
+      await pop.getByLabel('Channel name').fill('Launch');
+      await pop.getByRole('button', { name: 'Rename', exact: true }).click();
+      await toast('Renamed');
+      await settings.click();
+      await pop.getByRole('button', { name: 'Colors' }).click();
+      await pop.getByRole('radio', { checked: false }).first().click();
+      await toast('Saved');
+      await page.keyboard.press('Escape');
+
+      await page.locator('#kh-head-btn').click();
+      await page.getByRole('button', { name: 'Rename Scout' }).click();
+      const pane = page.locator('.kh-d-in');
+      await pane.getByLabel('Name for Scout').fill('Dolan');
+      await pane.getByRole('button', { name: 'Rename', exact: true }).click();
+      await toast('Renamed');
+      await pane.getByRole('radio', { name: '1h', exact: true }).click();
+      await toast('Saved');
+      await pane.getByRole('button', { name: 'Remove from channel' }).click();
+      await page.getByRole('dialog', { name: 'Remove Dolan' }).getByRole('button', { name: 'Remove', exact: true }).click();
+      await toast('Removed');
+      await page.close();
+    }
   } finally {
     await browser?.close();
     if (server) await new Promise<void>(resolve => server!.httpServer!.close(() => resolve()));

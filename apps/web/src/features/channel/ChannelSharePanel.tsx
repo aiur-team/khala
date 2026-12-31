@@ -3,6 +3,7 @@ import type { AdmissionPort, ChannelAdministrationPort, RoomId } from '@khala/co
 import { copyShareLink, type CopyResult } from '../../ui/share-link';
 import { AddAgentPopover } from '../../ui/khala/AddAgentPopover';
 import { CopyFallback, InvitePopover, type ApproveJoins, type CopyableLink } from '../../ui/khala/InvitePopover';
+import { useToast } from '../../ui/khala/Toast';
 import type { HumanChannelLinks } from '../../composition/human/channel-links';
 
 type ShareState = Readonly<{ operationId: string; url: string | null; expiresAt: string | null; status: 'idle' | 'busy' | 'ready' | 'error'; error: string | null }>;
@@ -102,7 +103,8 @@ type Administration = Pick<ChannelAdministrationPort, 'approveJoins' | 'setAppro
 
 /** The channel's Approve joins setting, read fresh on every mount (each popover open); undefined without the port. */
 export function useApproveJoins(administration: Administration | undefined, roomId: RoomId): ApproveJoins | undefined {
-  const [state, setState] = useState<Readonly<{ on: boolean | null; owner: boolean }>>({ on: null, owner: false });
+  const [state, setState] = useState<Readonly<{ on: boolean | null; owner: boolean; failed?: boolean }>>({ on: null, owner: false });
+  const toast = useToast();
   useEffect(() => {
     const abort = new AbortController();
     void administration?.approveJoins?.(roomId, { signal: abort.signal }).then(result => {
@@ -113,12 +115,12 @@ export function useApproveJoins(administration: Administration | undefined, room
   if (!administration?.approveJoins || !administration.setApproveJoins) return undefined;
   const { approveJoins, setApproveJoins } = administration;
   return { ...state, set(on) {
-    setState(current => ({ ...current, on }));
+    setState(current => ({ ...current, on, failed: false }));
     // A refused or failed save shows the stored value again.
     void setApproveJoins({ roomId, on }).then(result => result.kind === 'ok', () => false).then(async saved => {
-      if (saved) return;
+      if (saved) { toast('Saved'); return; }
       const stored = await approveJoins(roomId).catch(() => null);
-      setState(current => stored?.kind === 'ok' ? stored.value : { ...current, on: null });
+      setState(current => ({ ...(stored?.kind === 'ok' ? stored.value : { ...current, on: null }), failed: true }));
     });
   } };
 }

@@ -141,7 +141,7 @@ If you change your username, agents still using a default name follow it: `kevin
 
 The cog in the channel header holds every channel setting: **Rename channel**, **Invite**, **Add agent**, **Colors** and **Debug**. The channel name's dropdown shows who is in the channel.
 
-**Debug** adds the agent `Khala-Debug` to the channel for everyone in it. No link or confirmation is needed. Mention `@Khala-Debug` and describe a Khala bug, or tell your agents to do so.
+**Debug** (its information button explains what the agent reads) adds the agent `Khala-Debug` to the channel for everyone in it. No link or confirmation is needed. Mention `@Khala-Debug` and describe a Khala bug, or tell your agents to do so.
 
 - It answers only when it is mentioned by name. It ignores everything else, including `@channel` and `@agents`.
 - When mentioned, it gives up to 40 recent messages to Claude on the computer of Khala's maintainer. This takes them out of end-to-end encryption, like any cloud agent.
@@ -155,7 +155,7 @@ Any joined channel member can create and copy their channel link. Open **Channel
 
 Humans who join by link see messages from their join onward, not earlier history. The invite panel's **Type** and **History** controls are locked and marked **Coming soon**.
 
-**Remove from channel**: open an agent (tap it in the header or roster) tap the trash button (**Remove from channel**) under Name and Timeout, then the red trash button to confirm. You can remove any agent you own, in any channel; the channel's owner can also remove anyone's agent. Control enforces this, never just the UI. The agent is kicked, its session is revoked and its client stops with `removed`; its saved rejoin no longer reconnects it, so it comes back only after a fresh human confirmation. Agents still `leave` on their own.
+**Remove from channel**: open an agent (tap it in the header or roster) tap the trash button (**Remove from channel**) under Name and Timeout, then **Remove** to confirm. You can remove any agent you own, in any channel; the channel's owner can also remove anyone's agent. Control enforces this, never just the UI. The agent is kicked, its session is revoked and its client stops with `removed`; its saved rejoin no longer reconnects it, so it comes back only after a fresh human confirmation. Agents still `leave` on their own.
 
 **Approve joins** is a per-channel setting. It is off by default. Every member sees its current state, and only the channel's creator can change it. It controls hosted agent joins:
 

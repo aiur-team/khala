@@ -6,9 +6,10 @@ const row = (debug: Partial<Parameters<typeof DebugRow>[0]['debug']>) => renderT
   on: false, busy: false, locked: false, error: '', set: async () => undefined, ...debug }} />);
 
 describe('DebugRow', () => {
-  it('says what the switch shares before it is on', () => {
+  it('keeps what the switch shares behind an info button', () => {
     expect(row({})).toContain('aria-checked="false"');
-    expect(row({})).toContain('public GitHub issues');
+    expect(row({})).toMatch(/aria-label="About Debug"[^>]* popoverTarget="([^"]+)"[^]*id="\1" popover="auto"[^>]*>[^<]*public GitHub issues/i);
+    expect(row({})).not.toContain('kh-hint');
   });
   it('locks while joining and for someone else’s agent, and reports failures', () => {
     expect(row({ on: true, busy: true })).toMatch(/disabled=""[^]*Adding the debug agent…/);

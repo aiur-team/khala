@@ -4,17 +4,18 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import type { CopyResult } from '../share-link';
 import { CopyIcon, LockIcon } from './icons';
+import { InfoButton } from './InfoButton';
 import { Segmented } from './Segmented';
 import { Switch } from './Switch';
 import { useToast } from './Toast';
 
 export const COMING_SOON = 'Coming soon';
-/** The locked controls' hover-only explanations, shown as text on touch screens. */
-export const TOUCH_HINT = 'Type and History are coming soon. Humans see messages from when they join.';
+/** The locked controls' explanation; their own tooltips never show on touch screens. */
+export const LOCKED_HINT = 'Type and History are coming soon. Humans see messages from when they join.';
 export const APPROVE_JOINS_HINT = 'On: every agent join needs a Confirm click. Off: an agent using your link joins once you open its confirm link.';
 
 /** The channel's Approve joins setting (`useApproveJoins`); `on` is null while it loads. */
-export type ApproveJoins = Readonly<{ on: boolean | null; owner: boolean; set(on: boolean): void }>;
+export type ApproveJoins = Readonly<{ on: boolean | null; owner: boolean; failed?: boolean; set(on: boolean): void }>;
 
 /** The channel link a popover shows and copies (`useChannelLink`). */
 export type CopyableLink = Readonly<{
@@ -44,6 +45,7 @@ type LinkLifetime = typeof LINK_LIFETIMES[number]['value'];
 export function LinkExpiry({ link }: Readonly<{ link: CopyableLink }>) {
   const [lifetime, setLifetime] = useState<LinkLifetime>('24h');
   const renew = link.renew;
+  const toast = useToast();
   return <>
     {renew ? <div className="kh-f"><span>Expires in</span>
       <Segmented label="Link lifetime" value={lifetime} title="A new link; earlier links keep their own expiry"
@@ -51,7 +53,7 @@ export function LinkExpiry({ link }: Readonly<{ link: CopyableLink }>) {
         onChange={value => {
           if (value === lifetime || link.status === 'busy') return;
           setLifetime(value);
-          void renew(LINK_LIFETIMES.find(option => option.value === value)!.ms);
+          void renew(LINK_LIFETIMES.find(option => option.value === value)!.ms).then(url => { if (url) toast('New link ready'); });
         }} />
     </div> : null}
     {link.url && link.expiresAt ? <span className="kh-hint">Link expires {new Date(link.expiresAt).toLocaleString()}</span> : null}
@@ -88,22 +90,21 @@ export function LinkStatus({ link }: Readonly<{ link: CopyableLink }>) {
 export function InvitePopover({ link, approval }: Readonly<{ link: CopyableLink; approval?: ApproveJoins | undefined }>) {
   const toast = useToast();
   return <>
-    <div className="kh-pop-h">Invite</div>
     <div className="kh-f"><span>Type</span>
       <Segmented label="Type" locked title={COMING_SOON} value="open"
         options={[{ value: 'open', label: 'Open' }, { value: 'single', label: 'Single-use' }]} />
     </div>
-    <div className="kh-f"><span>Approve joins</span>
+    <div className="kh-f"><span className="kh-lk">Approve joins<InfoButton about="approving joins">{APPROVE_JOINS_HINT}</InfoButton></span>
       <Switch checked={approval?.on ?? false} label="Approve joins" disabled={!approval?.owner || approval.on === null}
         title={approval && !approval.owner ? 'Only the channel owner can change this' : APPROVE_JOINS_HINT}
         {...(approval ? { onChange: approval.set } : {})} />
     </div>
-    <div className="kh-f"><span className="kh-lk" data-tip="Humans see messages from when they join">History<LockIcon /></span>
+    {approval?.failed ? <span className="kh-hint" role="alert">Couldn’t save. Try again.</span> : null}
+    <div className="kh-f"><span className="kh-lk">History<LockIcon /><InfoButton about="Type and History">{LOCKED_HINT}</InfoButton></span>
       <Segmented label="History" locked title={COMING_SOON} value="join"
         options={[{ value: 'full', label: 'Full' }, { value: 'join', label: 'From join' }]} />
     </div>
     <LinkExpiry link={link} />
-    <span className="kh-hint kh-touch-hint">{TOUCH_HINT}</span>
     <div className="kh-link">
       <code>{link.url ?? (link.error ? 'Link unavailable' : 'Preparing link…')}</code>
       <button type="button" className="kh-ib sm" data-tip="Copy link" aria-label="Copy link"

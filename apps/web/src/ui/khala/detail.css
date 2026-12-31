@@ -18,8 +18,7 @@
 .kh-d-kv { display: grid; grid-template-columns: auto 1fr; gap: .35rem .8rem; font-size: .82rem; }
 .kh-d-kv dt { color: var(--muted); } .kh-d-kv dd { margin: 0; text-align: right; font-family: "JetBrains Mono", monospace; font-size: .78rem; }
 .kh-d-act { display: flex; gap: .5rem; }
-.kh-d-act button { flex: 1; padding: .55rem; border-radius: 12px; border: 1px solid var(--line-strong); background: var(--surface-3); color: var(--fg); font: inherit; font-size: .84rem; font-weight: 600; cursor: pointer; }
-.kh-d-act button.pri { background: var(--accent); border-color: var(--accent); color: #fff; }
+.kh-d-act .kh-btn { flex: 1; }
 .kh-d-log { display: flex; flex-direction: column; gap: .45rem; font-size: .82rem; color: var(--muted); }
 .kh-d-log div { display: flex; gap: .5rem; } .kh-d-log time { font-family: "JetBrains Mono", monospace; font-size: .72rem; color: var(--faint); flex: 0 0 auto; padding-top: 1px; }
 .kh-d-owner { white-space: nowrap; max-width: 100%; display: inline-flex; align-items: center; gap: .4rem; margin-top: .2rem; padding: 3px 10px 3px 3px; border-radius: 999px; border: 1px solid hsl(var(--oh) 60% 55% / .4); background: hsl(var(--oh) 60% 50% / .1); color: var(--fg); font: inherit; font-size: .78rem; cursor: pointer; }
@@ -49,7 +48,5 @@
 .kh-d-edit .kh-seg { justify-self: start; max-width: 100%; }
 .kh-d-edit .kh-d-rename-err { grid-column: 1 / -1; }
 .kh-d-icons { justify-content: center; align-items: center; }
-.kh-d-icons .kh-ib { flex: 0 0 auto; padding: 0; font-size: 1rem; font-weight: 700; }
-.kh-d-confirm { display: inline-flex; align-items: center; gap: .3rem; }
-.kh-d-confirm .kh-ib.danger { color: var(--block-ink); background: var(--block-soft); }
+.kh-d-icons .kh-ib { font-size: 1rem; font-weight: 700; }
 .kh-d-rename-err { margin: 0; color: var(--block-ink); font-size: .78rem; overflow-wrap: anywhere; }

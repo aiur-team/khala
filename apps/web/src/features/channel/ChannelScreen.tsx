@@ -133,7 +133,7 @@ function HumanDetail({ human, members, recent, timeOptions, onOpen, onMention, o
       </div>)}</div></div> : null}
     <Recent entries={recent} timeOptions={timeOptions} />
     {!human.isViewer && onMention ? <div className="kh-d-act">
-      <button type="button" className="pri" onClick={() => onMention(human.short)}>@ Mention {human.short}</button>
+      <button type="button" className="kh-btn pri" onClick={() => onMention(human.short)}>@ Mention {human.short}</button>
     </div> : null}
   </ParticipantDetail>;
 }
