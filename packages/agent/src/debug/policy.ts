@@ -35,6 +35,12 @@ export function isPinged(entry: Pick<InboxEntry, 'kind' | 'body'>, name: string)
   return new RegExp(`(?<![\\p{L}\\p{N}_@])@${escaped}(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])`, 'iu').test(entry.body);
 }
 
+/** An answer mentions whoever asked, or an idle agent would not wake for it. A name that is itself a group mention, or holds one, is left out. */
+export function addressed(text: string, name: string): string {
+  if (/@|^(?:channel|agents|humans)\b/iu.test(name) || isPinged({ kind: 'message', body: text }, name)) return text;
+  return `@${name} ${text}`;
+}
+
 /** Text bound for a public GitHub issue: an `@name` from a chat must not notify a stranger there. */
 export const withoutMentions = (text: string): string => text.replace(/@(?=[A-Za-z0-9])/gu, '@\u200b');
 

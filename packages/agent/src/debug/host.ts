@@ -20,7 +20,7 @@ import { stateRoot, TERMINAL_SESSION_DETAILS, writeJsonAtomic } from '../state';
 import { createCodex } from './codex';
 import { createGitHub, type ShipState } from './github';
 import { openJobs, type Job, type JobWork } from './jobs';
-import { approvalText, createHourlyLimit, isPinged, readTriage, TRIAGE_SCHEMA, withoutMentions, type Triage } from './policy';
+import { addressed, approvalText, createHourlyLimit, isPinged, readTriage, TRIAGE_SCHEMA, withoutMentions, type Triage } from './policy';
 
 type Config = Readonly<{
   /** Khala's app origin; a summons for any other origin is ignored. */
@@ -225,7 +225,7 @@ async function answer({ client, entry }: Report): Promise<void> {
     return;
   }
   log('triaged', { kind: result.kind, issue: result.issue });
-  if (result.kind === 'reply') { await reply(result.reply); return; }
+  if (result.kind === 'reply') { await reply(addressed(result.reply, entry.senderLabel)); return; }
   let issue: number, filed: { title: string; body: string | null; state: string };
   try { issue = result.issue ?? await fileIssue(result); filed = await github.issue(issue); } catch (error) {
     log('file_failed', { reason: reason(error) });

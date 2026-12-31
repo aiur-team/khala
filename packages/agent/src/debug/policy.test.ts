@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { encodeChannelEvent } from '@khala/contracts/m1/channel-event';
-import { approvalText, createHourlyLimit, isKhalaOwner, isPinged, protectedPaths, readTriage, withoutMentions } from './policy';
+import { addressed, approvalText, createHourlyLimit, isKhalaOwner, isPinged, protectedPaths, readTriage, withoutMentions } from './policy';
 
 it('trusts only the owner’s own account, never an agent', () => {
   const owner = '@khala_b3duZXI:hs.test';
@@ -34,6 +34,12 @@ it('answers only a direct @name', () => {
   expect(said('Broken again. @Khala-Debug.')).toBe(true);
   for (const quiet of ['Khala-Debug is here', '@agents look', '@channel look', '@Khala-Debug-2 look', 'me@Khala-Debug', '@Khala-Debugger']) expect(said(quiet)).toBe(false);
   expect(said('@Khala-Debug joined', 'event')).toBe(false);
+});
+
+it('mentions whoever asked once, and never a whole group', () => {
+  expect(addressed('Which browser?', 'Ada’s Codex')).toBe('@Ada’s Codex Which browser?');
+  expect(addressed('Thanks @scout, which browser?', 'Scout')).toBe('Thanks @scout, which browser?');
+  for (const name of ['channel', 'Agents', 'humans', 'agents now', 'x @agents']) expect(addressed('Which browser?', name)).toBe('Which browser?');
 });
 
 it('limits runs per channel and hour', () => {
