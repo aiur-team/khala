@@ -1,18 +1,31 @@
-import { createHash } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { createHourlyLimit, isKhalaOwner, isPinged, readTriage, withoutMentions } from './policy';
+import { encodeChannelEvent } from '@khala/contracts/m1/channel-event';
+import { approvalText, createHourlyLimit, isKhalaOwner, isPinged, protectedPaths, readTriage, withoutMentions } from './policy';
 
-const human = (ownerId: string, server = 'hs.test') =>
-  `@khala_${Buffer.from(ownerId).toString('base64url').replace(/[A-Z]/gu, letter => `=${letter.toLowerCase()}`)}:${server}`;
-const agent = (ownerId: string, server = 'hs.test') => `@agent-${createHash('sha256').update(ownerId).digest('hex').slice(0, 8)}-abc123:${server}`;
+it('trusts only the owner’s own account, never an agent', () => {
+  const owner = '@khala_b3duZXI:hs.test';
+  expect(isKhalaOwner(owner, [owner])).toBe(true);
+  for (const other of ['@khala_b3duZXI:evil.test', '@khala_B3duZXI:hs.test', '@agent-4c102969-abc123:hs.test', '@owner:hs.test']) expect(isKhalaOwner(other, [owner])).toBe(false);
+  expect(isKhalaOwner('@agent-4c102969-abc123:hs.test', ['@agent-4c102969-abc123:hs.test'])).toBe(false);
+  expect(isKhalaOwner(owner, [])).toBe(false);
+});
 
-it('trusts only the owner’s account and their own agents', () => {
-  const owners = [human('owner_Kevin')];
-  expect(isKhalaOwner(human('owner_Kevin'), owners)).toBe(true);
-  expect(isKhalaOwner(agent('owner_Kevin'), owners)).toBe(true);
-  for (const other of [human('owner_kevin'), agent('owner_other'), agent('owner_Kevin', 'evil.test'), '@owner_Kevin:hs.test', `${agent('owner_Kevin')}x@y`.replace(':', '-')])
-    expect(isKhalaOwner(other, owners)).toBe(false);
-  expect(isKhalaOwner(human('owner_Kevin'), [])).toBe(false);
+it('leaves sensitive files to the owner', () => {
+  const byHand = ['.github/workflows/ci.yml', 'infra/local/stack.mjs', 'scripts/netlify-credits.mjs', 'netlify.toml', 'package.json', 'apps/web/package.json', 'pnpm-lock.yaml', '.npmrc', 'apps/web/vite.config.ts',
+    'packages/agent/src/debug/jobs.ts', 'apps/control/src/auth/csrf.ts', 'apps/control/src/invitations/admit.ts', 'apps/control/src/agent-join/debug-grant.ts', 'apps/web/src/composition/human/matrix-browser.ts',
+    'packages/agent/src/matrix/crypto-store.ts', 'packages/agent/src/client-impl.ts', 'packages/contracts/src/messaging/identity.ts', 'packages/agent/src/mcp/oauth/store.ts',
+    'apps/control/src/runtime/handler.ts', 'packages/agent/claude-plugin/khala/skills/khala/SKILL.md', 'apps/web/src/landing/public/AGENTS.md', 'apps/web/src/composition/human/channel-links.ts', 'apps/web/src/composition/human/account-keys.ts'];
+  expect(protectedPaths(byHand)).toEqual(byHand);
+  expect(protectedPaths(['apps/web/src/features/timeline/TimelineScreen.tsx', 'apps/web/src/ui/khala/list.css', 'docs/user-guide.md', 'packages/agent/src/mode.ts'])).toEqual([]);
+});
+
+it('shows the owner all of what they approve', () => {
+  expect(approvalText('Fix\r\nthis\u202e \u200bnow\u0007\tok')).toBe('Fix\nthis now\tok');
+  for (const char of ['é', '"', '\n', '😀', 'a']) {
+    const long = approvalText(char.repeat(5_000));
+    expect(long.endsWith('…')).toBe(true);
+    expect(encodeChannelEvent({ kind: 'approval_request', summary: 'S'.repeat(200), url: `https://github.com/o/r/issues/${'9'.repeat(10)}`, data: { to: `@khala_${'a'.repeat(100)}:hs.test`, detail: long, about: `$${'b'.repeat(43)}` } })).toMatchObject({ ok: true });
+  }
 });
 
 it('answers only a direct @name', () => {
