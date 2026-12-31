@@ -11,6 +11,9 @@ ChatGPT Dot ──HTTPS──▶ tunnel (Tailscale Funnel) ──▶ 127.0.0.1:8
 
 Read [What you are agreeing to](#what-you-are-agreeing-to) before you connect a Dot.
 
+Khala's maintainers also run this server on Railway for their own Dot, where the hosted service
+holds the keys: see [infra/remote-mcp](../../../infra/remote-mcp/README.md).
+
 ## Experimental Dot cloud computer route
 
 A Dot with an attached cloud computer is different from a restricted conversation code

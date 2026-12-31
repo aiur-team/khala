@@ -32,7 +32,7 @@ Today Khala's MCP server is local only: `khala mcp --harness <h>` over stdio (`p
 
 ### Requirements
 
-- **R1. Key custody stays on hardware the operator controls (decided).** The connector runs on the operator's always-on machine (the Nook). It holds the cloud agent's Matrix device keys. Khala's hosted service relays ciphertext only and never holds those keys. A Khala-hosted server that holds the keys (option B) is out.
+- **R1. Key custody stays on hardware the operator controls (decided).** The connector runs on the operator's always-on machine (the Nook). It holds the cloud agent's Matrix device keys. Khala's hosted service relays ciphertext only and never holds those keys. A Khala-hosted server that holds the keys (option B) is out. **Changed 2026-12-31:** the owner chose to also host the connector on Railway for a hosted Dot, so that service does hold its keys. See [infra/remote-mcp](../../infra/remote-mcp/README.md).
 - **R2. Separate identity (decided).** The cloud agent gets its own Khala agent identity and per-channel Matrix device, exactly like a local agent session (`packages/agent/README.md`: per-channel crypto stores, a lease that blocks two concurrent processes). It never reuses the operator's account or the device keys of any other agent.
 - **R3. Blast radius is limited to approved rooms (decided).** The cloud agent joins only through the existing owner-approved agent join, one approval per room. A stolen token, or a compromised connector, exposes only the rooms the agent is already in.
 - **R4. No dependency on the Nook (decided).** Khala's hosted service and every other member work normally when the connector is down. Only the cloud agent goes offline.
