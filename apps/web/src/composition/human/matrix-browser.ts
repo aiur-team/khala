@@ -3,7 +3,7 @@ import { CHANNEL_EVENT_TYPE, decodeChannelEvent } from '@khala/contracts/m1/chan
 import {
   ClientEvent,
   Direction,
-  EventType,
+  EventStatus, EventType,
   Filter,
   MatrixEvent,
   MatrixEventEvent,
@@ -692,13 +692,16 @@ export async function rotatedDeviceId(crypto: Pick<CryptoApi, 'getEncryptionInfo
 }
 
 export async function sendRoomMessage(
-  client: Pick<MatrixClient, 'getRoom' | 'sendEvent' | 'getDeviceId'>,
+  client: Pick<MatrixClient, 'getRoom' | 'sendEvent' | 'resendEvent' | 'getDeviceId'>,
   input: { roomId: RoomId; clientTxnId: string; content: MessageContent },
 ): Promise<SubstrateEffect<{ eventId: EventId; authorDeviceId: DeviceId }>> {
   try {
-    if (!client.getRoom(input.roomId)?.hasEncryptionStateEvent()) return { kind: 'unavailable' };
+    const room = client.getRoom(input.roomId);
+    if (!room?.hasEncryptionStateEvent()) return { kind: 'unavailable' };
     const payload = encodeMessageContent(input.content);
-    const response = await client.sendEvent(input.roomId, EventType.RoomMessage,
+    // The SDK refuses a second `sendEvent` with a transaction ID it knows, so a retry resends its failed event.
+    const failed = room.getEventForTxnId(input.clientTxnId);
+    const response = failed?.status === EventStatus.NOT_SENT ? await client.resendEvent(failed, room) : await client.sendEvent(input.roomId, EventType.RoomMessage,
       payload as unknown as { msgtype: MsgType.Text | MsgType.Notice; body: string }, input.clientTxnId);
     return {
       kind: 'done',

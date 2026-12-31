@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ClientEvent, EventType, Filter, SyncState, MatrixEvent, MatrixEventEvent, Preset, RoomEvent, RoomMemberEvent, Visibility, type EventTimeline, type MatrixClient, type Room } from 'matrix-js-sdk';
+import { ClientEvent, EventStatus, EventType, Filter, SyncState, MatrixEvent, MatrixEventEvent, Preset, RoomEvent, RoomMemberEvent, Visibility, type EventTimeline, type MatrixClient, type Room } from 'matrix-js-sdk';
 import { CryptoEvent, DecryptionFailureCode, EventShieldColour, EventShieldReason, type CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
 import { decodeContentLimits, type MessageContent, type ParticipantView, type RoomId, type EventId } from '@khala/contracts/messaging/index';
 import type { ConversationSummary } from '../../ui/conversation';
@@ -322,11 +322,12 @@ describe('plain encrypted channel send', () => {
     clientTxnId: 'txn_1',
     content: { v: 1, kind: 'text', body: 'hello' } as MessageContent,
   };
-  const clientFor = (room: Room | null = { hasEncryptionStateEvent: () => true } as Room) => ({
+  const clientFor = (room: Room | null = { hasEncryptionStateEvent: () => true, getEventForTxnId: () => undefined } as unknown as Room) => ({
     getRoom: vi.fn(() => room),
     sendEvent: vi.fn(async () => ({ event_id: '$evt1' })),
     getDeviceId: vi.fn(() => 'KH_WEB_ONE'),
-  }) as unknown as Pick<MatrixClient, 'getRoom' | 'sendEvent' | 'getDeviceId'>;
+    resendEvent: vi.fn(async () => ({ event_id: '$evt1' })),
+  }) as unknown as Pick<MatrixClient, 'getRoom' | 'sendEvent' | 'resendEvent' | 'getDeviceId'>;
 
   it('sends once with the transaction ID and performs no control request', async () => {
     const fetch = vi.fn(() => { throw new Error('unexpected control request'); });
@@ -339,6 +340,16 @@ describe('plain encrypted channel send', () => {
       input.roomId, EventType.RoomMessage, { msgtype: 'm.text', body: 'hello' }, 'txn_1',
     );
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed send by resending its event, which keeps the transaction ID', async () => {
+    const failed = { status: EventStatus.NOT_SENT } as MatrixEvent;
+    const room = { hasEncryptionStateEvent: () => true, getEventForTxnId: vi.fn(() => failed) } as unknown as Room;
+    const client = clientFor(room);
+    await expect(sendRoomMessage(client, input)).resolves.toMatchObject({ kind: 'done', value: { eventId: '$evt1' } });
+    expect(room.getEventForTxnId).toHaveBeenCalledWith('txn_1');
+    expect(client.resendEvent).toHaveBeenCalledExactlyOnceWith(failed, room);
+    expect(client.sendEvent).not.toHaveBeenCalled();
   });
 
   it.each([null, { hasEncryptionStateEvent: () => false } as Room])('does not send without an encrypted channel (%s)', async room => {
