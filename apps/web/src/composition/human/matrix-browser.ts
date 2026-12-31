@@ -3,7 +3,7 @@ import { CHANNEL_EVENT_TYPE, decodeChannelEvent } from '@khala/contracts/m1/chan
 import {
   ClientEvent,
   Direction,
-  EventType,
+  EventStatus, EventType,
   Filter,
   MatrixEvent,
   MatrixEventEvent,
@@ -698,13 +698,16 @@ export async function rotatedDeviceId(crypto: Pick<CryptoApi, 'getEncryptionInfo
 }
 
 export async function sendRoomMessage(
-  client: Pick<MatrixClient, 'getRoom' | 'sendEvent' | 'getDeviceId'>,
+  client: Pick<MatrixClient, 'getRoom' | 'sendEvent' | 'resendEvent' | 'getDeviceId'>,
   input: { roomId: RoomId; clientTxnId: string; content: MessageContent },
 ): Promise<SubstrateEffect<{ eventId: EventId; authorDeviceId: DeviceId }>> {
   try {
-    if (!client.getRoom(input.roomId)?.hasEncryptionStateEvent()) return { kind: 'unavailable' };
+    const room = client.getRoom(input.roomId);
+    if (!room?.hasEncryptionStateEvent()) return { kind: 'unavailable' };
     const payload = encodeMessageContent(input.content);
-    const response = await client.sendEvent(input.roomId, EventType.RoomMessage,
+    // The SDK refuses a second `sendEvent` with a transaction ID it knows, so a retry resends its failed event.
+    const failed = room.getEventForTxnId(input.clientTxnId);
+    const response = failed?.status === EventStatus.NOT_SENT ? await client.resendEvent(failed, room) : await client.sendEvent(input.roomId, EventType.RoomMessage,
       payload as unknown as { msgtype: MsgType.Text | MsgType.Notice; body: string }, input.clientTxnId);
     return {
       kind: 'done',
@@ -815,7 +818,9 @@ export class MatrixSubstrate implements RoomSubstrate {
     await decryptTimelineEvents(active.client, events);
     if (this.runtime.active !== active) throw new Error('Matrix session changed during timeline decryption');
     const joinTs = ownJoinTs(active.client.getRoom(roomId), active.client.getUserId());
-    const visibleEvents = events.filter(event => !isPreJoinUndecryptable(event, joinTs));
+    // The SDK's local copy of a message being sent (`~` ID) is skipped: the timeline
+    // already shows its own pending row, and the copy cannot be matched to it.
+    const visibleEvents = events.filter(event => !event.getId()?.startsWith('~') && !isPreJoinUndecryptable(event, joinTs));
     const senders = [...new Set(visibleEvents.flatMap(event => event.getSender() ? [event.getSender()!] : []))];
     const session = participantSession(active);
     if (!session) {

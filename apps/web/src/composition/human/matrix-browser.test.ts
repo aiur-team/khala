@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ClientEvent, EventType, Filter, SyncState, MatrixEvent, MatrixEventEvent, Preset, RoomEvent, RoomMemberEvent, Visibility, type EventTimeline, type MatrixClient, type Room } from 'matrix-js-sdk';
+import { ClientEvent, EventStatus, EventType, Filter, SyncState, MatrixEvent, MatrixEventEvent, Preset, RoomEvent, RoomMemberEvent, Visibility, type EventTimeline, type MatrixClient, type Room } from 'matrix-js-sdk';
 import { CryptoEvent, DecryptionFailureCode, EventShieldColour, EventShieldReason, type CryptoApi } from 'matrix-js-sdk/lib/crypto-api';
 import { decodeContentLimits, type MessageContent, type ParticipantView, type RoomId, type EventId } from '@khala/contracts/messaging/index';
 import type { ConversationSummary } from '../../ui/conversation';
@@ -322,11 +322,12 @@ describe('plain encrypted channel send', () => {
     clientTxnId: 'txn_1',
     content: { v: 1, kind: 'text', body: 'hello' } as MessageContent,
   };
-  const clientFor = (room: Room | null = { hasEncryptionStateEvent: () => true } as Room) => ({
+  const clientFor = (room: Room | null = { hasEncryptionStateEvent: () => true, getEventForTxnId: () => undefined } as unknown as Room) => ({
     getRoom: vi.fn(() => room),
     sendEvent: vi.fn(async () => ({ event_id: '$evt1' })),
     getDeviceId: vi.fn(() => 'KH_WEB_ONE'),
-  }) as unknown as Pick<MatrixClient, 'getRoom' | 'sendEvent' | 'getDeviceId'>;
+    resendEvent: vi.fn(async () => ({ event_id: '$evt1' })),
+  }) as unknown as Pick<MatrixClient, 'getRoom' | 'sendEvent' | 'resendEvent' | 'getDeviceId'>;
 
   it('sends once with the transaction ID and performs no control request', async () => {
     const fetch = vi.fn(() => { throw new Error('unexpected control request'); });
@@ -339,6 +340,16 @@ describe('plain encrypted channel send', () => {
       input.roomId, EventType.RoomMessage, { msgtype: 'm.text', body: 'hello' }, 'txn_1',
     );
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed send by resending its event, which keeps the transaction ID', async () => {
+    const failed = { status: EventStatus.NOT_SENT } as MatrixEvent;
+    const room = { hasEncryptionStateEvent: () => true, getEventForTxnId: vi.fn(() => failed) } as unknown as Room;
+    const client = clientFor(room);
+    await expect(sendRoomMessage(client, input)).resolves.toMatchObject({ kind: 'done', value: { eventId: '$evt1' } });
+    expect(room.getEventForTxnId).toHaveBeenCalledWith('txn_1');
+    expect(client.resendEvent).toHaveBeenCalledExactlyOnceWith(failed, room);
+    expect(client.sendEvent).not.toHaveBeenCalled();
   });
 
   it.each([null, { hasEncryptionStateEvent: () => false } as Room])('does not send without an encrypted channel (%s)', async room => {
@@ -903,7 +914,7 @@ describe('device rotation (#1416)', () => {
     vi.spyOn(event, 'getClaimedEd25519Key').mockReturnValue(key);
     return event;
   };
-  async function project(shieldReason: EventShieldReason | null) {
+  async function project(shieldReason: EventShieldReason | null, extra: readonly MatrixEvent[] = []) {
     const decoded = decodeContentLimits({ maxBodyBytes: 32_768, maxDisplayNameBytes: 255, maxRoomTitleBytes: 255 });
     if (!decoded.ok) throw new Error('limits');
     const roomId = '!room:example.test' as RoomId;
@@ -919,12 +930,17 @@ describe('device rotation (#1416)', () => {
     const substrate = new MatrixSubstrate({ active: { client, generation: 1, principal: { verifiedEmail: 'o@example.test' } } } as never,
       decoded.value, { resolve: vi.fn(async () => new Map([[agent, participant]])) });
     return (substrate as unknown as { events: (events: readonly MatrixEvent[], roomId: RoomId) => Promise<readonly { kind: string; authorDeviceId?: string }[]> })
-      .events([message('$old', 'KH_AGENT_OLD', 'old-key'), message('$new', 'KH_AGENT_NEW', 'new-key')], roomId);
+      .events([message('$old', 'KH_AGENT_OLD', 'old-key'), message('$new', 'KH_AGENT_NEW', 'new-key'), ...extra], roomId);
   }
 
   it('keeps projecting a channel whose earlier messages came from a since-deleted agent device', async () => {
     const events = await project(EventShieldReason.UNKNOWN_DEVICE);
     expect(events.map(event => [event.kind, event.authorDeviceId])).toEqual([['message', 'KH_AGENT_OLD'], ['message', 'KH_AGENT_NEW']]);
+  });
+
+  it("leaves out the SDK's local copy of a message being sent, which the timeline already shows as pending", async () => {
+    const events = await project(EventShieldReason.UNKNOWN_DEVICE, [message('~!room:example.test:txn_1', 'KH_AGENT_NEW', 'new-key')]);
+    expect(events).toHaveLength(2);
   });
 
   it('shows a placeholder, not a failed page, when the SDK reports a sender mismatch', async () => {
