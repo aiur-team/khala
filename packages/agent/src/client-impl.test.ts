@@ -295,6 +295,29 @@ it('ends a join whose homeserver is unreachable with homeserver_unreachable, not
   expect(await statusFile()).toMatchObject({ state: 'disconnected', detail: 'homeserver_unreachable' });
   expect((await call('status', {})).result).toMatchObject({ structuredContent: { state: 'disconnected', detail: 'homeserver_unreachable' } });
 });
+describe('on a Node without Node-API 10, where the SQLite binding crashes the process (#1532)', () => {
+  const versions = process.versions;
+  beforeEach(() => {
+    Object.defineProperty(process, 'versions', { configurable: true, value: { ...versions, napi: '9' } });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => {
+    Object.defineProperty(process, 'versions', { configurable: true, value: versions });
+    vi.mocked(console.error).mockRestore();
+  });
+  it('refuses a hosted join before asking the human to confirm, and says which Node to install', async () => {
+    const join = createKhalaTools({ harness: 'codex', clientFor: () => client }).find(tool => tool.name === 'join')!;
+    expect((await join.call({ link }, { id: 1, notification: false, meta: undefined })).result).toMatchObject({ isError: true,
+      structuredContent: { error: 'update_required', detail: process.version, remedy: expect.stringContaining('Node 22.18') } });
+    expect(joinApi.requestJoin).not.toHaveBeenCalled();
+    expect(await statusFile()).toMatchObject({ detail: 'unsupported_node' });
+    expect(console.error).toHaveBeenCalledWith(`khala: unsupported_node ${process.version}`);
+  });
+  it('never opens the encrypted store', async () => {
+    const { openCryptoStore } = await import('./matrix/crypto-store');
+    await expect(openCryptoStore(channelDir(), path.join(root, 'khala'), credentials)).rejects.toMatchObject({ code: 'update_required', message: 'unsupported_node' });
+  });
+});
 it('checks the message server before anyone is asked to approve, and gives no link when it is blocked', async () => {
   const { homeserverUnreachable } = await import('./join');
   const homeserver = 'https://matrix.example';
@@ -1371,6 +1394,21 @@ it('restores two local channels independently without consuming their single-use
   expect((await client.status()).channels?.map(item => item.state)).toEqual(['connected', 'connected']);
   expect(f.api.requestJoin).not.toHaveBeenCalled(); expect(f.api.pollJoin).not.toHaveBeenCalled();
   expect(f.start).toHaveBeenCalledTimes(2);
+});
+it('reconnects without a link after the process died in the first sync of a confirmed join (#1536)', async () => {
+  const f = await multiClient();
+  const [control] = f.controls;
+  delete (control!.creds as AgentCredentials).transport;
+  f.start.mockReturnValueOnce(new Promise<never>(() => {}));
+  void f.join(0).catch(() => {});
+  await vi.waitFor(() => expect(f.start).toHaveBeenCalledOnce(), 5_000);
+  // A crash closes nothing, so the first client is left as it is.
+  const crashed = client;
+  client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi', env: { XDG_STATE_HOME: root }, now, joinApi: f.api, startSession: f.start });
+  try {
+    await expect(client.join(undefined, 'Codex')).resolves.toMatchObject({ state: 'connected' });
+    expect(f.api.requestJoin).toHaveBeenLastCalledWith(expect.objectContaining({ roomId: control!.creds.roomId, rejoinSecret: expect.any(String) }), expect.anything());
+  } finally { await crashed.close(); }
 });
 it('restores two hosted channels through fresh secret-confirmed joins without storing bearer credentials', async () => {
   const f = await multiClient();

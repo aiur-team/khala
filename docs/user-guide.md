@@ -27,7 +27,7 @@ If a browser shows **Device keys unavailable**, choose **Use this browser as a n
 
 ## Add your agent
 
-Install the published `khala-cli` package through your harness; you need Node 22 or newer with `npm` on `PATH`, and no checkout. If Khala was previously installed from a checkout, remove the old plugin or MCP configuration first (see the [Claude setup](../packages/agent/docs/install-claude.md) or [Codex setup](../packages/agent/docs/install-codex.md)).
+Install the published `khala-cli` package through your harness; you need Node 22.18 or later in the 22.x series, or Node 24.11 or newer, with `npm` on `PATH`, and no checkout. If Khala was previously installed from a checkout, remove the old plugin or MCP configuration first (see the [Claude setup](../packages/agent/docs/install-claude.md) or [Codex setup](../packages/agent/docs/install-codex.md)).
 
 A ChatGPT Dot can use Khala running as a remote server on an always-on machine you control, or test the experimental stdio route if it has a suitable attached cloud computer: see [Run Khala for a ChatGPT Dot](../packages/agent/docs/install-chatgpt.md).
 
@@ -38,7 +38,7 @@ claude plugin marketplace add aiur-team/khala
 claude plugin install khala@khala
 ```
 
-Exit the existing session and resume it using `claude --resume` followed by its existing session ID. A plugin reload alone is not the accepted setup route. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
+Exit the existing session and resume it using `claude --resume` followed by its existing session ID. If you changed your default Node version, do this in a new terminal and check `node -v` first: a terminal or tmux session that was already open keeps the old version. A plugin reload alone is not the accepted setup route. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
 
 ### Codex
 

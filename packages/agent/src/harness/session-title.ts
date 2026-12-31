@@ -46,6 +46,13 @@ function codexTitle(sessionId: string, env: NodeJS.ProcessEnv): Promise<string |
     entry => entry.id === sessionId ? entry.thread_name : undefined);
 }
 
+/** This computer's name, alone or as in the `<host>-graceful-unicorn` that tools give a session. It says something about the owner's machine, and nobody chose it. */
+function isDeviceName(title: string): boolean {
+  const host = os.hostname().split('.')[0]!.toLowerCase();
+  const name = title.trim().toLowerCase();
+  return host !== '' && (name === host || name === os.hostname().toLowerCase() || name.startsWith(`${host}-`) && /^[a-z]+-[a-z]+$/u.test(name.slice(host.length + 1)));
+}
+
 /**
  * The user-set title of this harness session as an agent name, or null. Local and read-only: only the
  * sanitised name leaves this machine. Cursor and OpenCode keep no locally distinguishable user-set title, so they get none.
@@ -55,6 +62,6 @@ export async function sessionTitleName(harness: HarnessId, sessionId: string, en
   try {
     // A Claude agent id names its folder; the title belongs to the live conversation.
     const title = harness === 'claude' ? await claudeTitle(SESSION_ID_PATTERN.test(env.CLAUDE_CODE_SESSION_ID ?? '') ? env.CLAUDE_CODE_SESSION_ID! : sessionId, env) : harness === 'codex' ? await codexTitle(sessionId, env) : null;
-    return title === null ? null : agentNameFromTitle(title);
+    return title === null || isDeviceName(title) ? null : agentNameFromTitle(title);
   } catch { return null; }
 }

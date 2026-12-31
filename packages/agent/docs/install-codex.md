@@ -1,6 +1,6 @@
 # Install Khala for Codex 0.160.0
 
-Requires Node 22 or newer with `npm` on `PATH`; no checkout, no pnpm.
+Requires Node 22.18 or later in the 22.x series, or Node 24.11 or newer, with `npm` on `PATH`; no checkout, no pnpm.
 
 1. Remove an old install first. In `$CODEX_HOME/config.toml` (default
    `~/.codex/config.toml`), delete any `[mcp_servers.khala]` table that `khala install

@@ -9,6 +9,7 @@ import nodeWebSQL from 'indexeddbshim/src/nodeWebSQL.js';
 import { IndexedDBStore } from 'matrix-js-sdk';
 import type { AgentCredentials } from '@khala/contracts/m1/agent-join';
 import { ensureStateDir, writeJsonAtomic, StateError } from '../state';
+import { assertNodeSupported } from '../node-support';
 
 // IndexedDBShim has one configuration per process. Map opaque database names to
 // validated channel directories, rather than changing its base path per client.
@@ -25,6 +26,7 @@ function privateFile(file: string): void {
   } finally { closeSync(fd); }
 }
 async function configure(dir: string, root: string): Promise<string> {
+  assertNodeSupported();
   await ensureStateDir(dir);
   const prefix = 'khala-' + createHash('sha256').update(path.resolve(dir)).digest('hex');
   databasePaths.set(prefix + '::matrix-sdk-crypto', path.join(dir, 'crypto.sqlite'));

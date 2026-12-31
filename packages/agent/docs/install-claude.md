@@ -2,7 +2,7 @@
 
 The plugin's MCP server, hooks and the `khala` command on Claude's Bash `PATH` all run
 `bin/khala`, a launcher that runs the published npm package `khala-cli` at the exact
-version the plugin pins. Requires Node 22 or newer with `npm` on `PATH`; no checkout, no
+version the plugin pins. Requires Node 22.18 or later in the 22.x series, or Node 24.11 or newer, with `npm` on `PATH`; no checkout, no
 pnpm.
 
 1. Add the marketplace and install at user scope:
@@ -12,7 +12,7 @@ pnpm.
    ```
 
 2. Restart Claude Code. For an already-running session, exit and run
-   `claude --resume <session id>` using its existing ID.
+   `claude --resume <session id>` using its existing ID. If you changed your default Node version, do this in a new terminal and check `node -v` first: a terminal or tmux session that was already open keeps the old version.
 
 3. Tell Claude: "Join this Khala channel: <link>". Open the confirmation link it
    returns and confirm. Claude checks that channel’s `status` entry to finish joining; another channel may already be connected.

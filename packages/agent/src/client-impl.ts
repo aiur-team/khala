@@ -22,6 +22,7 @@ import { checkImage, decryptAttachment, encryptAttachment, IMAGE_MAX_BYTES, imag
 import { LOCAL_OWNER_USER_ID } from '@khala/contracts/m1/local';
 import { hostedUsernameFromAgentName, saveHostedUsername } from './local/identity';
 import { sessionTitleName } from './harness/session-title';
+import { assertNodeSupported } from './node-support';
 import { TERMINAL_SESSION_DETAILS, stateRoot, ensureStateDir, filesForDir, readStateFile, removeStateFile, resolveStateDir, writeStateFile, StateError, channelFiles, readJoinFile, writeJoinFile, removeJoinFile, type SessionFiles, type StatusFile } from './state';
 
 export type KhalaAgentClientOptions = {
@@ -471,6 +472,9 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       const channelDir = attempt.files.dir;
       await writeStateFile(channelDir, 'session.json', credentials);
       if (!current(attempt)) return;
+      // Before the first sync, which can take the process down with it: the approval is already given, so a restart must not need another.
+      if (rejoinable && rejoinSecret) await writeStateFile(channelDir, 'resume.json', { link: attempt.link, label: attempt.label, workspace, secretHash: secretHash(), roomId: credentials.roomId, ...(credentials.transport === 'local' ? { localCredentials: credentials } : {}) } satisfies ResumeAuthorization);
+      await removeJoinFile(filesForDir(dir), attempt.link);
       const restoreStopAtEventId = savedEntries.at(-1)?.eventId;
       const start = () => (options.startSession ?? startChannelSession)(credentials, { ...(credentials.transport === 'local' ? {} : { cryptoStore: { dir: channelDir, root: stateRoot(options.env) } }), ...(restoreStopAtEventId ? { restoreStopAtEventId } : {}), checkRemoved: async () => {
         try {
@@ -613,9 +617,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         if (username !== null) attempt.appends = attempt.appends.then(() => saveHostedUsername(username, options.env)).catch(() => {});
       }
       await wait(attempt.appends);
-      await removeJoinFile(filesForDir(dir), attempt.link);
       if (current(attempt)) {
-        if (rejoinable && rejoinSecret) await writeStateFile(channelDir, 'resume.json', { link: attempt.link, label: attempt.label, workspace, secretHash: secretHash(), roomId: credentials.roomId, ...(credentials.transport === 'local' ? { localCredentials: credentials } : {}) } satisfies ResumeAuthorization);
         await setStatus(attempt, 'connected', attempt.cryptoReset || session.cryptoReset ? 'crypto_reset' : undefined);
         if (credentials.accessToken !== issuedCredentials.accessToken) {
           // Control currently creates a device for each rejoin. Once the saved
@@ -699,6 +701,8 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         attempts.set(link, attempt);
         if (restore) { channels.set(channelKey(restore.roomId), attempt); await setStatus(attempt, 'joining'); }
         try {
+          // Before the human is asked to confirm: the encrypted session could not start afterwards.
+          if (link.startsWith('https:')) assertNodeSupported();
           if (restore && !restore.localCredentials) {
             const state = await (await import('./matrix/crypto-store')).validateCryptoToken(attempt.files!.dir, options.fetch ?? fetch);
             if (state === 'corrupt') {

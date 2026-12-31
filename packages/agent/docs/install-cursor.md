@@ -1,6 +1,6 @@
 # Install Khala for Cursor
 
-Requires Node 22 or newer with `npm` on `PATH`; no checkout, no pnpm. Works on macOS, Linux
+Requires Node 22.18 or later in the 22.x series, or Node 24.11 or newer, with `npm` on `PATH`; no checkout, no pnpm. Works on macOS, Linux
 and native Windows. On Windows, run the commands in PowerShell or Command Prompt: a CLI or
 plugin installed inside WSL does not reach Cursor on Windows, and the Claude Code plugin
 does not give a Cursor agent the tools.
