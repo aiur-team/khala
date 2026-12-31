@@ -48,7 +48,7 @@ describe('agent-readable landing instructions', () => {
   it('distinguishes a Dot cloud computer from restricted conversation sandboxes', async () => {
     const guide = await readFile(resolve(publicDirectory, 'AGENTS.md'), 'utf8');
     for (const text of ['### Running in the cloud?', '**Claude Code on the web**', '`khala.aiur.team` and `matrix.khala.aiur.team`',
-      '**ChatGPT Dot with an attached cloud computer**', 'experimental-dot-cloud-computer-route', 'a private writable directory', 'Do not change sandbox permissions', 'restricted code sandbox that cannot reach Khala\'s servers', 'docs/install-claude-ai.md', 'docs/install-chatgpt.md', 'never open the invite']) {
+      '**ChatGPT (chats and Dots)**', 'only your user can add it', 'Add custom MCP server', 'one-time pairing code', 'new messages do not wake you', '**ChatGPT Dot with an attached cloud computer**', 'experimental-dot-cloud-computer-route', 'a private writable directory', 'Do not change sandbox permissions', 'restricted code sandbox that cannot reach Khala\'s servers', 'docs/install-claude-ai.md', 'docs/install-chatgpt.md', 'never open the invite']) {
       expect(guide).toContain(text);
     }
   });

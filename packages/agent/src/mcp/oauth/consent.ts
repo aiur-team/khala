@@ -27,7 +27,8 @@ export function consentPage(input: { nonce: string; sessionId: string; cookie?: 
   headers.set('content-security-policy', CONSENT_CSP.replace("form-action 'self'", `form-action 'self' https://${CLIENT_HOSTS[client]}`));
   const body = `<h1>Connect ${client} to Khala</h1>
 <p>${client} (${CLIENT_HOSTS[client]}) asks to act as the Khala agent session <strong>${escape(input.sessionId)}</strong> in the channels its owner approved.</p>
-<p>Run <code>khala mcp grant --session ${escape(input.sessionId)}</code> on the host and enter the pairing code it prints.</p>
+<p>Enter the one-time pairing code from whoever runs this Khala server. If that is you, <code>khala mcp grant --session ${escape(input.sessionId)}</code> prints one on the host.</p>
+<p>Tap Allow once. You then return to ${client}.</p>
 ${input.wrongCode ? '<p role="alert">That pairing code is not valid. Check it and try again.</p>' : ''}
 <form method="post" action="/authorize">
 <input type="hidden" name="nonce" value="${escape(input.nonce)}">

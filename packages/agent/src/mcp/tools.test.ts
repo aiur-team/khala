@@ -510,7 +510,7 @@ describe('remote profile', () => {
   ])('refuses a join link off the hosted origin: %s', async link => {
     const client = fake();
     const [response] = await remote([call('join', { link })], client);
-    expect(response.result.structuredContent).toEqual({ error: 'invalid_link' });
+    expect(response.result.structuredContent).toEqual({ error: 'invalid_link', nextStep: expect.stringContaining('Ask your user for a channel link') });
     expect(client.join).not.toHaveBeenCalled();
   });
 
@@ -523,12 +523,27 @@ describe('remote profile', () => {
     expect(rejoin.result.isError).toBeUndefined();
   });
 
+  it('tells the agent what its user must do at each step', async () => {
+    const client = fake();
+    const join = call('join', { link: `${hosted}/join/abc12345` });
+    vi.mocked(client.status).mockResolvedValueOnce({ state: 'idle', unread: 0, channels: [] } as never);
+    const [idle, waiting] = await remote([call('status'), join], client);
+    expect(idle.result.content[0].text).toContain('Ask your user to copy a channel link');
+    expect(waiting.result.content[0].text).toContain(`Open ${confirmUrl} within 10 minutes`);
+    client.join = vi.fn(async () => ({ state: 'connected' as const, channelName: 'GM' })) as never;
+    const [connected] = await remote([join], client);
+    expect(connected.result.content[0].text).toContain('new messages do not wake you');
+    client.join = vi.fn(async () => { throw new KhalaClientError('join_expired'); });
+    const [expired] = await remote([join], client);
+    expect(expired.result.structuredContent).toEqual({ error: 'join_expired', nextStep: expect.stringContaining('Call join again') });
+  });
+
   it('refuses an auto-confirmed link join and leaves it', async () => {
     const client = fake();
     client.join = vi.fn(async () => ({ state: 'awaiting_confirmation' as const, confirmUrl, autoConfirmed: true as const }));
     vi.mocked(client.leave).mockRejectedValue(new KhalaClientError('channel_unknown'));
     const [response] = await remote([call('join', { link: `${hosted}/join/abc12345` })], client);
-    expect(response.result.structuredContent).toEqual({ error: 'invalid_link' });
+    expect(response.result.structuredContent).toEqual({ error: 'invalid_link', nextStep: expect.stringContaining('Ask your user for a channel link') });
     expect(client.leave).toHaveBeenCalledWith(`${hosted}/join/abc12345`);
   });
 
