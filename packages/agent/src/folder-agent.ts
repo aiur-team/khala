@@ -56,6 +56,9 @@ const same = (a: Proc | undefined, b: Proc | null | undefined) => !!a && !!b && 
 async function alive(proc: Proc | undefined, read: ProcessReader): Promise<boolean> {
   return !!proc && Number.isSafeInteger(proc.pid) && proc.pid > 0 && same(proc, await read(proc.pid));
 }
+/** Linux start times are clock ticks since boot. Elsewhere they are not comparable, and the newest claim wins as before. */
+const startedLater = (a: Proc | undefined, b: Proc | undefined): boolean =>
+  !!a && !!b && [a, b].every(proc => /^\d+$/u.test(proc.startTime)) && Number(a.startTime) > Number(b.startTime);
 async function self(read: ProcessReader): Promise<{ me: ProcessInfo; harness: ProcessInfo | null } | null> {
   const me = await read(process.pid);
   return me ? { me, harness: await nearestNonShellAncestor(process.pid, read) } : null;
@@ -64,20 +67,24 @@ async function self(read: ProcessReader): Promise<{ me: ProcessInfo; harness: Pr
 /**
  * The newest session in a folder takes over its agent: claim it, then wait (bounded) until the previous
  * live owner has closed its connection, so one crypto store and one Matrix member serve the folder.
+ * An MCP server that merely restarts inside an older, still open Claude does not take the agent back from a
+ * newer live one: false. `explicit` (the agent called `join`) always claims.
  */
-export async function claimAgent(dir: string, options: { read?: ProcessReader; timeoutMs?: number } = {}): Promise<void> {
+export async function claimAgent(dir: string, options: { read?: ProcessReader; timeoutMs?: number; explicit?: boolean } = {}): Promise<boolean> {
   const read = options.read ?? readProcess;
   const current = await self(read);
-  if (!current) return;
+  if (!current) return true;
   const previous = await readJson<AgentOwner>(ownerFile(dir));
   const owner: AgentOwner = { pid: current.me.pid, startTime: current.me.startTime,
     ...(current.harness ? { harness: { pid: current.harness.pid, startTime: current.harness.startTime } } : {}) };
+  if (!options.explicit && previous && startedLater(previous.harness, owner.harness) && await alive(previous, read) && await alive(previous.harness, read)) return false;
   await writeJsonAtomic(ownerFile(dir), owner);
-  if (!previous || same(previous, current.me)) return;
+  if (!previous || same(previous, current.me)) return true;
   const deadline = Date.now() + (options.timeoutMs ?? 15_000);
   while (Date.now() < deadline && await alive(previous, read) && !same(previous, await readJson<Proc>(releasedFile(dir)))) {
     await new Promise(resolve => setTimeout(resolve, 200));
   }
+  return true;
 }
 
 /** Written by a superseded owner once its connection is closed. */

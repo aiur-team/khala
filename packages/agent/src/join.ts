@@ -1,4 +1,4 @@
-import { AGENT_REJOIN_ROTATION_HEADER, type AgentCredentials, type AgentJoinCreated, type AgentJoinFailure } from '@khala/contracts/m1/agent-join';
+import { type AgentCredentials, type AgentJoinCreated, type AgentJoinFailure } from '@khala/contracts/m1/agent-join';
 import { harnessInfo, isHarnessId, type HarnessId } from '@khala/contracts/m1/harness';
 import { restartHelper } from './local/lifecycle';
 import { validateAgentName } from '@khala/contracts/messaging/agent-names';
@@ -91,9 +91,10 @@ export async function requestJoin(input: { link: string; harness: HarnessId; lab
   let body = await json(response);
   let code = serverCode(body);
   if (response.status === 404 && code === 'link_unavailable' && input.sessionId && input.rejoinSecret && input.roomId) {
+    // Never asks to rotate the secret: this session has one secret for all its channels, so a new one from
+    // one channel's rejoin would lock it out of the others.
     const rejoinResponse = await post(new URL('/api/agent/rejoin', origin), origin,
-      { roomId: input.roomId, harness: input.harness, label: label.name, sessionId: input.sessionId, rejoinSecret: input.rejoinSecret }, deps, undefined,
-      { [AGENT_REJOIN_ROTATION_HEADER]: '1' });
+      { roomId: input.roomId, harness: input.harness, label: label.name, sessionId: input.sessionId, rejoinSecret: input.rejoinSecret }, deps);
     body = await json(rejoinResponse);
     code = serverCode(body);
     if (rejoinResponse.status === 404 && code === 'rejoin_unavailable') throw new KhalaClientError('link_unavailable', 'reinvite_needed');

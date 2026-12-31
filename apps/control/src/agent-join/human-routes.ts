@@ -1,4 +1,4 @@
-import { rejoinIdentity, rejoinApprovalKey, validRejoinApproval, type RejoinApproval } from './rejoin';
+import { accountIdentityOf, rejoinIdentity, rejoinApprovalKey, validRejoinApproval, type RejoinApproval } from './rejoin';
 import { agentRemoved, readRoomRemovals, setAgentRemoved } from '../invitations/removals';
 import { readApproveJoins } from '../invitations/approve-joins';
 import { rememberAgentSession, rememberRoomAgent } from './session-status';
@@ -83,6 +83,14 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
     const result = await deps.inspectMembership(principal.ownerId, record.roomId as RoomId);
     return result.kind === 'joined' ? null : result.kind === 'absent' ? error(403, 'not_member') : unavailable();
   }
+  /** What the agent's account is derived from; null when the approval store is unavailable. */
+  async function accountIdentity(record: JoinRecord, ownerId: OwnerId): Promise<string | null> {
+    const identity = rejoinIdentity(record);
+    if (identity === undefined) return record.joinId;
+    const read = await safeRead(deps.store, rejoinApprovalKey(identity));
+    if (read.kind === 'unavailable') return null;
+    return accountIdentityOf(identity, read.kind === 'record' && validRejoinApproval(read.record.value) && read.record.value.ownerId === ownerId ? read.record.value : undefined);
+  }
   async function confirm(joinId: string, principal: Pick<AuthPrincipal, 'ownerId' | 'verifiedEmail'>, approvedUsername?: string): Promise<Response> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const read = await deps.joins.read(joinId);
@@ -106,7 +114,8 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
       }
       const username = await usernameOf(principal, approvedUsername);
       if (!username) return unavailable();
-      const identityId = rejoinIdentity(record) ?? joinId;
+      const identityId = await accountIdentity(record, principal.ownerId);
+      if (identityId === null) return unavailable();
       const userId = deps.provisioner.agentUserId(identityId, principal.ownerId);
       // Only a human confirm (no approvedUsername) re-adds an agent someone removed (#1396).
       if (approvedUsername === undefined && !await setAgentRemoved(deps.store, record.roomId as RoomId, userId, false)) return unavailable();
@@ -163,7 +172,7 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
       record = staged; revision = stagedResult.revision;
       if (effectiveState(record, deps.clock()) === 'expired') { await deps.joins.read(joinId); return json(200, viewOf(record)); }
       if (approvedUsername !== undefined) {
-        const approval = await safeRead(deps.store, rejoinApprovalKey(identityId));
+        const approval = await safeRead(deps.store, rejoinApprovalKey(rejoinIdentity(record) ?? joinId));
         if (approval.kind !== 'record' || !validRejoinApproval(approval.record.value)
           || approval.record.value.revoked || approval.record.value.ownerId !== principal.ownerId) return unavailable();
       }
@@ -196,7 +205,8 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
     if (read.kind === 'record' && (!validRejoinApproval(read.record.value) || read.record.value.ownerId !== record.ownerId)) return false;
     // A confirmed retry repairs an absent grant; it never reverses a later revocation.
     if (read.kind === 'record' && (repairOnly || (read.record.value as RejoinApproval).generation > generation)) return true;
-    const value: RejoinApproval = { v: 1, ownerId: record.ownerId as OwnerId, ownerLabel, generation };
+    const account = accountIdentityOf(identity, read.kind === 'record' ? read.record.value as RejoinApproval : undefined);
+    const value: RejoinApproval = { v: 1, ownerId: record.ownerId as OwnerId, ownerLabel, generation, ...(account === identity ? {} : { accountIdentity: account }) };
     const result = await writeAndResolve(deps.store, { key, expectedRevision: read.kind === 'record' ? read.record.revision : null,
       operationId: `rejoin.${record.joinId}`, next: { value, expiresAt: null } });
     return result.kind === 'applied' || result.kind === 'conflict' && validRejoinApproval(result.current?.value)
@@ -217,7 +227,7 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
     if (removals === 'unavailable') throw Error('unavailable');
     const removal = removals?.owners[grant.ownerId];
     if (removal && (!removal.complete || removal.generation > grant.generation)) return true;
-    const agentGone = await agentRemoved(deps.store, read.record.roomId as RoomId, deps.provisioner.agentUserId(identity, grant.ownerId));
+    const agentGone = await agentRemoved(deps.store, read.record.roomId as RoomId, deps.provisioner.agentUserId(accountIdentityOf(identity, grant), grant.ownerId));
     if (agentGone === 'unavailable') throw Error('unavailable');
     if (agentGone) return true;
     const response = await confirm(joinId, { ownerId: grant.ownerId, verifiedEmail: '' }, grant.ownerLabel);
@@ -269,7 +279,7 @@ export function createAgentJoinHumanHandlers(deps: AgentJoinHumanDeps) {
         if (!username) return unavailable();
         // The name it will join as, as confirm() picks it: a rejoining agent keeps its current name (owner renames
         // included); a new one takes its session title or default, numbered when someone in this channel holds it.
-        const userId = deps.provisioner.agentUserId(rejoinIdentity(read.record) ?? joinId, principal.ownerId);
+        const userId = deps.provisioner.agentUserId(await accountIdentity(read.record, principal.ownerId) ?? joinId, principal.ownerId);
         const owned = await safeRead(deps.store, agentOwnerRecordKey(userId));
         const previous = owned.kind === 'record' ? decodeAgentOwnerRecord(owned.record.value) : null;
         if (previous?.ok && previous.value.ownerId === principal.ownerId) view.label = previous.value.label;
