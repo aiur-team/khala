@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import { decodeListeningModeCommand, DEFAULT_IDLE_MUTE_MIN, type ListeningMode } from '@khala/contracts/m1/listening-mode';
 import { ATTENTION, applyArchived, applyListeningMode, delegateChannel, idleMuteDue, isDelegated, readModeState } from './mode';
 import { createHash, randomBytes } from 'node:crypto';
-import { encodeChannelEvent, foldCoordination, type CoordinationEvent } from '@khala/contracts/m1/channel-event';
+import { encodeChannelEvent, foldApprovals, foldCoordination, type Approval, type ApprovalEvent, type CoordinationEvent } from '@khala/contracts/m1/channel-event';
 import { validAgentRejoinSecret, type AgentCredentials, type AgentJoinCreated, type Harness } from '@khala/contracts/m1/agent-join';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import { CHANNEL_EVENT_TYPE } from '@khala/contracts/m1/channel-event';
@@ -200,17 +200,50 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
   const FOLD_EVENTS = 1000;
   /** Folds coordination state incrementally: pages back only to the newest entry fold.json has seen. */
   async function foldedState(session: ChannelSession, roomId: string, dir: string | undefined) {
-    type Fold = { lastEventId: string; events: CoordinationEvent[] };
+    return coordination(await coordinationEvents(session, roomId, dir));
+  }
+  type FoldEvent = CoordinationEvent & ApprovalEvent;
+  const isApproval = (event: FoldEvent) => event.content.kind === 'approval_request' || event.content.kind === 'approval';
+  /** `need`: an event the result must hold; if the cache passed it by (it was undecryptable then), history is read again. */
+  async function coordinationEvents(session: ChannelSession, roomId: string, dir: string | undefined, need?: string): Promise<FoldEvent[]> {
+    type Fold = { lastEventId: string; events: FoldEvent[] };
     const cached = dir ? await readStateFile<Fold>(dir, 'fold.json').catch(() => null) : null;
     const valid = cached && typeof cached.lastEventId === 'string' && Array.isArray(cached.events) ? cached : null;
     const scanned = await scan(session, roomId, undefined, entries => valid !== null && entries.some(entry => entry.eventId === valid.lastEventId));
     const seen = valid ? scanned.entries.findIndex(entry => entry.eventId === valid.lastEventId) : -1;
-    const events = [...(seen >= 0 ? valid!.events : []), ...(seen >= 0 ? scanned.entries.slice(seen + 1) : scanned.entries).flatMap(entry =>
-      entry.eventKind && entry.data ? [{ sender: entry.sender, by: entry.senderLabel, at: entry.ts, content: { kind: entry.eventKind, data: entry.data } }] : [])]
-      .slice(-FOLD_EVENTS);
+    const project = (entries: InboxEntry[]): FoldEvent[] => entries.flatMap(entry => entry.eventKind && entry.data
+      ? [{ eventId: entry.eventId, sender: entry.sender, by: entry.senderLabel, at: entry.ts, content: { kind: entry.eventKind, data: entry.data,
+        ...(entry.eventKind === 'approval_request' ? { summary: entry.body } : {}) } }] : []);
+    // Past a gap, only approvals stay valid: a request is answered by its ID, however long that takes.
+    let events = [...(seen >= 0 ? valid!.events : valid?.events.filter(isApproval) ?? []), ...project(seen >= 0 ? scanned.entries.slice(seen + 1) : scanned.entries)];
+    if (need && seen >= 0 && !events.some(event => event.eventId === need)) {
+      const all = project((await scan(session, roomId)).entries);
+      const ids = new Set(all.map(event => event.eventId));
+      events = [...events.filter(event => !ids.has(event.eventId)), ...all];
+    }
+    events = events.slice(-FOLD_EVENTS);
     const newest = scanned.entries.at(-1)?.eventId;
     if (dir && newest && newest !== valid?.lastEventId) await writeStateFile(dir, 'fold.json', { lastEventId: newest, events }).catch(() => {});
-    return coordination(events);
+    return events;
+  }
+  /** Rewrites approval replies by the shared rule: one that counts for this agent's own request reads as its user's answer and wakes it. */
+  async function settleApprovals(entries: InboxEntry[], session: ChannelSession, roomId: string, dir: string | undefined): Promise<InboxEntry[]> {
+    const last = entries.filter(entry => entry.eventKind === 'approval').at(-1);
+    if (!last) return entries;
+    let approvals: Approval[] | null = null;
+    try { approvals = foldApprovals(await coordinationEvents(session, roomId, dir, last.eventId)); } catch { /* Said below. */ }
+    return entries.map(entry => {
+      if (entry.eventKind !== 'approval') return entry;
+      const found = approvals?.find(approval => approval.decision?.eventId === entry.eventId);
+      if (!found) {
+        const ignored: InboxEntry = { ...entry, eventKind: 'approval.ignored' };
+        delete ignored.data;
+        return approvals ? ignored : { ...ignored, mention: true, body: 'An approval reply could not be checked. Read the channel again to see whether it counts.' };
+      }
+      const by = found.sender === session.userId && found.to === session.inviter(roomId) ? 'your user' : entry.senderLabel;
+      return { ...entry, body: `${found.decision!.value === 'approved' ? 'Approved' : 'Denied'} by ${by}: ${found.summary}`,
+        ...(found.sender === session.userId ? { mention: true as const } : {}) };
+    });
   }
 
   function refs(): ChannelRef[] {
@@ -486,8 +519,9 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
           if (!current(attempt)) return;
           // Before the entry lands, so the frame that delivers a rename already says the new name.
           if (message.type === 'm.room.member') await trackOwnName(attempt, session, message, credentials.transport === 'local');
-          const entry = inboxEntry(message, session, attempt.acceptEventKey);
-          if (!entry) return;
+          const received = inboxEntry(message, session, attempt.acceptEventKey);
+          if (!received) return;
+          const [entry] = await settleApprovals([received], session, credentials.roomId, channelDir) as [InboxEntry];
           if (isHumanMessage(entry)) attempt.lastHumanAt = Math.max(attempt.lastHumanAt ?? 0, Date.parse(entry.ts));
           if (await appendInbox(channelDir, entry) && current(attempt) && isWakeEntry(entry)) {
             try { options.onInboxAppend?.(entry); } catch { /* A waker cannot break intake. */ }
@@ -768,14 +802,15 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       if (filter?.kinds || filter?.mentionsOnly) {
         const matches = (entry: InboxEntry) => readMatches(entry, filter, you);
         const found = await scan(session, credentials.roomId, before, entries => entries.filter(matches).length > limit);
-        const selected = found.entries.filter(matches);
+        const selected = (await settleApprovals(found.entries, session, credentials.roomId, attempt.files?.dir)).filter(matches);
         const messages = selected.slice(-limit);
         const nextBefore = selected.length > limit ? messages[0]!.eventId : found.nextBefore;
         return { ...readResult(attempt, session, credentials.roomId, messages, before === undefined), ...(nextBefore !== undefined ? { nextBefore } : {}), ...state };
       }
       const page = await session.history(credentials.roomId, limit, before);
       const acceptKey = createEventKeyFilter();
-      const messages = page.messages.filter(m => m.roomId === credentials.roomId).map(m => inboxEntry(m, session, acceptKey)).filter((entry): entry is InboxEntry => entry !== null);
+      const messages = await settleApprovals(page.messages.filter(m => m.roomId === credentials.roomId).map(m => inboxEntry(m, session, acceptKey))
+        .filter((entry): entry is InboxEntry => entry !== null), session, credentials.roomId, attempt.files?.dir);
       return { ...readResult(attempt, session, credentials.roomId, messages, before === undefined), ...(page.nextBefore !== undefined ? { nextBefore: page.nextBefore } : {}), ...state };
     } catch (error) { throw safeError(error); }
   }
@@ -994,7 +1029,13 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
     async sendChannelEvent(content, channel) {
       await initialize();
       const { session, credentials, attempt } = requireSession(channel);
-      const encoded = encodeChannelEvent(content);
+      let addressed = content;
+      if (content.kind === 'approval_request' && !content.data?.to) {
+        const owner = session.inviter(credentials.roomId);
+        if (!owner) throw new KhalaClientError('approver_unknown');
+        addressed = { ...content, data: { ...content.data, to: owner } };
+      }
+      const encoded = encodeChannelEvent(addressed);
       if (!encoded.ok) throw new KhalaClientError('internal_error', 'invalid_event');
       const txnId = encoded.value.key === undefined ? undefined
         : 'khev-' + createHash('sha256').update(encoded.value.key).digest('hex').slice(0, 32);
@@ -1011,6 +1052,8 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         if (held) return held;
         const sent = await session.sendChannelEvent(credentials.roomId, encoded.value, txnId);
         if (current(attempt) && attempt.status.state === 'send_failed') await setStatus(attempt, 'connected');
+        // Saves the request beside the fold, so its answer is still recognised after a long gap or a restart.
+        if (encoded.value.kind === 'approval_request') await coordinationEvents(session, credentials.roomId, attempt.files?.dir).catch(() => undefined);
         // The event is posted; a failed recheck must not report the send as failed.
         return await holder().catch(() => undefined) ?? sent;
       } catch (error) {
@@ -1018,6 +1061,13 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         if (current(attempt)) await setStatus(attempt, 'send_failed', errorDetail(error, 'send_failed'));
         throw new KhalaClientError('send_failed');
       }
+    },
+    async approvals(channel) {
+      await initialize();
+      const { session, credentials, attempt } = requireSession(channel);
+      try {
+        return foldApprovals(await coordinationEvents(session, credentials.roomId, attempt.files?.dir)).filter(approval => approval.sender === session.userId);
+      } catch (error) { throw safeError(error); }
     },
     async setMode(mode, input, channel) {
       await initialize();

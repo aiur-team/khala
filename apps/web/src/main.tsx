@@ -71,6 +71,7 @@ function startHostedApplication(target: Element, appOrigin: string, homeserverOr
     subscribeListeningModes: matrix.subscribeListeningModes,
     subscribeMembership: matrix.subscribeMembership,
     setListeningMode: matrix.setListeningMode,
+    decideApproval: matrix.decideApproval,
     isJoined: matrix.isJoined,
     participant: matrix.participant,
     roomParticipants: matrix.roomParticipants,

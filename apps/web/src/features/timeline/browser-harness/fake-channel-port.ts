@@ -7,6 +7,7 @@ import type {
   MessageContent, OperationResult, ParticipantView, ChannelPort, ChannelRejection, ChannelSnapshot, SendState, TimelineItem,
 } from '@khala/contracts/messaging/index';
 import type { TimelineEntriesView, TimelineRow } from '../controller';
+import { encodeChannelEvent } from '@khala/contracts/m1/channel-event';
 import { ok, outcomeUnknown } from '@khala/contracts/messaging/outcomes';
 
 const alice: ParticipantView = { participantId: 'alice' as never, kind: 'human', ownerId: 'owner_alice' as never, displayName: 'Alice', deviceIds: [] };
@@ -61,6 +62,7 @@ export function createFakeChannelPort(empty = false) {
   let membership: ChannelSnapshot['room']['membership'] = 'joined';
   const listeners = new Set<(snapshot: ChannelSnapshot) => void>();
   const entryListeners = new Set<(view: TimelineEntriesView) => void>();
+  const channelEvents: TimelineRow[] = [];
   let encrypted: TimelineRow | null = null;
   // `?matrix` mimics the Matrix adapter: paginated history also joins the live
   // timeline and is republished in small batches, first as ciphertext, then decrypted.
@@ -71,6 +73,7 @@ export function createFakeChannelPort(empty = false) {
     const snapshot = currentSnapshot();
     const entries: TimelineRow[] = [...liveHistory, ...recent.map(item => ({ kind: 'message' as const, item }))];
     if (encrypted) entries.splice(liveHistory.length + 1, 0, encrypted);
+    entries.push(...channelEvents);
     return { ...snapshot, roomId, entries, historicalEventIds: [...historicalEventIds] as never };
   }
   function publishHistory(items: readonly TimelineItem[]) {
@@ -219,6 +222,13 @@ export function createFakeChannelPort(empty = false) {
     pushLiveMessage(body: string) {
       const item = makeItem(`live_${recent.length}`, agent, body);
       recent = [...recent, item];
+      emit();
+    },
+    /** `?approvals`: channel events from the agent (or the viewer, for a decision). */
+    pushEvent(id: string, from: 'agent' | 'viewer', input: Record<string, unknown>) {
+      const encoded = encodeChannelEvent(input);
+      if (!encoded.ok) throw new Error(JSON.stringify(encoded.error));
+      channelEvents.push({ kind: 'channel_event', eventId: id as never, participant: from === 'agent' ? agent : alice, content: encoded.value, receivedAt: new Date(Date.parse('2026-09-17T00:01:00Z')).toISOString() });
       emit();
     },
     bumpGeneration() {

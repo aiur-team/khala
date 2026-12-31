@@ -105,6 +105,7 @@ export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
       async sendImage(file, caption, channel) { await live(); return client.sendImage(file, caption, channel); },
       async downloadImage(eventId, channel) { await live(); return client.downloadImage(eventId, channel); },
       async sendChannelEvent(content, channel) { await live(); return channel === undefined ? client.sendChannelEvent(content) : client.sendChannelEvent(content, channel); },
+      async approvals(channel) { await live(); return client.approvals(channel); },
       async leave(channel, reason) { await live(); return reason === undefined ? client.leave(channel) : client.leave(channel, reason); },
       async setMode(mode, input, channel) { await live(); return client.setMode(mode, input, channel); },
       async close() {
