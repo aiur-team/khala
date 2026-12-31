@@ -157,6 +157,7 @@ export function createRealClientFactory(env: NodeJS.ProcessEnv, deps: {
       sendImage: (...args) => current.sendImage(...args),
       downloadImage: (...args) => current.downloadImage(...args),
       sendChannelEvent: (...args) => current.sendChannelEvent(...args),
+      approvals: (...args) => current.approvals(...args),
       leave: (...args) => current.leave(...args),
       setMode: (...args) => current.setMode(...args),
       close: () => current.close(),
