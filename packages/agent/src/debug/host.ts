@@ -282,6 +282,8 @@ async function summon(content: Record<string, unknown> | undefined): Promise<voi
   }
 }
 
+/** The client retries by itself; each try here can cost two of the 10 joins per 10 minutes that this address shares. */
+const mayRejoin = createHourlyLimit(2);
 /** Drops channels it was removed from, retries ones that lost their connection, and picks up missed approvals. */
 async function tend(): Promise<void> {
   const waiting = new Set((await jobs.list()).filter(job => job.state === 'asked').map(job => job.room));
@@ -290,7 +292,7 @@ async function tend(): Promise<void> {
     if (status.state === 'connected') for (const { roomId } of status.channels ?? []) if (roomId && waiting.has(roomId)) await settle(client, roomId).catch(error => log('settle_failed', { reason: reason(error) }));
     if (status.state !== 'disconnected') continue;
     if (TERMINAL_SESSION_DETAILS.some(detail => detail === status.detail)) { log('left', { detail: status.detail }); await forget(sessionId); }
-    else {
+    else if (mayRejoin(sessionId)) {
       const failure = await client.join(undefined, DEBUG_AGENT_NAME).then(() => null, reason);
       if (failure) log('rejoin_failed', { reason: failure });
       // ponytail: control allows 10 joins per 10 minutes per address, shared with the maintainer's own agents, so a
