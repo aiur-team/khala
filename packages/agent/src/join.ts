@@ -135,7 +135,9 @@ export async function requestJoin(input: { link: string; harness: HarnessId; lab
       if (code === 'link_unavailable') throw new KhalaClientError('link_unavailable', 'link_unavailable');
       fail('route_not_found');
     }
-    if (response.status === 429) fail('rate_limited');
+    if (response.status === 429) {
+      throw new KhalaClientError('rate_limited', 'rate_limited', { remedy: 'Khala refused this because of too many join attempts from this network or for this channel. The link was not checked and may still work. Wait 10 minutes, then call join once; if it is refused again, wait an hour.' });
+    }
     gatewayError(response.status, code);
     fail('protocol');
   }
