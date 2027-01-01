@@ -78,7 +78,7 @@ it.each([
   [400, { error: 'invalid_harness' }, 'update_required', "Khala's hosted service does not accept Claude Code agents yet. Local channels work now."],
   [404, { error: 'link_unavailable' }, 'link_unavailable', 'link_unavailable'],
   [404, { code: 'not_found', requestId: 'r1' }, 'internal_error', 'route_not_found'],
-  [429, {}, 'internal_error', 'rate_limited'], [500, {}, 'internal_error', 'protocol'],
+  [429, {}, 'rate_limited', 'rate_limited'], [500, {}, 'internal_error', 'protocol'],
   [400, { error: 'ps_9f syt_x r1' }, 'internal_error', 'protocol'],
   ...gatewayCases.map(([status, body, reason]) => [status, body, 'internal_error', reason] as [number, unknown, string, string]),
 ] satisfies [number, unknown, string, string][])('maps request status %s safely (%j)', async (status, body, code, reason) => {
