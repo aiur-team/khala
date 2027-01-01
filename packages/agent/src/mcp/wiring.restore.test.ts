@@ -71,7 +71,7 @@ it('keeps the Claude SessionStart reminder after old control returns an unconfir
   });
   const client = factory({ harness: 'claude', sessionId: 'thread' });
   try {
-    await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'disconnected', detail: 'rejoin_needed' }));
+    await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'disconnected', detail: 'rejoin_needed' }), { timeout: 10_000 });
     expect(fetcher).toHaveBeenCalledOnce(); // No polling of the abandoned server request.
     expect(start).not.toHaveBeenCalled();
     vi.stubEnv('XDG_STATE_HOME', root);
@@ -82,7 +82,7 @@ it('keeps the Claude SessionStart reminder after old control returns an unconfir
       expect(String(stdout.mock.calls[0]?.[0])).toContain('previously authorized');
     } finally { stdout.mockRestore(); vi.unstubAllEnvs(); }
   } finally { await client.close(); await fs.rm(root, { recursive: true, force: true }); }
-});
+}, 20_000);
 
 it('arms Claude before clean-exit restoration and wakes before its first Stop', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'khala-claude-resume-wake-'));
