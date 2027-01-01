@@ -250,4 +250,5 @@ export async function removeStateFile(dir: string, name: string): Promise<void> 
   }
 }
 
-export const TERMINAL_SESSION_DETAILS = ['left', 'removed', 'revoked', 'unauthorized', 'channel_deleted'] as const;
+/** Ends that forget the channel. A refused login ('unauthorized') is not one: the saved approval can still log in again. */
+export const TERMINAL_SESSION_DETAILS = ['left', 'removed', 'revoked', 'channel_deleted'] as const;

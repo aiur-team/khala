@@ -33,10 +33,15 @@ export type KhalaAgentClientOptions = {
 };
 type ResumeAuthorization = { link: string; label: string; workspace: string; secretHash: string; roomId: string; localCredentials?: AgentCredentials };
 const terminal: readonly string[] = TERMINAL_SESSION_DETAILS;
+/** Restore failures that can pass by themselves; the others need the user or a new invite. */
+const TRANSIENT_RESTORE = ['network', 'unavailable', 'feature_unavailable', 'protocol', 'rate_limited', 'not_connected', 'link_unavailable', 'homeserver_unreachable'];
+const RESTORE_RETRY_MS = [60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000];
 type Attempt = {
   label: string; restore?: ResumeAuthorization; link: string; created: AgentJoinCreated & { origin: string }; controller: AbortController;
   task: Promise<void>; session?: ChannelSession; credentials?: AgentCredentials;
   failure?: KhalaClientError; files?: SessionFiles; status: StatusFile; appends: Promise<void>; acceptEventKey: ReturnType<typeof createEventKeyFilter>;
+  /** The login saved by an earlier session, used as is: no join request, approval or invite. */
+  savedLogin?: AgentCredentials;
   cryptoReset?: boolean; readReceipt?: string; typingSince?: number | undefined; lastHumanAt?: number; unsubscribe?: () => void; unsubscribeMode?: () => void; unsubscribeEnded?: () => void; joined: boolean;
 };
 const IDLE_TIMEOUT_GUARD = Symbol('idle-timeout-guard');
@@ -405,6 +410,37 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
     try { return await Promise.race([session.sendChannelEvent(roomId, encoded.value).then(() => true, () => false), timeout]); }
     finally { clearTimeout(timer); }
   }
+  /** Whether the owner removed this agent. Unavailable is not proof of removal. */
+  async function ownerRemoved(origin: string, credentials: AgentCredentials): Promise<boolean> {
+    try {
+      const url = new URL('/api/agent/session/status', origin);
+      url.searchParams.set('userId', credentials.userId);
+      url.searchParams.set('roomId', credentials.roomId);
+      const response = await (options.fetch ?? fetch)(url, {
+        headers: { authorization: `Bearer ${credentials.accessToken}` }, signal: AbortSignal.timeout(5000),
+      });
+      if (!response.ok) return false;
+      const body: unknown = await response.json();
+      return typeof body === 'object' && body !== null && 'removed' in body && body.removed === true;
+    } catch { return false; }
+  }
+  /** Restores one saved channel; a failure that can pass by itself is tried again later. */
+  function restoreSaved(key: string, authorization: ResumeAuthorization, tries = 0): void {
+    const restoring = join(authorization.link, authorization.label, authorization).catch(error => {
+      const delay = RESTORE_RETRY_MS[tries];
+      if (closed || delay === undefined || !TRANSIENT_RESTORE.includes(safeError(error).message)) return;
+      setTimeout(() => { void restoreAgain(key, tries + 1); }, delay).unref();
+    });
+    restores.set(key, restoring);
+    void restoring.then(() => { if (restores.get(key) === restoring) restores.delete(key); });
+  }
+  async function restoreAgain(key: string, tries = 0): Promise<void> {
+    const ref = stored.get(key);
+    const live = channels.get(key);
+    if (closed || !ref || live && current(live)) return; // Left, or already back.
+    const authorization = await readStateFile<ResumeAuthorization>(ref.files.dir, 'resume.json').catch(() => null);
+    if (authorization && authorization.secretHash === secretHash() && !closed) restoreSaved(key, authorization, tries);
+  }
   async function background(attempt: Attempt): Promise<void> {
     const { signal } = attempt.controller;
     let abort: (() => void) | undefined;
@@ -428,7 +464,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         if (boundary && Number.isFinite(Date.parse(boundary))) { originalJoinedAt = boundary; savedJoinBoundary = true; }
         savedEntries = await readEntries(attempt.files);
       }
-      const issuedCredentials = attempt.restore?.localCredentials ?? await wait(api.pollJoin(input, { signal, ...fetchDeps }));
+      const issuedCredentials = attempt.restore?.localCredentials ?? attempt.savedLogin ?? await wait(api.pollJoin(input, { signal, ...fetchDeps }));
       approved = !attempt.restore;
       // Confirmed: the agent now connects, waits for its invite and syncs, so status says so (no silent 'joining').
       if (!attempt.restore && current(attempt)) await setStatus(attempt, 'joining', 'confirmed_syncing');
@@ -438,7 +474,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         await (await import('./matrix/crypto-store')).wipeCryptoStore(attempt.files!.dir, stateRoot(options.env), options.fetch ?? fetch);
         throw new KhalaClientError('not_connected', 'unauthorized');
       }
-      if (attempt.restore && !attempt.restore.localCredentials) {
+      if (attempt.restore && !attempt.restore.localCredentials && !attempt.savedLogin) {
         const cryptoStore = await import('./matrix/crypto-store');
         try { credentials = await cryptoStore.restoredCredentials(attempt.files!.dir, credentials); }
         catch (error) {
@@ -478,19 +514,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       if (rejoinable && rejoinSecret) await writeStateFile(channelDir, 'resume.json', { link: attempt.link, label: attempt.label, workspace, secretHash: secretHash(), roomId: credentials.roomId, ...(credentials.transport === 'local' ? { localCredentials: credentials } : {}) } satisfies ResumeAuthorization);
       await removeJoinFile(filesForDir(dir), attempt.link);
       const restoreStopAtEventId = savedEntries.at(-1)?.eventId;
-      const start = () => (options.startSession ?? startChannelSession)(credentials, { ...(credentials.transport === 'local' ? {} : { cryptoStore: { dir: channelDir, root: stateRoot(options.env) } }), ...(restoreStopAtEventId ? { restoreStopAtEventId } : {}), checkRemoved: async () => {
-        try {
-          const url = new URL('/api/agent/session/status', attempt.created.origin);
-          url.searchParams.set('userId', credentials.userId);
-          url.searchParams.set('roomId', credentials.roomId);
-          const response = await (options.fetch ?? fetch)(url, {
-            headers: { authorization: `Bearer ${credentials.accessToken}` }, signal: AbortSignal.timeout(5000),
-          });
-          if (!response.ok) return false;
-          const body: unknown = await response.json();
-          return typeof body === 'object' && body !== null && 'removed' in body && body.removed === true;
-        } catch { return false; }
-      } }).then(async session => {
+      const start = () => (options.startSession ?? startChannelSession)(credentials, { ...(credentials.transport === 'local' ? {} : { cryptoStore: { dir: channelDir, root: stateRoot(options.env) } }), ...(restoreStopAtEventId ? { restoreStopAtEventId } : {}), checkRemoved: () => ownerRemoved(attempt.created.origin, credentials) }).then(async session => {
         if (!current(attempt)) { await session.stop(); throw new KhalaClientError('internal_error'); }
         attempt.session = session;
         return session;
@@ -512,8 +536,9 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         // Serialize terminal writes with intake so a new room claim waits for
         // all old-attempt writes before creating its replacement session.
         attempt.appends = attempt.appends.then(async () => {
-          if (terminal.includes(reason)) await cleanup(attempt, true);
+          await cleanup(attempt, terminal.includes(reason));
           await setStatus(attempt, 'disconnected', reason);
+          if (reason === 'unauthorized') setTimeout(() => { void restoreAgain(channelKey(credentials.roomId)); }, 0);
         }).catch(() => {});
         attempt.controller.abort();
       });
@@ -566,7 +591,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       };
       const stopArchive = session.onOwnerArchived?.(intakeArchived);
       attempt.unsubscribeMode = () => { stopMode(); stopArchive?.(); };
-      if (!attempt.restore?.localCredentials) await wait(api.reportReady(input, { signal, timeoutMs: options.inviteTimeoutMs ?? 120_000, ...fetchDeps }));
+      if (!attempt.restore?.localCredentials && !attempt.savedLogin) await wait(api.reportReady(input, { signal, timeoutMs: options.inviteTimeoutMs ?? 120_000, ...fetchDeps }));
       await wait(session.waitForInvite(credentials.roomId, options.inviteTimeoutMs ?? 120_000));
       await wait(session.join(credentials.roomId));
       if (!current(attempt)) return;
@@ -637,7 +662,8 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       if (current(attempt)) {
         attempt.joined = false;
         const localStatus = attempt.restore?.localCredentials && typeof error === 'object' && error !== null && 'status' in error ? error.status : undefined;
-        if (localStatus === 401 && attempt.restore) {
+        // A saved login whose keys are damaged starts over under the saved approval.
+        if (attempt.restore && (localStatus === 401 || attempt.savedLogin && error instanceof (await import('./matrix/crypto-store')).CryptoStoreCorruptError)) {
           const fallbackRestore = { ...attempt.restore };
           delete fallbackRestore.localCredentials;
           await writeStateFile(attempt.files!.dir, 'resume.json', fallbackRestore);
@@ -716,6 +742,10 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
               attempt.cryptoReset = true;
             }
             if (state === 'unavailable') throw new KhalaClientError('not_connected', 'link_unavailable');
+            if (state === 'valid') {
+              const login = await (await import('./matrix/crypto-store')).savedLogin(attempt.files!.dir, restore.roomId, options.fetch ?? fetch);
+              if (login && !await ownerRemoved(new URL(link).origin, login)) attempt.savedLogin = login;
+            }
           }
           const signal = restore ? AbortSignal.any([attempt.controller.signal, AbortSignal.timeout(10_000)]) : attempt.controller.signal;
           let releaseAbort: (() => void) | undefined;
@@ -724,7 +754,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
             signal.addEventListener('abort', releaseAbort, { once: true });
             if (signal.aborted) releaseAbort();
           });
-          const request = restore?.localCredentials ? Promise.resolve({ ...attempt.created, origin: new URL(link).origin, autoConfirmed: true as const })
+          const request = restore?.localCredentials || attempt.savedLogin ? Promise.resolve({ ...attempt.created, origin: new URL(link).origin, autoConfirmed: true as const })
             : api.requestJoin({ link, harness: options.harness, label, ...(restore && !restore.localCredentials ? { roomId: restore.roomId } : {}), ...(rejoinSecret === undefined ? {} : { sessionId: options.sessionId, rejoinSecret }) }, { ...(options.env ? { env: options.env } : {}), ...(restore ? { fetch: (input, init) => (options.fetch ?? fetch)(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }) } : fetchDeps) });
           const checked = request.then(async created => {
             if (!restore && created.homeserver && created.autoConfirmed !== true) await api.checkHomeserver?.(created.homeserver, fetchDeps);
@@ -751,7 +781,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
           }
           attempt.created = created;
           const { joinId, pollSecret, confirmUrl, expiresAt } = created;
-          if (!restore?.localCredentials) await writeJoinFile(filesForDir(dir), link, { joinId, pollSecret, confirmUrl, expiresAt, link });
+          if (!restore?.localCredentials && !attempt.savedLogin) await writeJoinFile(filesForDir(dir), link, { joinId, pollSecret, confirmUrl, expiresAt, link });
           await writeAggregate();
           attempt.task = background(attempt).catch(() => {});
           if (created.autoConfirmed !== true) return { state: 'awaiting_confirmation' as const, confirmUrl };
@@ -865,9 +895,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
           }
           // Another cwd only skips the automatic restore; the agent's bare join may still use it.
           if (authorization.workspace !== workspace) return;
-          const restoring = join(authorization.link, authorization.label, authorization).catch(() => {});
-          restores.set(ref.key, restoring);
-          void restoring.then(() => { if (restores.get(ref.key) === restoring) restores.delete(ref.key); });
+          restoreSaved(ref.key, authorization);
         }));
       })();
     },

@@ -18,7 +18,7 @@ beforeEach(async () => {
   stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
 });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); await fs.rm(root, { recursive: true, force: true }); });
-it.each(['connected', 'closed', 'rejoin_needed'])('reminds a %s session to rejoin and arm Monitor before Stop', async state => {
+it.each(['connected', 'closed', 'rejoin_needed', 'unauthorized'])('reminds a %s session to rejoin and arm Monitor before Stop', async state => {
   await writeStatus(files, state === 'connected' ? 'connected' : 'disconnected', state === 'connected' ? undefined : state, undefined, 'CHANNELMARK', 'NAMEMARK');
   expect(await run(JSON.stringify({ session_id: 'session', hook_event_name: 'SessionStart', source: 'resume' }), [])).toBe(0);
   const output = String(stdout.mock.calls[0]?.[0]);
@@ -31,7 +31,7 @@ it.each(['connected', 'closed', 'rejoin_needed'])('reminds a %s session to rejoi
   expect(context.additionalContext).toContain('Re-arm on every Monitor deadline');
   expect(output).not.toMatch(/CHANNELMARK|NAMEMARK/);
 });
-it.each(['left', 'removed', 'revoked', 'unauthorized', 'channel_deleted'])('does not prompt a session removed by its owner: %s', async reason => {
+it.each(['left', 'removed', 'revoked', 'channel_deleted'])('does not prompt a session removed by its owner: %s', async reason => {
   await writeStatus(files, 'disconnected', reason, undefined, 'ecosystem');
   await run(JSON.stringify({ session_id: 'session', hook_event_name: 'SessionStart' }), []);
   expect(stdout).not.toHaveBeenCalled();

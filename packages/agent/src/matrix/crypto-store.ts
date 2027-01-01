@@ -266,6 +266,20 @@ export async function validateCryptoToken(dir: string, fetcher: typeof fetch = f
   } catch { return 'unavailable'; }
 }
 
+/** The saved login, if the homeserver still accepts it and its account is still in the room. */
+export async function savedLogin(dir: string, roomId: string, fetcher: typeof fetch = fetch): Promise<AgentCredentials | null> {
+  const identity = await readIdentity(path.join(dir, 'crypto.json'));
+  if (!identity?.accessToken) return null;
+  try {
+    const response = await fetcher(`${identity.homeserver}/_matrix/client/v3/joined_rooms`, {
+      headers: { authorization: `Bearer ${identity.accessToken}` }, signal: AbortSignal.timeout(5000),
+    });
+    const rooms = response.ok ? (await response.json() as { joined_rooms?: unknown } | null)?.joined_rooms : null;
+    return Array.isArray(rooms) && rooms.includes(roomId)
+      ? { homeserver: identity.homeserver, userId: identity.userId, deviceId: identity.deviceId, accessToken: identity.accessToken, roomId } : null;
+  } catch { return null; }
+}
+
 /** Reuse credentials only after control reauthorizes the same account and room. Control may answer with another
  * account (it once derived a new one per rejoin): the old store can't serve it, so the caller starts a fresh one. */
 export async function restoredCredentials(dir: string, issued: AgentCredentials): Promise<AgentCredentials> {
