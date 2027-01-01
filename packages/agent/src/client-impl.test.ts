@@ -1833,6 +1833,71 @@ it('logs out the old device before starting a replacement after a corrupt store 
   vi.resetModules();
 });
 
+describe('reconnecting with the saved login', () => {
+  /** A hosted channel joined earlier, its session closed, and every invite and stored approval since gone. */
+  async function savedChannel(server: { rooms?: string[]; removed?: boolean; whoami?: () => number }) {
+    const f = await multiClient(['A']);
+    const control = f.controls[0]!;
+    delete (control.creds as AgentCredentials).transport;
+    await f.join(0); await client.close();
+    const dir = channelFiles(f.files, control.creds.roomId).dir;
+    await fs.writeFile(path.join(dir, 'crypto.json'), JSON.stringify(control.creds), { mode: 0o600 });
+    const fetcher = vi.fn<typeof fetch>(async input => {
+      const url = String(input);
+      if (url.endsWith('/whoami')) return Response.json({ user_id: control.creds.userId, device_id: control.creds.deviceId }, { status: server.whoami?.() ?? 200 });
+      if (url.endsWith('/joined_rooms')) return Response.json({ joined_rooms: server.rooms ?? [control.creds.roomId] });
+      if (url.includes('/api/agent/session/status')) return Response.json({ removed: server.removed ?? false });
+      return Response.json({});
+    });
+    f.api.requestJoin.mockReset().mockRejectedValue(new KhalaClientError('link_unavailable', 'reinvite_needed'));
+    f.api.pollJoin.mockClear(); f.api.reportReady.mockClear(); f.start.mockClear();
+    client = createKhalaAgentClient({ harness: 'codex', sessionId: 'multi', env: { XDG_STATE_HOME: root }, now, joinApi: f.api, startSession: f.start, fetch: fetcher });
+    return { ...f, control, dir, fetcher };
+  }
+  it('needs no invite, approval or join request', async () => {
+    const f = await savedChannel({});
+    await client.resume!();
+    await vi.waitFor(async () => expect(await client.status('A')).toMatchObject({ state: 'connected' }));
+    expect(f.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ accessToken: f.control.creds.accessToken, deviceId: f.control.creds.deviceId, roomId: f.control.creds.roomId }), expect.anything());
+    for (const call of [f.api.requestJoin, f.api.pollJoin, f.api.reportReady]) expect(call).not.toHaveBeenCalled();
+    expect(JSON.stringify(await readStateFile(f.dir, 'resume.json'))).not.toContain(f.control.creds.accessToken);
+  });
+  it.each([['its owner removed it', { removed: true }], ['it is no longer in the room', { rooms: [] }]] as [string, { rooms?: string[]; removed?: boolean }][])('asks the server instead when %s', async (_case, server) => {
+    const f = await savedChannel(server);
+    await client.resume!();
+    await vi.waitFor(async () => expect(await client.status('A')).toMatchObject({ state: 'disconnected', detail: 'reinvite_needed' }));
+    expect(f.api.requestJoin).toHaveBeenCalledOnce(); expect(f.start).not.toHaveBeenCalled();
+  });
+  it('logs in again under the saved approval when the server refuses the login mid-session', async () => {
+    const f = await savedChannel({});
+    let ended!: (reason: 'unauthorized') => void;
+    Object.assign(f.control.session, { onEnded: (callback: typeof ended) => { ended = callback; return () => {}; } });
+    await client.resume!();
+    await vi.waitFor(async () => expect(await client.status('A')).toMatchObject({ state: 'connected' }));
+    f.api.requestJoin.mockImplementation(async input => ({ ...created, joinId: input.link, autoConfirmed: true as const }));
+    await fs.rm(path.join(f.dir, 'crypto.json')); // The ended session wipes its own keys.
+    ended('unauthorized');
+    await vi.waitFor(() => expect(f.start).toHaveBeenCalledTimes(2));
+    await vi.waitFor(async () => expect(await client.status('A')).toMatchObject({ state: 'connected' }));
+    expect(f.api.requestJoin).toHaveBeenCalledOnce();
+  });
+  it('tries again by itself after a failure that can pass, and not after close', async () => {
+    let status = 503;
+    const f = await savedChannel({ whoami: () => status });
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    await client.resume!();
+    await vi.waitFor(async () => expect(await client.status('A')).toMatchObject({ state: 'disconnected', detail: 'link_unavailable' }));
+    const retry = await vi.waitFor(() => { const found = timers.mock.calls.find(([, delay]) => delay === 60_000); expect(found).toBeDefined(); return found![0] as () => void; });
+    timers.mockRestore();
+    status = 200; retry();
+    await vi.waitFor(async () => expect(await client.status('A')).toMatchObject({ state: 'connected' }));
+    expect(f.start).toHaveBeenCalledOnce();
+    await client.close(); retry();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(f.start).toHaveBeenCalledOnce();
+  });
+});
+
 it('resets a revoked token and restores from the saved rejoin authorization', async () => {
   const f = await multiClient(['A']);
   delete (f.controls[0]!.creds as AgentCredentials).transport;

@@ -497,7 +497,7 @@ it.each(['room', 'workspace', 'hash', 'secret', 'link', 'label', 'localTransport
     expect(await owner()).toBeUndefined();
   },
 );
-it.each(['left', 'removed', 'revoked', 'unauthorized', 'channel_deleted'])(
+it.each(['left', 'removed', 'revoked', 'channel_deleted'])(
   'exits an armed restore when the channel becomes %s, despite stale unread messages', async detail => {
     await seed();
     const { target } = await restorableChannel();
