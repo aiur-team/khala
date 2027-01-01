@@ -173,8 +173,8 @@ it.each(['ownership', 'activity', 'consent', 'copy', 'draft', 'cursor-column', '
   });
  } });
  await driver.wake(ctx, wakeLine('1234abcd'));
- expect(sends()).toHaveLength(['activity', 'consent'].includes(kind) ? 2 : 1);
- if (['activity', 'consent'].includes(kind)) expect(sends().at(-1)).toEqual(['send-keys', '-t', '%7', '-N', String(wakeLine('1234abcd').length), 'BSpace']);
+ expect(sends()).toHaveLength(['activity', 'consent', 'capture'].includes(kind) ? 2 : 1);
+ if (['activity', 'consent', 'capture'].includes(kind)) expect(sends().at(-1)).toEqual(['send-keys', '-t', '%7', '-N', String(wakeLine('1234abcd').length), 'BSpace']);
 });
 it('rejects hostile caller text before executing any terminal command', async () => {
  for (const text of ['$(touch /tmp/evil)', 'hello; Enter', wakeLine('1234abcd') + '\nother']) await expect(make().wake(ctx, text)).rejects.toThrow('invalid_terminal_wake_line');

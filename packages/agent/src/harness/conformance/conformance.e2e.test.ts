@@ -226,6 +226,8 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
           // alone must make this previously suppressed batch wake successfully.
           await writeWakeSettings(stateRoot(world!.env), { consent: { [`${harness}/terminal`]: { at: new Date().toISOString() } }, off: {} });
           await eventually(async () => (await wakeCalls(world!)).slice(noConsentCalls.length).some(call => call.command === 'tmux' && call.argv.at(-1) === 'Enter'));
+          // Deliver that batch first: the next process would otherwise wake for it during the steps below.
+          await hook(agent, 'prompt');
           await agent.close(); agent = await McpProcess.start(world!, adapter, wakeDriver);
           expect(data(await agent.call('join', { link: channel.shareLink }))).toMatchObject({ state: 'connected' });
         }
