@@ -7,7 +7,7 @@ import { readCursor, readEntries, wakeStart, type Cursor } from './inbox';
 import { readListeningMode } from './mode';
 import { isWakeEntry, mentions, wakesAgent } from './events/receive';
 import { listChannels } from './channels';
-import { readJson, readWatcherStatus, sessionFiles, stateRoot, writeJsonAtomic, SESSION_ID_PATTERN, type SessionFiles } from './state';
+import { readJson, readWatcherStatus, sessionFiles, stateRoot, TERMINAL_SESSION_DETAILS, writeJsonAtomic, SESSION_ID_PATTERN, type SessionFiles } from './state';
 import { readActivity } from './activity';
 import { driverAllowed, readWakeState, wakeLine } from './wake/shared';
 import { MUSE_WAKE_REQUEST, type MuseWakeRequest } from './wake/muse-monitor';
@@ -17,6 +17,8 @@ import { readWakeSettings } from './wake/shared';
 const MARKER = 'monitor.json';
 const OBSERVATION = 'monitor-cursor.json';
 const TICK_MS = 2_000;
+/** A restart, a network problem or a computer waking from sleep looks disconnected for a moment. */
+const RECONNECT_GRACE_MS = 5 * 60_000;
 const NONCE_PATTERN = /^[a-f0-9-]{36}$/;
 const leaseFile = (dir: string, nonce: string) => path.join(dir, `monitor-${nonce}.json`);
 type Observation = { userId: string; roomId: string; count: number; lastEventId: string | null };
@@ -53,6 +55,7 @@ export async function watchSession(files: SessionFiles, io: {
   harness?: string;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
+  reconnectGraceMs?: number;
   stderr?: (line: string) => void;
 }): Promise<number> {
   const nonce = randomUUID();
@@ -73,14 +76,16 @@ export async function watchSession(files: SessionFiles, io: {
   let code = 0;
   let finish!: () => void;
   const finished = new Promise<void>(resolve => { finish = resolve; });
+  const isFinal = (reason: string) => reason === 'superseded' || TERMINAL_SESSION_DETAILS.some(detail => detail === reason);
   const stop = (exit = 0, reason = 'stopped') => {
     if (done) return;
     done = true; code = exit; for (const w of watchers) w.close(); clearInterval(timer);
-    if ((!qwen || exit !== 0) && !(io.untilMessage && exit === 0)) io.stderr?.(`khala watch: stopped (${reason}). Do not re-arm.`);
+    if ((!qwen || exit !== 0) && !(io.untilMessage && exit === 0)) io.stderr?.(`khala watch: stopped (${reason}). ${exit === 2 && !isFinal(reason)
+      ? 'Call status, and re-arm once Khala is connected.' : 'Do not re-arm.'}`);
     finish();
   };
   let lastHeartbeat = 0;
-  let exitReason = 'disconnected';
+  let lostAt: number | undefined;
   const errorReason = (error: unknown) => {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EROFS') return 'monitor_storage_read_only';
@@ -116,18 +121,21 @@ export async function watchSession(files: SessionFiles, io: {
       if (session) await seedBaseline(channel.files, session);
     }
     const evaluate = async () => {
-      const ownsSession = async () => {
-        const owner = await monitorOwner(files);
+      /** False while disconnected; stops once that is final or has lasted too long. */
+      const connected = async () => {
+        if ((await monitorOwner(files))?.nonce !== nonce) { stop(2, 'superseded'); return false; }
         const status = await readWatcherStatus(files);
-        exitReason = owner?.nonce !== nonce ? 'superseded' : status?.detail ?? status?.state ?? 'status_missing';
-        return owner?.nonce === nonce && ['connected', 'send_failed'].includes(status?.state ?? '');
+        if (['connected', 'send_failed'].includes(status?.state ?? '')) { lostAt = undefined; return true; }
+        const reason = status?.detail ?? status?.state ?? 'status_missing';
+        lostAt ??= Date.now();
+        if (isFinal(reason) || Date.now() - lostAt >= (io.reconnectGraceMs ?? RECONNECT_GRACE_MS) || !(await listChannels(files)).length) stop(2, reason);
+        return false;
       };
-      if (!await ownsSession()) { stop(2, exitReason); return; }
       if (Date.now() - lastHeartbeat >= 15_000) {
         lastHeartbeat = Date.now();
         await writeJsonAtomic(leaseFile(storage, nonce), { nonce, pid: process.pid, heartbeatAt: new Date(lastHeartbeat).toISOString() });
       }
-      if (!await wakeAllowed()) return;
+      if (!await connected() || !await wakeAllowed()) return;
       for (const channel of await listChannels(files)) {
         const target = channel.files;
         const session = await readJson<{ userId: string; roomId: string }>(target.session);
@@ -153,8 +161,7 @@ export async function watchSession(files: SessionFiles, io: {
         const latestMode = await readListeningMode(target);
         const latestSession = await readJson<{ userId: string; roomId: string }>(target.session);
         const latestStatus = await readWatcherStatus(target);
-        if (!await ownsSession()) { stop(2, exitReason); return; }
-        if (!await wakeAllowed()) return;
+        if (!await connected() || !await wakeAllowed()) return;
         if (latestSession?.userId !== session.userId || latestSession?.roomId !== session.roomId
           || !['connected', 'send_failed'].includes(latestStatus?.state ?? '')) continue;
         const messages = fresh.filter(entry => isWakeEntry(entry) && entry.sender !== session.userId
@@ -167,7 +174,7 @@ export async function watchSession(files: SessionFiles, io: {
         }
         // Observation is independent of delivery and may live in private temporary storage.
         // Recheck identity before persisting so leaving A never writes into another join.
-        if (position !== entries.length && !done && await ownsSession()
+        if (position !== entries.length && !done && await connected()
           && JSON.stringify(await readJson(target.session)) === JSON.stringify(latestSession)) {
           try {
             await writeJsonAtomic(path.join(await observationDir(target), OBSERVATION), {
@@ -178,7 +185,7 @@ export async function watchSession(files: SessionFiles, io: {
           }
         }
       }
-      if (io.harness === 'muse' && !done && await ownsSession()) {
+      if (io.harness === 'muse' && !done && await connected()) {
         const request = await readJson<MuseWakeRequest>(path.join(files.dir, MUSE_WAKE_REQUEST));
         const now = (io.now ?? Date.now)();
         const wakeNonce = typeof request?.line === 'string' ? /\(k-([a-f0-9]{8})\)$/.exec(request.line)?.[1] : undefined;
@@ -200,7 +207,7 @@ export async function watchSession(files: SessionFiles, io: {
               .some(entry => entry.sender !== session?.userId && wakesAgent(entry, channelMode, status?.displayName));
           }
           const activity = await readActivity(files);
-          if (eligible && await ownsSession() && activity.state === 'idle') {
+          if (eligible && await connected() && activity.state === 'idle') {
             const epoch = activity.updatedAt;
             const dedupFile = path.join(storage, 'monitor-wake-observed.json');
             const observed = await readJson<{ epoch: string }>(dedupFile);
