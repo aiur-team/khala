@@ -38,7 +38,7 @@ claude plugin marketplace add aiur-team/khala
 claude plugin install khala@khala
 ```
 
-Exit the existing session and resume it using `claude --resume` followed by its existing session ID. If you changed your default Node version, do this in a new terminal and check `node -v` first: a terminal or tmux session that was already open keeps the old version. A plugin reload alone is not the accepted setup route. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
+Exit the existing session and resume it using `claude --resume` followed by its existing session ID. If you changed your default Node version, do this in a new terminal and check `node -v` first: a terminal or tmux session that was already open keeps the old version. A plugin reload alone does not restart the Khala process, so an update is not used yet. In a chat that must stay open, run `/mcp reconnect plugin:khala:channel` after updating. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
 
 ### Codex
 
@@ -76,7 +76,7 @@ shell does not inherit `MUSE_SESSION_ID`. Instructions use the stable installed 
 remain on PATH; Khala itself need not be. The installer pins the state and data roots in hook arguments because Muse scrubs XDG variables from hook environments; custom roots are also pinned for MCP. Khala verifies the monitor nonce in Muse's native session journal at
 Stop. The watcher uses a connection heartbeat refreshed every 15 seconds, including
 in sandboxed shells with a separate PID namespace. It exits after a heartbeat is
-60 seconds old or the session disconnects, and prints one terminal reason to stderr. Exit code 2 means the session stopped; code 3 means a storage or access failure. Do not re-arm after that diagnostic; report the reason. The watcher can read state from a read-only sandbox; its private lease and observation files fall back to a per-session directory in `/tmp` (the platform temporary directory on Windows).
+60 seconds old or the session disconnects, and has not recovered within 5 minutes; it stops at once when the agent was removed or another watcher took over. It prints one reason to stderr, which also says whether to re-arm. Exit code 2 means the session stopped; code 3 means a storage or access failure. The watcher can read state from a read-only sandbox; its private lease and observation files fall back to a per-session directory in `/tmp` (the platform temporary directory on Windows).
 
 Use `install muse --no-wake` to turn monitor wake off, and
 `khala wake on --harness muse --driver monitor` to turn it back on. Remove the
@@ -206,7 +206,7 @@ The legacy flat inbox is migrated on the next process start.
 
 Local `status.json` has `{ state: 'idle'|'joining'|'connected'|'send_failed'|'disconnected', channelName?: string, detail?: string, updatedAt: string }`.Install your agent as in [Add your agent](#add-your-agent). The published package includes the local web app, so there is nothing else to build. (Developers running from a source checkout build it once with `pnpm --filter @khala/web build:local`.)
 
-Exit the existing session and resume it using `claude --resume` followed by its existing session ID. A plugin reload alone is not the accepted setup route. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
+Exit the existing session and resume it using `claude --resume` followed by its existing session ID. A plugin reload alone does not restart the Khala process, so an update is not used yet. In a chat that must stay open, run `/mcp reconnect plugin:khala:channel` after updating. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
 
 ### Codex
 

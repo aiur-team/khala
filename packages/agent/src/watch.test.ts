@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { describe, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import { appendEntries, readCursor } from './inbox';
 import { readActivity, writeActivity } from './activity';
@@ -139,7 +139,7 @@ it('dispatches the CLI without stdin, supersedes duplicates, and re-arms after e
   await appendEntries(files, [entry(1)]);
   await vi.waitFor(() => expect(resumed.output()).toContain('(1 mentions you)\n'), { timeout: 5_000 });
   expect(resumed.error()).not.toContain('khala watch:');
-  await writeStatus(files, 'disconnected');
+  await writeStatus(files, 'disconnected', 'removed');
   await expect(resumed.closed).resolves.toBe(2);
 }, 20_000);
 it('until-message waits for the first waking inbox append, prints one line, and exits', async () => {
@@ -286,7 +286,7 @@ it('discovers a later join, keeps running after one channel leaves, and exits on
   const b = await joined('!b:local', 'remaining');
   await appendEntries(b, [{ ...entry(1), roomId: '!b:local' }]);
   await vi.waitFor(() => expect(lines).toHaveLength(2));
-  await writeJsonAtomic(files.status, { state: 'closed' });
+  await writeJsonAtomic(files.status, { state: 'disconnected', detail: 'left' });
   await expect(result).resolves.toBe(2);
 });
 
@@ -394,14 +394,50 @@ it.each(['user', 'workspace'])('Qwen %s hold keeps an armed background task sile
 it('keeps a watcher alive across PID namespaces and reports stale heartbeat once', async () => {
   await writeJsonAtomic(files.status, { state: 'connected', owner: { pid: 2147483647, startTime: 'invisible' }, heartbeatAt: new Date().toISOString() });
   const errors: string[] = [];
-  result = watchSession(files, { signal: controller.signal, write: line => lines.push(line), stderr: line => errors.push(line) });
+  result = watchSession(files, { signal: controller.signal, write: line => lines.push(line), stderr: line => errors.push(line), reconnectGraceMs: 0 });
   await vi.waitFor(async () => expect(await monitorArmed(files)).toBe(true));
   await appendEntries(files, [entry(1)]);
   await vi.waitFor(() => expect(lines).toHaveLength(1));
   expect(errors).toEqual([]);
   await writeJsonAtomic(files.status, { state: 'connected', heartbeatAt: new Date(Date.now() - 60_000).toISOString() });
   await expect(result).resolves.toBe(2);
-  expect(errors).toEqual(['khala watch: stopped (heartbeat_stale). Do not re-arm.']);
+  expect(errors).toEqual(['khala watch: stopped (heartbeat_stale). Call status, and re-arm once Khala is connected.']);
+});
+describe('a channel that disconnects for a while', () => {
+  const errors: string[] = [];
+  async function watching(reconnectGraceMs = 60_000) {
+    errors.length = 0;
+    const channel = channelFiles(files, '!room:local');
+    await ensureStateDir(channel.dir);
+    await writeJsonAtomic(channel.session, { userId: '@self:local', roomId: '!room:local' });
+    await writeJsonAtomic(path.join(channel.dir, 'channel.json'), { roomId: '!room:local', channelName: 'ecosystem' });
+    await writeStatus(channel, 'connected', undefined, undefined, 'ecosystem', 'Owner-Claude');
+    result = watchSession(files, { signal: controller.signal, write: line => { lines.push(line); }, stderr: line => errors.push(line), reconnectGraceMs });
+    await vi.waitFor(async () => expect(await monitorArmed(files)).toBe(true));
+    return channel;
+  }
+  it.each(['closed', 'heartbeat_stale', undefined])('still wakes the agent after it reconnects (%s)', async detail => {
+    const channel = await watching();
+    await writeStatus(files, detail ? 'disconnected' : 'idle', detail);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(await monitorArmed(files)).toBe(true);
+    await writeStatus(files, 'connected', undefined, undefined, 'ecosystem', 'Owner-Claude');
+    await appendEntries(channel, [entry(1)]);
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    expect(errors).toEqual([]);
+  });
+  it('stops when it stays away, and says to re-arm once connected', async () => {
+    await watching(50);
+    await writeStatus(files, 'disconnected', 'closed');
+    await expect(result).resolves.toBe(2);
+    expect(errors).toEqual(['khala watch: stopped (closed). Call status, and re-arm once Khala is connected.']);
+  }, 10_000);
+  it.each(['removed', 'left'])('stops at once for good when it was %s', async detail => {
+    await watching();
+    await writeStatus(files, 'disconnected', detail);
+    await expect(result).resolves.toBe(2);
+    expect(errors).toEqual([`khala watch: stopped (${detail}). Do not re-arm.`]);
+  });
 });
 it('uses a fresh monitor lease across PID namespaces', async () => {
   const nonce = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
