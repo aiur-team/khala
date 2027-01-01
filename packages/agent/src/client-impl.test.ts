@@ -1272,6 +1272,20 @@ it('reports a removed hosted session as disconnected and rejects subsequent send
 });
 
 
+it('reports removal even when its encryption keys cannot be deleted', async () => {
+  let ended!: (reason: 'removed') => void;
+  session.onEnded = vi.fn(callback => { ended = callback; return () => {}; });
+  await connected();
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+  vi.mocked(session.stop).mockRejectedValueOnce(new Error('crypto_sync_stop_timeout'));
+  vi.mocked(fs.readdir).mockRejectedValueOnce(new Error('EIO')); // wipeCryptoStore's first step
+  try {
+    ended('removed');
+    await vi.waitFor(async () => expect(await client.status()).toMatchObject({ state: 'disconnected', detail: 'removed' }));
+    expect(errors.mock.calls.filter(([text]) => text === 'khala: crypto_cleanup_failed')).toHaveLength(2);
+  } finally { errors.mockRestore(); }
+});
+
 it.each([200, 404])('provides an authenticated removal probe and ignores unavailable status (%s)', async responseStatus => {
   const fetchStatus = vi.fn(async () => new Response(JSON.stringify({ removed: true }), { status: responseStatus }));
   client = createKhalaAgentClient({ harness: 'codex', sessionId: 'test', env: { XDG_STATE_HOME: root }, now, startSession, joinApi, fetch: fetchStatus });
