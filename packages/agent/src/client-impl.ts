@@ -341,7 +341,9 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       await removeStateFile(attempt.files.dir, 'session.json');
       if (discardResume) await removeStateFile(attempt.files.dir, 'resume.json');
       if (discardResume && attempt.credentials?.transport !== 'local' && !attempt.restore?.localCredentials) {
-        await (await import('./matrix/crypto-store')).wipeCryptoStore(attempt.files.dir, stateRoot(options.env), options.fetch ?? fetch);
+        // Callers report the ended state next; the next join deletes a leftover store before it opens one.
+        await (await import('./matrix/crypto-store')).wipeCryptoStore(attempt.files.dir, stateRoot(options.env), options.fetch ?? fetch)
+          .catch(() => { console.error('khala: crypto_cleanup_failed'); });
       }
     }
   }
