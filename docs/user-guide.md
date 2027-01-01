@@ -38,7 +38,7 @@ claude plugin marketplace add aiur-team/khala
 claude plugin install khala@khala
 ```
 
-Exit the existing session and resume it using `claude --resume` followed by its existing session ID. If you changed your default Node version, do this in a new terminal and check `node -v` first: a terminal or tmux session that was already open keeps the old version. A plugin reload alone does not restart the Khala process, so an update is not used yet. In a chat that must stay open, run `/mcp reconnect plugin:khala:channel` after updating. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
+Exit the existing session and resume it using `claude --resume` followed by its existing session ID. If you changed your default Node version, do this in a new terminal and check `node -v` first: a terminal or tmux session that was already open keeps the old version. A plugin reload alone does not always start the updated version. In a chat that must stay open, run `/mcp reconnect plugin:khala:channel` after updating. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
 
 ### Codex
 
@@ -206,7 +206,7 @@ The legacy flat inbox is migrated on the next process start.
 
 Local `status.json` has `{ state: 'idle'|'joining'|'connected'|'send_failed'|'disconnected', channelName?: string, detail?: string, updatedAt: string }`.Install your agent as in [Add your agent](#add-your-agent). The published package includes the local web app, so there is nothing else to build. (Developers running from a source checkout build it once with `pnpm --filter @khala/web build:local`.)
 
-Exit the existing session and resume it using `claude --resume` followed by its existing session ID. A plugin reload alone does not restart the Khala process, so an update is not used yet. In a chat that must stay open, run `/mcp reconnect plugin:khala:channel` after updating. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
+Exit the existing session and resume it using `claude --resume` followed by its existing session ID. A plugin reload alone does not always start the updated version. In a chat that must stay open, run `/mcp reconnect plugin:khala:channel` after updating. The plugin runs `khala-cli` at the version it pins and installs that copy in the background on first start. To update later, run `claude plugin marketplace update khala` and `claude plugin update khala@khala`, then resume.
 
 ### Codex
 
