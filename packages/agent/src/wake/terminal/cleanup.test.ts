@@ -8,7 +8,7 @@ import { wakeLine, recordAttempt, settleAttempts, readWakeState } from '../share
 import { createTerminalWakeDriver } from './driver';
 import type { CommandRunner } from './process';
 
-it.each(['activity', 'consent', 'ownership', 'draft', 'row', 'column', 'copy', 'abort', 'wezterm'])('cleans only its unchanged owned composer after %s rejection', async kind => {
+it.each(['activity', 'prompt', 'consent', 'ownership', 'draft', 'row', 'column', 'copy', 'abort', 'wezterm'])('cleans only its unchanged owned composer after %s rejection', async kind => {
  const root = await mkdtemp(path.join(os.tmpdir(), 'khala-cleanup-'));
  try {
   const env = { XDG_STATE_HOME: root }, files = await openSessionDir('codex', 'cleanup', env);
@@ -37,6 +37,11 @@ it.each(['activity', 'consent', 'ownership', 'draft', 'row', 'column', 'copy', '
   const driver = createTerminalWakeDriver({ pattern: /^›$/, cursorColumn: 2 }, { run, ownsTerminal: async () => owned,
    readProcess: async pid => ({ pid, ppid: 1, command: 'codex', startTime: '1' }), delay: async () => {
     if (kind === 'activity' || kind === 'wezterm') await writeActivity(files, 'busy', () => new Date(now));
+    if (kind === 'prompt') {
+     // A submitted prompt also captures the pane again.
+     await writeActivity(files, 'busy', () => new Date(now));
+     await writeJsonAtomic(path.join(files.dir, 'pane.json'), { kind: 'tmux', paneId: '%7', agentPid: 100, agentStartTime: '1', capturedAt: new Date(now + 100).toISOString() });
+    }
     if (kind === 'consent') await writeJsonAtomic(path.join(stateRoot(env), 'wake-settings.json'), { consent: {}, off: {} });
     if (kind === 'ownership') owned = false;
     if (kind === 'draft') { composer += ' user'; column += 5; }
@@ -48,7 +53,7 @@ it.each(['activity', 'consent', 'ownership', 'draft', 'row', 'column', 'copy', '
   await recordAttempt(files.dir, { nonce: '1234abcd', driver: 'terminal', at: now, deadline: now + 10000 });
   const result = driver.wake({ files, env, harness: 'codex', sessionId: 'cleanup', now, signal: controller.signal }, text);
   if (kind === 'abort') await expect(result).rejects.toThrow('aborted'); else await result;
-  const shouldClean = ['activity', 'consent', 'abort', 'wezterm'].includes(kind);
+  const shouldClean = ['activity', 'prompt', 'consent', 'abort', 'wezterm'].includes(kind);
   expect(composer === '› ').toBe(shouldClean);
   expect(commands.some(argv => argv.at(-1) === 'Enter' || argv.at(-1) === '\r')).toBe(false);
   if (kind === 'wezterm') expect(commands.at(-1)).toEqual(['cli', 'send-text', '--pane-id', '7', '--no-paste', '\x7f'.repeat(text.length)]);

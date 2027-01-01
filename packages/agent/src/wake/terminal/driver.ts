@@ -85,7 +85,7 @@ export function createTerminalWakeDriver(guard?: EmptyPrompt, deps: TerminalDriv
       if (await send(ready.pane, line, false, run, ctx.env, ctx.signal, ready.view) === 'skipped') return 'skipped';
       const sameComposer = (final: Awaited<ReturnType<typeof safeProbe>>) => {
         if (!final.pane || !final.view || final.pane.agentPid !== ready.pane!.agentPid
-          || final.pane.agentStartTime !== ready.pane!.agentStartTime || final.pane.capturedAt !== ready.pane!.capturedAt
+          || final.pane.agentStartTime !== ready.pane!.agentStartTime
           || final.view.tty !== ready.view!.tty || final.pane.kind !== ready.pane!.kind
           || final.pane.paneId !== ready.pane!.paneId || final.pane.socket !== ready.pane!.socket) return false;
         const text = final.view.line.replace(/\x1b\[[0-9;]*m/g, '').replace(/[ \r\n]+$/, '');
@@ -95,6 +95,7 @@ export function createTerminalWakeDriver(guard?: EmptyPrompt, deps: TerminalDriv
       // Revoked consent or new activity prohibits submission, but not removing our
       // exact insertion. Cleanup still requires the original owner, normal modes,
       // pane identity, row, cursor and unchanged composer; never erase a draft.
+      // A new capture of the same pane does not prevent it: every submitted prompt writes one.
       const cleanup = async () => {
         const cleanupCtx = { ...ctx, signal: new AbortController().signal };
         const current = await safeProbe(cleanupCtx, false, true);
@@ -114,7 +115,7 @@ export function createTerminalWakeDriver(guard?: EmptyPrompt, deps: TerminalDriv
       }
       const final = await safeProbe({ ...ctx, now: ctx.now + 500 }, false);
       const current = await readActivity(ctx.files);
-      if (!sameComposer(final) || current.updatedAt !== activity.updatedAt || ctx.signal.aborted) {
+      if (!sameComposer(final) || final.pane!.capturedAt !== ready.pane.capturedAt || current.updatedAt !== activity.updatedAt || ctx.signal.aborted) {
         try { await cleanup(); } finally { await failAttempt(ctx.files.dir, nonce, ctx.now + 500); }
         return;
       }

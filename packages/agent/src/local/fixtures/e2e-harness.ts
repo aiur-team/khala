@@ -183,8 +183,9 @@ else if (action === 'capture-pane') console.log(((pane.prefix || '❯ ') + (pane
 else if (action === 'send-keys') {
   if (argv.includes('-l')) pane.composer = argv[argv.indexOf('-l') + 1];
   else if (argv.at(-1) === 'Enter') { pane.submitted = pane.composer; pane.composer = ''; }
+  else if (argv.at(-1) === 'BSpace') pane.composer = (pane.composer || '').slice(0, -Number(argv[argv.indexOf('-N') + 1]));
   else process.exit(1);
-  fs.writeFileSync(file, JSON.stringify(pane));
+  save();
 } else process.exit(1);
 `, { mode: 0o755 });
   }
@@ -245,7 +246,7 @@ export async function wakeCalls(world: World): Promise<{ command: string; argv: 
 export async function prepareTerminal(agent: McpProcess, kind: 'tmux' | 'wezterm' | 'kitty' | 'iterm2'): Promise<void> {
   if (process.platform !== 'linux' || agent.world.guard) throw new Error('terminal_fixture_requires_unguarded_linux');
   const file = path.join(agent.world.root, 'bin/terminal.json');
-  const source = `const fs = require('node:fs'); fs.writeFileSync(process.argv[1], JSON.stringify({pid: process.pid, tty: fs.readlinkSync('/proc/self/fd/0')})); setInterval(() => {}, 1000);`;
+  const source = `const fs = require('node:fs'); fs.writeFileSync(process.argv[1] + '.tmp', JSON.stringify({pid: process.pid, tty: fs.readlinkSync('/proc/self/fd/0')})); fs.renameSync(process.argv[1] + '.tmp', process.argv[1]); setInterval(() => {}, 1000);`;
   const quote = (value: string) => "'" + value.replaceAll("'", "'\\''") + "'";
   if (!existsSync(file)) {
   const child = spawn('script', ['-q', '-c', `stty raw -echo; exec ${quote(process.execPath)} -e ${quote(source)} ${quote(file)}`, '/dev/null'],
