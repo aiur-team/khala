@@ -144,6 +144,11 @@ describe('#1558: undoing reads', () => {
       expect(await left()).toEqual([...(moved === 'conflict' ? ['$1'] : []), '$2', '$3', '$4']);
     }
   });
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('#1560: says that the folder is not writable', async () => {
+    await fs.chmod(dir, 0o500);
+    try { await expect(markShown(files, ['$1'])).rejects.toThrow('state_directory_not_writable'); }
+    finally { await fs.chmod(dir, 0o700); }
+  });
   it('does not bring back the folder of a channel that was left', async () => {
     await fs.rm(dir, { recursive: true });
     await expect(markShown(files, ['$1'])).rejects.toThrow('storage_failed');

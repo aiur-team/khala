@@ -24,7 +24,7 @@ export class StateError extends Error {
 }
 const NOT_WRITABLE = ['EACCES', 'EPERM', 'EROFS'];
 /** A sandbox that denies the state root gets a specific, actionable error, never a generic storage failure. */
-function stateFailure(error: unknown, at: string): StateError {
+export function stateFailure(error: unknown, at: string): StateError {
   if (error instanceof StateError) return error;
   const code = (error as NodeJS.ErrnoException).code;
   if (!code || !NOT_WRITABLE.includes(code)) return new StateError('storage_failed');

@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import { isWakeEntry } from './events/receive';
 import { withWakeLock } from './wake/shared/lock';
-import { filesForDir, readJson, StateError, writeJsonAtomic, type SessionFiles } from './state';
+import { filesForDir, readJson, StateError, stateFailure, writeJsonAtomic, type SessionFiles } from './state';
 
 /** shownEventId: the newest entry whose content reached the agent's context (read receipts follow it, not nudges).
  * nudgedCount: async mentions before this index already earned their constant nudge. It is separate from
@@ -66,8 +66,10 @@ export async function unwoken(files: SessionFiles): Promise<InboxEntry[]> {
 /** Hooks and the MCP server are separate processes that move the same cursor. */
 async function withCursor<T>(files: SessionFiles, work: () => Promise<T>): Promise<T> {
   // The lock creates its folder, which must not bring back a channel that was just left.
-  try { await fs.access(files.dir); } catch { throw new StateError('storage_failed'); }
-  return withWakeLock(files.dir, 'cursor.lock', work);
+  try {
+    await fs.access(files.dir);
+    return await withWakeLock(files.dir, 'cursor.lock', work);
+  } catch (error) { throw stateFailure(error, files.dir); }
 }
 /** Records that entries up to `count` earned their nudge; the delivered cursor is left alone. A concurrent delivery wins. */
 export async function markNudged(files: SessionFiles, expected: Cursor, count: number): Promise<void> {
