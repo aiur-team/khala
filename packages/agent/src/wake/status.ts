@@ -6,6 +6,7 @@ import { adapterFor } from '../harness';
 import { CODEX_CLOUD_POLL, isManagedCodexCloud } from '../codex-cloud';
 import { filesForDir, readStateFile, stateRoot, type SessionFiles } from '../state';
 import { readWakeSettings, readWakeState } from './shared';
+import { monitorArmed } from '../watch';
 import type { WakeDriver } from './driver';
 
 export const CODEX_DAEMON_WAKE_NOTE = 'Codex threads can keep answering mentions while the app-server daemon runs, even after the TUI exits. Stop with the Khala leave tool, khala wake off --harness codex, or codex app-server daemon stop.';
@@ -106,6 +107,8 @@ export async function wakeStatus(harness: string, options: { env?: NodeJS.Proces
     else if (driver.id === 'watcher') {
       const watcher = options.files ? await readStateFile<{ state?: string; pid?: unknown }>(options.files.dir, 'watcher.json') : null;
       state = watcher?.state === 'expired' ? 'lapsed' : watcher?.state === 'armed' && watcherAlive(watcher.pid) ? 'active' : 'unavailable';
+      // `khala watch` in a Claude Monitor wakes the chat too, without the Stop hook's watcher.json.
+      if (state !== 'active' && options.files && await monitorArmed(options.files)) state = 'active';
       if (state === 'unavailable') unavailableReason = watcher?.state === 'failing' && watcherAlive(watcher.pid) ? 'watcher_failing' : 'watcher_missing';
     } else if (driver.runtime) {
       const files = options.files ?? filesForDir(path.join(stateRoot(env), harness, 'status'));

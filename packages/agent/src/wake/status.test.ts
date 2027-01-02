@@ -30,6 +30,29 @@ it('reports Claude expiry from the U12 watcher file', async () => {
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 
+it('counts a live khala watch monitor as Claude idle wake', async () => {
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { sessionFiles } = await import('../state');
+  const { wakeStatus } = await import('./status');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'wake-status-monitor-'));
+  const env = { XDG_STATE_HOME: root };
+  const files = sessionFiles('claude', 'session', env);
+  const nonce = '11111111-1111-1111-1111-111111111111';
+  const owner = JSON.stringify({ nonce, pid: process.pid });
+  try {
+    await fs.mkdir(files.dir, { recursive: true });
+    await fs.writeFile(path.join(files.dir, 'monitor.json'), owner);
+    expect((await wakeStatus('claude', { env, files }))[0]!.state).toBe('unavailable');
+    await fs.writeFile(path.join(files.dir, `monitor-${nonce}.json`), owner);
+    for (const state of ['exited', 'expired', 'failing']) {
+      await fs.writeFile(path.join(files.dir, 'watcher.json'), JSON.stringify({ state, pid: process.pid }));
+      expect((await wakeStatus('claude', { env, files }))[0]!.state).toBe('active');
+    }
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
 it('requires a live valid PID for an armed Claude watcher', async () => {
   const fs = await import('node:fs/promises');
   const os = await import('node:os');
