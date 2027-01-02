@@ -159,11 +159,10 @@ export async function runConformance(adapter: HarnessAdapter, driver: FakeHarnes
     const emit = async (id: string, sender?: string, rename?: string) => { local.emit(id, sender, rename); await client.status(); };
     await row('read', async () => {
       await emit('$read');
-      const before = await readCursor(channel);
       const read = await client.read(10);
       assert.equal(read.messages[0]?.body, '$read');
       assert.equal(read.messages[0]?.senderLabel, 'Maya');
-      assert.deepEqual(await readCursor(channel), before, 'read must not acknowledge hook backlog');
+      assert.deepEqual((await unread(channel)).entries, [], 'hooks must not repeat what read showed');
     });
     await row('send', async () => {
       assert.deepEqual(await client.send('conformance reply'), { eventId: '$sent' });
@@ -182,6 +181,7 @@ export async function runConformance(adapter: HarnessAdapter, driver: FakeHarnes
     await row('you=', async () => {
       assert.equal((await client.read(10)).you, defaultAgentName('kevin', adapter.id));
       assert.equal((await client.status()).you, defaultAgentName('kevin', adapter.id));
+      await emit('$you');
       const output = await identityHook();
       if (hookSupported) assert(output.frame?.includes(` you="${defaultAgentName('kevin', adapter.id)}" `));
       else assert.equal(output.kind, 'none');
@@ -189,7 +189,6 @@ export async function runConformance(adapter: HarnessAdapter, driver: FakeHarnes
     await row('rename event', async () => {
       await emit('$rename', local.own(), 'Reviewer');
       await emit('$after-rename');
-      assert.equal((await client.read(10)).you, 'Reviewer');
       assert.equal((await client.status()).you, 'Reviewer');
       const pending = (await unread(channel)).entries;
       assert(pending.some(entry => entry.kind === 'event' && entry.body.endsWith(' is now Reviewer')));
@@ -198,6 +197,7 @@ export async function runConformance(adapter: HarnessAdapter, driver: FakeHarnes
         assert(output.frame?.includes(' you="Reviewer" '));
         assert(output.frame?.includes(' is now Reviewer'));
       } else assert.equal(output.kind, 'none');
+      assert.equal((await client.read(10)).you, 'Reviewer');
     });
     await row('rejoin', async () => {
       const prior = local.own();

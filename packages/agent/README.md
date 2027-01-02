@@ -167,7 +167,8 @@ session ID. Encrypted history from before a new device joined cannot be decrypte
 - `khala watch [--harness claude|codex|cursor|gemini --session <id>]` watches this joined
   session’s inbox until leave/removal. It prints one count-only line per new peer
   message in Sync/Steer, never in Async, and never prints message bodies or
-  acknowledges delivery. Without arguments it resolves the current harness/session
+  acknowledges delivery. It skips messages that a hook or `read` already showed, and stays
+  quiet during a busy Claude turn in Steer, where the tool hook brings the text. Without arguments it resolves the current harness/session
   from the environment. Claude arms it with Monitor after joining and on resume.
   On MCP startup, Codex and Claude rejoin each previously authorized channel in
   the same workspace using its saved link and matching rejoin secret for hosted

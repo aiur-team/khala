@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import { sessionFiles, readStatus, readJson, TERMINAL_SESSION_DETAILS, StateError, ensureStateDir, stateRoot, writeJsonAtomic, type StatusFile, type SessionFiles } from '../state';
-import { unread, advanceCursor, readCursor, readEntries, wakeStart, markNudged, type Cursor } from '../inbox';
+import { unread, advanceCursor, readCursor, readEntries, unwoken, markNudged, type Cursor } from '../inbox';
 import { listChannels, type ChannelRef } from '../channels';
 import { readActivity, writeActivity, markUsageLimit, clearUsageLimit } from '../activity';
 import { wakeDisableNotice } from '../wake/status';
@@ -88,9 +88,9 @@ async function channelFrames(files: SessionFiles, steerOnly: boolean, requireWak
     if (mode === 'mute' || (steerOnly && mode !== 'steer')) continue;
     if (mode === 'async') {
       // A direct ping earns one constant nudge, never its content; the backlog cursor stays put.
-      const [status, session, cursor, entries] = await Promise.all([readJson<StatusFile>(channel.files.status),
-        readJson<{ userId?: string }>(channel.files.session), readCursor(channel.files), readEntries(channel.files)]);
-      if (entries.slice(wakeStart(cursor)).some(entry => entry.sender !== session?.userId && wakesAgent(entry, mode, status?.displayName))) {
+      const [status, session, cursor, entries, waking] = await Promise.all([readJson<StatusFile>(channel.files.status),
+        readJson<{ userId?: string }>(channel.files.session), readCursor(channel.files), readEntries(channel.files), unwoken(channel.files)]);
+      if (waking.some(entry => entry.sender !== session?.userId && wakesAgent(entry, mode, status?.displayName))) {
         await markNudged(channel.files, cursor, entries.length);
         pinged = true;
       }

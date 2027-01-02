@@ -6,6 +6,7 @@ import { filesForDir, stateRoot, resolveStateDir, readJson as readState, type St
 import { readListeningMode } from '../src/mode';
 import { wakesAgent } from '../src/events/receive';
 import { wakeStart } from '../src/inbox';
+import { monitorArmed } from '../src/watch';
 import { sessionStartWakeChannels } from '../src/session-start-wake';
 import { adapterFor } from '../src/harness';
 import { claudeAgentId, supersededHarness } from '../src/folder-agent';
@@ -18,8 +19,10 @@ const NOTICE = 'Khala: new channel messages. They arrive in the next hook contex
 // ponytail: 24 days stays under Node's 2^31 ms timer cap; a session idle longer shows "lapsed" until any prompt.
 export const DEADLINE_MS = 24 * 24 * 60 * 60 * 1000;
 const POLL_MS = 500;
+/** An armed Monitor wakes the session first; a second wake would bring an empty turn. This stays its backup. */
+const MONITOR_GRACE_MS = 30_000;
 type IO = { stderr: Pick<NodeJS.WriteStream, 'write'>; env: NodeJS.ProcessEnv; now: () => Date };
-async function readJson(file: string): Promise<{ nonce?: string; mode?: string; state?: string; updatedAt?: string; lastDeliveredEventId?: string | null; deliveredCount?: number; nudgedCount?: number } | null> {
+async function readJson(file: string): Promise<{ nonce?: string; mode?: string; state?: string; updatedAt?: string; lastDeliveredEventId?: string | null; deliveredCount?: number; nudgedCount?: number; readEventIds?: string[] } | null> {
   try { return JSON.parse(await fs.readFile(file, 'utf8')); }
   catch (error) {
     if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -38,13 +41,14 @@ async function unreadChannelMessages(dir: string): Promise<number> {
   let content: string;
   try { content = await fs.readFile(path.join(dir, 'inbox.jsonl'), 'utf8'); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0; throw error; }
+  const read = new Set(Array.isArray(cursor?.readEventIds) ? cursor.readEventIds : []);
   let index = 0, messages = 0;
   for (const line of content.split('\n').slice(0, -1)) {
     let entry;
     try { entry = JSON.parse(line); } catch { continue; }
     if (!entry || !['eventId', 'roomId', 'ts', 'sender', 'senderLabel', 'body'].every(key => typeof entry[key] === 'string')
       || !['human', 'agent', 'unknown'].includes(entry.senderKind) || !['message', 'event'].includes(entry.kind)) continue;
-    if (index++ >= delivered && wakesAgent(entry, mode, you)) messages++;
+    if (index++ >= delivered && !read.has(entry.eventId) && wakesAgent(entry, mode, you)) messages++;
   }
   return messages;
 }
@@ -137,11 +141,15 @@ export async function watch(stdin: string, _argv: readonly string[], io: IO = { 
       }
       return messages;
     };
+    const grace = testDuration(io.env.KHALA_WAKE_TEST_MONITOR_GRACE_MS, MONITOR_GRACE_MS);
+    let waitingSince: number | undefined;
     while (io.now().getTime() < deadline) {
       try {
         if (!await driverAllowed(stateRoot(io.env), 'claude', 'watcher', false) || !await owns() || !parentAlive(parent)) return 0;
         if (input.hook_event_name === 'SessionStart' && !(await sessionStartWakeChannels(filesForDir(dir), io.env)).length) return 0;
-        if (await idle() && await unread() > 0) {
+        const waiting = await idle() && await unread() > 0;
+        waitingSince = waiting ? waitingSince ?? io.now().getTime() : undefined;
+        if (waiting && (io.now().getTime() - waitingSince! >= grace || !await monitorArmed(filesForDir(dir)))) {
           // Delivery or a new prompt may have raced the first observation.
           if (await driverAllowed(stateRoot(io.env), 'claude', 'watcher', false) && await unread() > 0 && await idle() && await owns()
             && parentAlive(parent) && io.now().getTime() < deadline) {

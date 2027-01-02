@@ -3,8 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
-import { openSessionDir, writeJsonAtomic, type SessionFiles } from './state';
-import { advanceCursor, appendEntries, appendInbox, readCursor, readEntries, unread, unreadCount, unreadCounts } from './inbox';
+import { filesForDir, openSessionDir, writeJsonAtomic, type SessionFiles } from './state';
+import { advanceCursor, appendEntries, appendInbox, markShown, readCursor, readEntries, unread, unreadCount, unreadCounts } from './inbox';
 
 let root: string;
 let files: SessionFiles;
@@ -88,4 +88,25 @@ it('wraps append and count APIs for directory consumers', async () => {
   expect(await appendInbox(files.dir, e1)).toBe(true);
   expect(await appendInbox(files.dir, e1)).toBe(false);
   expect(await unreadCount(files.dir)).toEqual({ total: 1, messages: 1 });
+});
+
+it('#1558: read entries are skipped across gaps, deliveries and a restart', async () => {
+  const make = (id: string): InboxEntry => ({ eventId: id, roomId: '!r:s', ts: '2026-10-01T12:00:00Z', sender: '@m:s', senderLabel: 'Maya', senderKind: 'human', kind: 'message', body: id });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'khala-read-once-'));
+  try {
+    const files = filesForDir(dir);
+    const left = async () => (await unread(files)).entries.map(entry => entry.eventId);
+    await appendEntries(files, ['$1', '$2', '$3', '$4'].map(make));
+    await markShown(files, ['$2', '$4']);
+    expect(await left()).toEqual(['$1', '$3']);
+    // A batch chosen before the read is refused, so the hook selects again.
+    const stale = await unread(files);
+    await markShown(files, ['$3']);
+    expect(await advanceCursor(files, stale.cursor, stale.entries, true)).toBe('conflict');
+    const fresh = await unread(files);
+    expect(fresh.entries.map(entry => entry.eventId)).toEqual(['$1']);
+    expect(await advanceCursor(files, fresh.cursor, fresh.entries, true)).toEqual({ lastDeliveredEventId: '$4', deliveredCount: 4, shownEventId: '$1' });
+    await appendEntries(files, [make('$5')]);
+    expect(await left()).toEqual(['$5']);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });

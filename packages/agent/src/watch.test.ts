@@ -5,7 +5,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
-import { appendEntries, readCursor } from './inbox';
+import { appendEntries, markShown, readCursor } from './inbox';
 import { readActivity, writeActivity } from './activity';
 import { deliverCore } from './harness/deliver-core';
 import { adapterFor } from './harness';
@@ -219,12 +219,15 @@ it('does not consume a notification when its output stream fails', async () => {
   await vi.waitFor(() => expect(lines).toHaveLength(1));
 });
 
-it('still notifies a live append when delivery advances before evaluation', async () => {
+it('does not announce a live append that a hook delivered first, but announces the next one', async () => {
   await armed();
   await new Promise(resolve => setTimeout(resolve, 50));
   await appendEntries(files, [entry(1)]);
   await writeJsonAtomic(files.cursor, { deliveredCount: 1, lastDeliveredEventId: '$1' });
+  await appendEntries(files, [entry(2)]);
   await vi.waitFor(() => expect(lines).toHaveLength(1));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(lines.at(-1)).toContain('1 new message in');
 });
 
 
@@ -302,7 +305,7 @@ it('stays idle without rescanning a large inbox, then emits a channel append at 
   await appendEntries(a, [{ ...entry(10_001), roomId: '!a:local' }]);
   await vi.waitFor(() => expect(lines).toEqual(['khala: 1 new message in #big (1 mentions you)\n']), { timeout: 1_000 });
 });
-it('captures the empty legacy startup baseline before delivery can race the first scan', async () => {
+it('does not announce what a hook delivered while the watch started', async () => {
   const realRead = (await vi.importActual<typeof fs>('node:fs/promises')).readFile;
   let raced = false;
   vi.spyOn(fs, 'readFile').mockImplementation(async (...args: Parameters<typeof fs.readFile>) => {
@@ -315,7 +318,9 @@ it('captures the empty legacy startup baseline before delivery can race the firs
     return content;
   });
   await armed();
-  await vi.waitFor(() => expect(lines).toHaveLength(1));
+  await vi.waitFor(() => expect(raced).toBe(true));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  expect(lines).toEqual([]);
   expect(await fs.readFile(files.cursor, 'utf8')).toBe(JSON.stringify({ deliveredCount: 1, lastDeliveredEventId: '$1' }) + '\n');
 });
 it('notifies after a same-identity channel inbox is reset on rejoin', async () => {
@@ -459,4 +464,33 @@ it('selects the newest live watcher across writable and temporary storage', asyn
     }
     expect((await monitorOwner(files))?.nonce).toBe('bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee');
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
+});
+
+describe('#1558: no line for what a hook or read shows anyway', () => {
+  const watchClaude = async () => {
+    result = watchSession(files, { signal: controller.signal, harness: 'claude', write: line => { lines.push(line); } });
+    await vi.waitFor(async () => expect(await monitorArmed(files)).toBe(true));
+  };
+  it('stays quiet in a busy steer turn, then reports only what is still unread at idle', async () => {
+    await writeJsonAtomic(files.mode, { mode: 'steer' });
+    await writeActivity(files, 'busy');
+    await watchClaude();
+    await appendEntries(files, [entry(1), entry(2)]);
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(lines).toEqual([]);
+    await markShown(files, ['$1']);
+    await writeActivity(files, 'idle');
+    await vi.waitFor(() => expect(lines).toEqual(['khala: 1 new message in #ecosystem (1 mentions you)\n']));
+  });
+  it('still reports during a steer turn whose activity is stale, and during a sync turn', async () => {
+    await writeJsonAtomic(files.mode, { mode: 'steer' });
+    await writeActivity(files, 'busy', () => new Date(Date.now() - 121_000));
+    await watchClaude();
+    await appendEntries(files, [entry(1)]);
+    await vi.waitFor(() => expect(lines).toHaveLength(1));
+    await writeJsonAtomic(files.mode, { mode: 'sync' });
+    await writeActivity(files, 'busy');
+    await appendEntries(files, [entry(2)]);
+    await vi.waitFor(() => expect(lines).toHaveLength(2));
+  });
 });
