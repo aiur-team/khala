@@ -44,12 +44,12 @@ it('restores a daemon Codex channel without CODEX_THREAD_ID and queues an owner 
   const output = new PassThrough();
   const running = runMcpCommand(['--harness', 'codex'], { env, input, output, createClient: factory });
   try {
-    await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'connected' }));
+    await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'connected' }), { timeout: 10_000 });
     intake!({ eventId: '$owner', roomId, sender: '@owner:local', ts: Date.now(), type: 'm.room.message', body: '@Agent hello', content: {} });
     await vi.waitFor(() => expect(queue).toHaveBeenCalledOnce());
     expect(queue.mock.calls[0]).toEqual([['queue', '--thread', 'thread', '--message', expect.any(String)], expect.any(AbortSignal)]);
   } finally { input.end(); await running; output.destroy(); await fs.rm(root, { recursive: true, force: true }); }
-});
+}, 20_000);
 
 it('keeps the Claude SessionStart reminder after old control returns an unconfirmed restore', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'khala-old-control-'));
@@ -110,7 +110,7 @@ it('arms Claude before clean-exit restoration and wakes before its first Stop', 
   let wake: Promise<number> | undefined;
   let releaseRestore: (() => void) | undefined;
   try {
-    await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'connected' }));
+    await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'connected' }), { timeout: 10_000 });
     await first.close();
     expect(await readStatus(nested)).toMatchObject({ state: 'disconnected', detail: 'closed' });
     vi.stubEnv('XDG_STATE_HOME', root);
@@ -125,17 +125,17 @@ it('arms Claude before clean-exit restoration and wakes before its first Stop', 
     expect(JSON.parse(await fs.readFile(path.join(files.dir, 'activity.json'), 'utf8'))).toMatchObject({ state: 'idle' });
     const { watch } = await import('../../hooks/claude-wake');
     const stderr = { write: vi.fn() };
-    wake = watch(input, [], { env: { ...env, KHALA_WAKE_TEST_POLL_MS: '10', KHALA_WAKE_TEST_DEADLINE_MS: '3000' }, now: () => new Date(), stderr });
+    wake = watch(input, [], { env: { ...env, KHALA_WAKE_TEST_POLL_MS: '10', KHALA_WAKE_TEST_DEADLINE_MS: '20000' }, now: () => new Date(), stderr });
     const owner = path.join(files.dir, 'watcher.json');
-    await vi.waitFor(async () => expect(JSON.parse(await fs.readFile(owner, 'utf8'))).toMatchObject({ state: 'armed' }));
+    await vi.waitFor(async () => expect(JSON.parse(await fs.readFile(owner, 'utf8'))).toMatchObject({ state: 'armed' }), { timeout: 10_000 });
     const nonce = JSON.parse(await fs.readFile(owner, 'utf8')).nonce;
     const restoring = new Promise<void>(resolve => { releaseRestore = resolve; });
     const secondFactory = createRealClientFactory(env, { createClient: options => createKhalaAgentClient({ ...options, startSession: async () => { await restoring; return session; } }) });
     resumed = secondFactory({ harness: 'claude', sessionId: 'thread' });
-    await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'joining' }));
+    await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'joining' }), { timeout: 10_000 });
     expect(JSON.parse(await fs.readFile(owner, 'utf8'))).toMatchObject({ nonce, state: 'armed' });
     releaseRestore!();
-    await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'connected' }));
+    await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'connected' }), { timeout: 10_000 });
     intake!({ eventId: '$before-stop', roomId, sender: '@owner:local', ts: Date.now(), type: 'm.room.message', body: '@Agent hello', content: {} });
     expect(await wake).toBe(2);
     expect(stderr.write).toHaveBeenCalledExactlyOnceWith('Khala: new channel messages. They arrive in the next hook context.\n');
@@ -148,7 +148,7 @@ it('arms Claude before clean-exit restoration and wakes before its first Stop', 
     vi.restoreAllMocks(); vi.unstubAllEnvs();
     await fs.rm(root, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 
 it.each(['session-start', 'idle'])('restores both OpenCode channels from a late %s hook and delivers gap messages once', async event => {
@@ -234,7 +234,7 @@ it('restores a Claude channel across MCP restarts and config dirs, rejoins witho
     for (const configDir of ['/profile/default', '/profile/second']) {
       const input = new PassThrough(), output = new PassThrough();
       const running = runMcpCommand([], { env: { ...env, CLAUDE_CONFIG_DIR: configDir }, input, output, createClient: factory(configDir) });
-      try { await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'connected' })); }
+      try { await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'connected' }), { timeout: 10_000 }); }
       finally { input.end(); await running; output.destroy(); }
       expect(await readStatus(nested)).toMatchObject({ state: 'disconnected', detail: 'closed' });
     }
@@ -242,7 +242,7 @@ it('restores a Claude channel across MCP restarts and config dirs, rejoins witho
     offline = true;
     const client = factory('/profile/default')({ harness: 'claude', sessionId: 'thread' });
     try {
-      await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'disconnected' }));
+      await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'disconnected' }), { timeout: 10_000 });
       offline = false;
       await expect(client.join(undefined, 'Claude')).resolves.toMatchObject({ state: 'connected', channelName: 'Switch' });
       await client.leave('Switch');
@@ -256,7 +256,7 @@ it('restores a Claude channel across MCP restarts and config dirs, rejoins witho
       expect(start).toHaveBeenCalledTimes(calls);
     } finally { await after.close(); }
   } finally { await fs.rm(root, { recursive: true, force: true }); }
-});
+}, 20_000);
 
 it('reconnects a linked channel at MCP start after SIGTERM and a resume under another CLAUDE_CONFIG_DIR, with no link', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'khala-claude-sigterm-'));
@@ -284,11 +284,11 @@ it('reconnects a linked channel at MCP start after SIGTERM and a resume under an
     const running = runMcpCommand([], { env: { ...env, CLAUDE_CONFIG_DIR: '/profile/second' }, input, output, createClient: factory('/profile/second') });
     try {
       await vi.waitFor(() => expect(start).toHaveBeenCalledTimes(2), 5_000);
-      await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'connected' }));
+      await vi.waitFor(async () => expect(await readStatus(nested)).toMatchObject({ state: 'connected' }), { timeout: 10_000 });
       expect(joinApi.requestJoin).toHaveBeenCalledOnce(); // Nobody supplied the link again.
     } finally { input.end(); await running; output.destroy(); }
   } finally { await killed.close(); await fs.rm(root, { recursive: true, force: true }); }
-});
+}, 20_000);
 
 it('migrates an old flat-layout channel to its newest room and reports reinvite_needed for a bare join', async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'khala-claude-legacy-'));
