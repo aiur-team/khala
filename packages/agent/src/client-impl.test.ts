@@ -15,9 +15,11 @@ import { KhalaClientError } from './client';
 import { createKhalaAgentClient } from './client-impl';
 import { migrateLegacy } from './channels';
 import type { AgentMatrixSession, SessionModeCommand, SessionMessage } from './matrix/session';
-import { appendInbox, unread } from './inbox';
+import { appendInbox, unread, unwoken } from './inbox';
+import { deliverCore } from './harness/deliver-core';
+import { adapterFor } from './harness';
 import { readListeningMode } from './mode';
-import { channelFiles, filesForDir, readJoinFile, writeJoinFile, joinFilePath, stateKey, ensureStateDir, readStateFile, resolveStateDir, writeStateFile } from './state';
+import { type SessionFiles, channelFiles, filesForDir, readJoinFile, writeJoinFile, joinFilePath, stateKey, ensureStateDir, readStateFile, resolveStateDir, writeStateFile } from './state';
 import { toInboxEntry } from './sender';
 import { deliver } from '../hooks/deliver';
 
@@ -2163,5 +2165,101 @@ describe('images', () => {
     expect(session.uploadMedia).not.toHaveBeenCalled();
     delete session.uploadMedia;
     await expect(client.sendImage(svg, '')).rejects.toMatchObject({ extra: { reason: 'hosted_only' } });
+  });
+});
+
+describe('#1558: what read showed is not delivered again', () => {
+  const at = (id: string, room = '!A:local'): SessionMessage => ({ ...message(id), roomId: room });
+  const ids = async (files: SessionFiles) => (await unread(files)).entries.map(entry => entry.eventId);
+  async function hookOutput(root: SessionFiles, event: string): Promise<string> {
+    let output = '';
+    await deliverCore(JSON.stringify({ session_id: path.basename(root.dir), hook_event_name: event, prompt: 'next' }), adapterFor('codex')!, {
+      stdout: { write: text => { output += text; } }, stderr: { write: () => {} }, env: { XDG_STATE_HOME: path.resolve(root.dir, '../../..') }, now });
+    return output;
+  }
+  it('read, answer, Stop and the next prompt bring nothing again; a message during the work still comes once', async () => {
+    const f = await multiClient(); await f.join(0);
+    const a = channelFiles(f.files, '!A:local'), control = f.controls[0]!;
+    control.receive(at('$1')); control.receive(at('$2'));
+    await vi.waitFor(async () => expect(await ids(a)).toEqual(['$1', '$2']));
+    control.session.history = vi.fn(async () => ({ messages: [at('$1'), at('$2')] }));
+    expect((await client.read(10)).messages.map(entry => entry.eventId)).toEqual(['$1', '$2']);
+    await client.send('answer');
+    expect(await hookOutput(f.files, 'Stop')).not.toContain('channel messages');
+    expect(await hookOutput(f.files, 'UserPromptSubmit')).not.toContain('khala-channel-messages');
+    control.receive(at('$3'));
+    await vi.waitFor(async () => expect(await ids(a)).toEqual(['$3']));
+    expect(await hookOutput(f.files, 'UserPromptSubmit')).toContain('count=\\"1\\"');
+    expect(await hookOutput(f.files, 'UserPromptSubmit')).not.toContain('khala-channel-messages');
+    // An explicit read of history still returns everything.
+    expect((await client.read(10)).messages).toHaveLength(2);
+  });
+  it('keeps what a short read left out, and a second room, unread', async () => {
+    const f = await multiClient(); await Promise.all([f.join(0), f.join(1)]);
+    const a = channelFiles(f.files, '!A:local'), b = channelFiles(f.files, '!B:local');
+    for (const id of ['$1', '$2', '$3']) f.controls[0]!.receive(at(id));
+    f.controls[1]!.receive(at('$b', '!B:local'));
+    await vi.waitFor(async () => { expect(await ids(a)).toHaveLength(3); expect(await ids(b)).toHaveLength(1); });
+    f.controls[0]!.session.history = vi.fn(async () => ({ messages: [at('$3')] }));
+    await client.read(1, undefined, 'A');
+    expect(await ids(a)).toEqual(['$1', '$2']);
+    expect(await ids(b)).toEqual(['$b']);
+  });
+  it('covers a message that read returned before it reached the inbox', async () => {
+    const f = await multiClient(); await f.join(0);
+    const a = channelFiles(f.files, '!A:local');
+    f.controls[0]!.session.history = vi.fn(async () => ({ messages: [at('$early')] }));
+    await client.read(10);
+    f.controls[0]!.receive(at('$early')); f.controls[0]!.receive(at('$later'));
+    await vi.waitFor(async () => expect(await ids(a)).toEqual(['$later']));
+  });
+  it('brings messages back when the reply was lost, keeps a mention that came during the read, and a retry settles it', async () => {
+    const f = await multiClient(); await Promise.all([f.join(0), f.join(1)]);
+    const a = channelFiles(f.files, '!A:local'), b = channelFiles(f.files, '!B:local'), control = f.controls[0]!;
+    control.receive(at('$1')); control.receive(at('$2')); f.controls[1]!.receive(at('$b', '!B:local'));
+    await vi.waitFor(async () => { expect(await ids(a)).toHaveLength(2); expect(await ids(b)).toHaveLength(1); });
+    control.session.history = vi.fn(async () => {
+      const page = { messages: [at('$1'), at('$2')] };
+      control.receive({ ...at('$mention'), body: '@owner-Codex-0 new' });
+      await vi.waitFor(async () => expect(await ids(a)).toContain('$mention'));
+      return page;
+    });
+    const lost = new AbortController();
+    await client.read(10, undefined, 'A', { signal: lost.signal });
+    expect(await ids(a)).toEqual(['$mention']);
+    lost.abort();
+    await vi.waitFor(async () => expect(await ids(a)).toEqual(['$1', '$2', '$mention']));
+    expect((await unwoken(a)).map(entry => entry.eventId)).toEqual(['$1', '$2', '$mention']);
+    control.session.history = vi.fn(async () => ({ messages: [at('$1'), at('$2'), at('$mention')] }));
+    await client.read(10, undefined, 'A', { signal: new AbortController().signal });
+    expect(await ids(a)).toEqual([]);
+    expect(await ids(b)).toEqual(['$b']);
+  });
+  it('a cancelled wait consumes nothing, and one cancelled after its reply gives the messages back', async () => {
+    const f = await multiClient(); await f.join(0);
+    const a = channelFiles(f.files, '!A:local');
+    const early = new AbortController(), late = new AbortController();
+    const waiting = client.read(10, undefined, 'A', { wait: 5, signal: early.signal });
+    early.abort();
+    await expect(waiting).resolves.toEqual({ messages: [] });
+    expect(await readListeningMode(a)).toBe('sync');
+    f.controls[0]!.receive(at('$1'));
+    await vi.waitFor(async () => expect(await ids(a)).toEqual(['$1']));
+    expect((await client.read(10, undefined, 'A', { wait: 1, signal: late.signal })).messages).toHaveLength(1);
+    expect(await ids(a)).toEqual([]);
+    late.abort();
+    await vi.waitFor(async () => expect(await ids(a)).toEqual(['$1']));
+  });
+  it('keeps messages unread when they could not be decrypted or the reply may be cut off', async () => {
+    const f = await multiClient(); await f.join(0);
+    const a = channelFiles(f.files, '!A:local'), control = f.controls[0]!;
+    control.receive(at('$1'));
+    await vi.waitFor(async () => expect(await ids(a)).toEqual(['$1']));
+    control.session.history = vi.fn(async () => ({ messages: [{ ...at('$1'), content: { 'com.khala.unavailable': true } }] }));
+    await client.read(10);
+    expect(await ids(a)).toEqual(['$1']);
+    control.session.history = vi.fn(async () => ({ messages: [{ ...at('$1'), body: 'x'.repeat(70_000) }] }));
+    await client.read(10);
+    expect(await ids(a)).toEqual(['$1']);
   });
 });

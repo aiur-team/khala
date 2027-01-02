@@ -3,7 +3,7 @@ import { watch as watchDirectory, type FSWatcher } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { monitorStorage, monitorStorageCandidates } from './monitor-storage';
-import { readCursor, readEntries, wakeStart, type Cursor } from './inbox';
+import { readCursor, readEntries, unwoken, type Cursor } from './inbox';
 import { readListeningMode } from './mode';
 import { isWakeEntry, mentions, wakesAgent } from './events/receive';
 import { listChannels } from './channels';
@@ -17,6 +17,8 @@ import { readWakeSettings } from './wake/shared';
 const MARKER = 'monitor.json';
 const OBSERVATION = 'monitor-cursor.json';
 const TICK_MS = 2_000;
+/** Like the hooks: a turn whose activity is older has probably ended without a Stop (Esc). */
+const STALE_BUSY_MS = 120_000;
 /** A restart, a network problem or a computer waking from sleep looks disconnected for a moment. */
 const RECONNECT_GRACE_MS = 5 * 60_000;
 const NONCE_PATTERN = /^[a-f0-9-]{36}$/;
@@ -157,7 +159,11 @@ export async function watchSession(files: SessionFiles, io: {
         // must never hide the first messages in the new inbox generation.
         const initialCount = baseline.deliveredCount === 0
           || entries[baseline.deliveredCount - 1]?.eventId === baseline.lastDeliveredEventId ? baseline.deliveredCount : 0;
-        const fresh = entries.slice(Math.max(initialCount, position));
+        // Skip what a hook or `read` has shown since, unless the cursor belongs to an earlier inbox.
+        const cursor = await readCursor(target);
+        const valid = cursor.deliveredCount === 0 || entries[cursor.deliveredCount - 1]?.eventId === cursor.lastDeliveredEventId;
+        const waiting = valid ? new Set((await unwoken(target)).map(entry => entry.eventId)) : undefined;
+        const fresh = entries.slice(Math.max(initialCount, position)).filter(entry => !waiting || waiting.has(entry.eventId));
         const latestMode = await readListeningMode(target);
         const latestSession = await readJson<{ userId: string; roomId: string }>(target.session);
         const latestStatus = await readWatcherStatus(target);
@@ -168,6 +174,11 @@ export async function watchSession(files: SessionFiles, io: {
           && entry.roomId === session.roomId);
         if (io.harness !== 'muse' && !done && mode !== 'mute' && latestMode !== 'mute'
           && messages.some(entry => wakesAgent(entry, latestMode, latestStatus?.displayName))) {
+          if (io.harness === 'claude' && mode === 'steer' && latestMode === 'steer') {
+            // The hook after the next tool call, or Stop, brings the text; a line now would only announce it. Checked again each tick.
+            const activity = await readActivity(files);
+            if (activity.state === 'busy' && Date.now() - Date.parse(activity.updatedAt) < STALE_BUSY_MS) continue;
+          }
           const count = messages.filter(entry => mentions(entry, latestStatus?.displayName)).length;
           io.write(`khala: ${messages.length} new message${messages.length === 1 ? '' : 's'} in #${channelLabel(latestStatus?.channelName ?? channel.channelName ?? 'channel')} (${count} mentions you)\n`);
           if (qwen || io.untilMessage) { stop(); return; }
@@ -202,8 +213,7 @@ export async function watchSession(files: SessionFiles, io: {
             const session = await readJson<{ userId: string }>(channel.files.session);
             const status = await readWatcherStatus(channel.files);
             if (!['connected', 'send_failed'].includes(status?.state ?? '')) continue;
-            const cursor = await readCursor(channel.files);
-            eligible ||= (await readEntries(channel.files)).slice(wakeStart(cursor))
+            eligible ||= (await unwoken(channel.files))
               .some(entry => entry.sender !== session?.userId && wakesAgent(entry, channelMode, status?.displayName));
           }
           const activity = await readActivity(files);

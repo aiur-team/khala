@@ -8,7 +8,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import { channelFiles, ensureStateDir, filesForDir, openSessionDir, writeJsonAtomic, writeStatus, writeStateFile, type SessionFiles } from '../state';
-import { appendEntries, unreadCount } from '../inbox';
+import { appendEntries, markShown, unreadCount } from '../inbox';
 import { writeActivity } from '../activity';
 import sessionStartHook from '../../hooks/session-start';
 import { DEADLINE_MS, unreadMessages, watch } from '../../hooks/claude-wake';
@@ -525,4 +525,21 @@ it('counts only Sync messages from people or naming the agent, but every Steer m
   expect(await unreadMessages(files.dir)).toBe(2);
   await channel('b', 'steer', [agent(4, 'CI is green')]);
   expect(await unreadMessages(files.dir)).toBe(3);
+});
+
+it('#1558: does not wake for what read already showed', async () => {
+  await seed('idle', [entry(1), entry(2)]);
+  await markShown(files, ['$e2']);
+  expect(await unreadMessages(files.dir)).toBe(1);
+  await markShown(files, ['$e1']);
+  expect(await unreadMessages(files.dir)).toBe(0);
+});
+it('#1558: lets an armed Monitor wake first, and still wakes as its backup', async () => {
+  await seed('idle', [entry()]);
+  const nonce = '00000000-0000-4000-8000-000000000000';
+  await writeJsonAtomic(path.join(files.dir, `monitor-${nonce}.json`), { nonce, pid: process.pid, heartbeatAt: new Date().toISOString() });
+  await writeJsonAtomic(path.join(files.dir, 'monitor.json'), { nonce, pid: process.pid, startedAt: Date.now() });
+  expect(await start(input, 400).result).toEqual({ code: 0, stdout: '', stderr: '' });
+  vi.stubEnv('KHALA_WAKE_TEST_MONITOR_GRACE_MS', '300');
+  expect(await start().result).toEqual({ code: 2, stdout: '', stderr: notice });
 });

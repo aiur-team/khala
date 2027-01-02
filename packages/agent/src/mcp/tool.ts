@@ -21,7 +21,7 @@ export type McpToolDefinition = Readonly<{
   annotations?: Readonly<{ readOnlyHint?: boolean }>;
 }>;
 
-export type McpToolContext = Readonly<{ id: JsonRpcId; notification: boolean; meta: Readonly<Record<string, unknown>> | undefined }>;
+export type McpToolContext = Readonly<{ id: JsonRpcId; notification: boolean; meta: Readonly<Record<string, unknown>> | undefined; signal?: AbortSignal | undefined }>;
 
 /** One tool supplied to the registry by the caller. */
 export type McpTool = Readonly<{

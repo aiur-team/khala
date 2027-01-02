@@ -1,10 +1,10 @@
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
-import { openSessionDir, writeJsonAtomic, type SessionFiles } from './state';
-import { advanceCursor, appendEntries, appendInbox, readCursor, readEntries, unread, unreadCount, unreadCounts } from './inbox';
+import { filesForDir, openSessionDir, writeJsonAtomic, type SessionFiles } from './state';
+import { advanceCursor, appendEntries, appendInbox, markShown, unmarkShown, readCursor, readEntries, unread, unreadCount, unreadCounts } from './inbox';
 
 let root: string;
 let files: SessionFiles;
@@ -88,4 +88,65 @@ it('wraps append and count APIs for directory consumers', async () => {
   expect(await appendInbox(files.dir, e1)).toBe(true);
   expect(await appendInbox(files.dir, e1)).toBe(false);
   expect(await unreadCount(files.dir)).toEqual({ total: 1, messages: 1 });
+});
+
+it('#1558: read entries are skipped across gaps, deliveries and a restart', async () => {
+  const make = (id: string): InboxEntry => ({ eventId: id, roomId: '!r:s', ts: '2026-10-01T12:00:00Z', sender: '@m:s', senderLabel: 'Maya', senderKind: 'human', kind: 'message', body: id });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'khala-read-once-'));
+  try {
+    const files = filesForDir(dir);
+    const left = async () => (await unread(files)).entries.map(entry => entry.eventId);
+    await appendEntries(files, ['$1', '$2', '$3', '$4'].map(make));
+    await markShown(files, ['$2', '$4']);
+    expect(await left()).toEqual(['$1', '$3']);
+    // A batch chosen before the read is refused, so the hook selects again.
+    const stale = await unread(files);
+    await markShown(files, ['$3']);
+    expect(await advanceCursor(files, stale.cursor, stale.entries, true)).toBe('conflict');
+    const fresh = await unread(files);
+    expect(fresh.entries.map(entry => entry.eventId)).toEqual(['$1']);
+    expect(await advanceCursor(files, fresh.cursor, fresh.entries, true)).toEqual({ lastDeliveredEventId: '$4', deliveredCount: 4, shownEventId: '$1' });
+    await appendEntries(files, [make('$5')]);
+    expect(await left()).toEqual(['$5']);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
+describe('#1558: undoing reads', () => {
+  const make = (id: string): InboxEntry => ({ eventId: id, roomId: '!r:s', ts: '2026-10-01T12:00:00Z', sender: '@m:s', senderLabel: 'Maya', senderKind: 'human', kind: 'message', body: id });
+  let dir: string, files: SessionFiles;
+  const left = async () => (await unread(files)).entries.map(entry => entry.eventId);
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(path.join(os.tmpdir(), 'khala-undo-'));
+    files = filesForDir(dir);
+    await appendEntries(files, ['$1', '$2', '$3', '$4'].map(make));
+  });
+  afterEach(() => fs.rm(dir, { recursive: true, force: true }));
+  it.each([[0, 1], [1, 0]])('two overlapping lost reads give everything back, undone in order %i, %i', async (...order) => {
+    const reads = [['$1'], ['$1', '$2', '$3']];
+    const before = [(await markShown(files, reads[0]!))!, (await markShown(files, reads[1]!))!];
+    expect(await left()).toEqual(['$4']);
+    for (const index of order) await unmarkShown(files, before[index]!, reads[index]!);
+    expect(await left()).toEqual(['$1', '$2', '$3', '$4']);
+  });
+  it('keeps what a hook delivered after the lost read', async () => {
+    const before = (await markShown(files, ['$1']))!;
+    const pending = await unread(files);
+    await advanceCursor(files, pending.cursor, pending.entries, true);
+    await unmarkShown(files, before, ['$1']);
+    expect(await left()).toEqual(['$1']);
+  });
+  it('loses nothing when a delivery and an undo run at the same moment', async () => {
+    for (let round = 0; round < 20; round++) {
+      await fs.rm(files.cursor, { force: true });
+      const before = (await markShown(files, ['$2']))!;
+      const pending = await unread(files);
+      const [moved] = await Promise.all([advanceCursor(files, pending.cursor, pending.entries.slice(0, 1), true), unmarkShown(files, before, ['$2'])]);
+      expect(await left()).toEqual([...(moved === 'conflict' ? ['$1'] : []), '$2', '$3', '$4']);
+    }
+  });
+  it('does not bring back the folder of a channel that was left', async () => {
+    await fs.rm(dir, { recursive: true });
+    await expect(markShown(files, ['$1'])).rejects.toThrow('storage_failed');
+    await expect(fs.stat(dir)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 });

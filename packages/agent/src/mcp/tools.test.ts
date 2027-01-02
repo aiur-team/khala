@@ -82,8 +82,8 @@ describe('seven Khala tools through stdio', () => {
   it('passes read options, status and successful send results unchanged', async () => {
     const client = fake();
     const { responses } = await exchange([call('read'), call('read', { limit: 5, before: '$e' }), call('status'), call('send', { text: 'a'.repeat(8000) })], client);
-    expect(client.read).toHaveBeenNthCalledWith(1, 30, undefined);
-    expect(client.read).toHaveBeenNthCalledWith(2, 5, '$e');
+    expect(client.read).toHaveBeenNthCalledWith(1, 30, undefined, undefined, { signal: expect.any(AbortSignal) });
+    expect(client.read).toHaveBeenNthCalledWith(2, 5, '$e', undefined, { signal: expect.any(AbortSignal) });
     expect(client.send).toHaveBeenCalledTimes(1);
     expect(responses.map(response => response.result.structuredContent)).toEqual([
       { messages: [], nextBefore: '$next' }, { messages: [], nextBefore: '$next' },
@@ -175,8 +175,8 @@ describe('channel event tool through stdio', () => {
     const client = fake();
     const { responses } = await exchange([call('read', { kinds: ['handoff'], mentionsOnly: true }), call('read', { kinds: [] }),
       call('read', { mentionsOnly: 'yes' }), call('read', { mentionsOnly: false })], client);
-    expect(client.read).toHaveBeenNthCalledWith(1, 30, undefined, undefined, { kinds: ['handoff'], mentionsOnly: true });
-    expect(client.read).toHaveBeenNthCalledWith(2, 30, undefined);
+    expect(client.read).toHaveBeenNthCalledWith(1, 30, undefined, undefined, { kinds: ['handoff'], mentionsOnly: true, signal: expect.any(AbortSignal) });
+    expect(client.read).toHaveBeenNthCalledWith(2, 30, undefined, undefined, { signal: expect.any(AbortSignal) });
     expect(responses.slice(1, 3).map(response => response.error?.code)).toEqual([-32602, -32602]);
   });
   it('returns session_unknown for a send without a client', async () => {
@@ -236,7 +236,7 @@ it('forwards channel selectors and exposes leave through stdio', async () => {
     call('leave', { channel: 'A' }),
   ], client);
   expect(client.status).toHaveBeenCalledWith('A');
-  expect(client.read).toHaveBeenCalledWith(5, '$old', '!B:local');
+  expect(client.read).toHaveBeenCalledWith(5, '$old', '!B:local', { signal: expect.any(AbortSignal) });
   expect(client.send).toHaveBeenCalledWith('hello', '#B');
   expect(client.sendChannelEvent).toHaveBeenCalledWith(expect.objectContaining({ kind: 'test' }), 'A');
   expect(client.leave).toHaveBeenCalledWith('A');

@@ -93,7 +93,7 @@ export function createKhalaTools(input: {
     properties: McpToolDefinition['inputSchema']['properties'],
     required: readonly string[],
     validate: (args: Record<string, unknown>) => boolean,
-    invoke: (client: KhalaAgentClient, args: Record<string, unknown>) => Promise<object>,
+    invoke: (client: KhalaAgentClient, args: Record<string, unknown>, signal?: AbortSignal) => Promise<object>,
     render: (result: object) => string = JSON.stringify,
   ): McpTool {
     return {
@@ -104,7 +104,7 @@ export function createKhalaTools(input: {
         try {
           const client = await input.clientFor(sessionMeta(args, context.meta));
           if (client === null) return success(context.id, toolError('session_unknown', { hint: SESSION_UNKNOWN_HINT }));
-          const structuredContent = await invoke(client, args);
+          const structuredContent = await invoke(client, args, context.signal);
           return success(context.id, { content: [{ type: 'text', text: render(structuredContent) }], structuredContent });
         } catch (error) {
           const code = errorCode(error);
@@ -171,11 +171,11 @@ export function createKhalaTools(input: {
         && (!Object.hasOwn(args, 'wait') || !Object.hasOwn(args, 'before') && typeof args.wait === 'number' && Number.isInteger(args.wait) && args.wait >= 1 && args.wait <= 50)
         && (!Object.hasOwn(args, 'download') || typeof args.download === 'string' && /^\$\S{1,511}$/u.test(args.download)
           && Object.keys(args).every(key => ['download', 'channel', 'khala_session'].includes(key))),
-      (client, args) => {
+      (client, args, signal) => {
         if (args.download !== undefined) return client.downloadImage(args.download as string, args.channel as string | undefined);
         const limit = args.limit as number ?? 30, before = args.before as string | undefined;
         const filter = { ...(args.kinds ? { kinds: args.kinds as string[] } : {}), ...(args.mentionsOnly ? { mentionsOnly: true } : {}),
-          ...(args.include ? { include: ['state' as const] } : {}), ...(args.wait ? { wait: args.wait as number } : {}) };
+          ...(args.include ? { include: ['state' as const] } : {}), ...(args.wait ? { wait: args.wait as number } : {}), ...(signal ? { signal } : {}) };
         if (Object.keys(filter).length) return client.read(limit, before, args.channel as string | undefined, filter);
         return args.channel === undefined ? client.read(limit, before) : client.read(limit, before, args.channel as string | undefined);
       }, result => {
