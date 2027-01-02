@@ -11,7 +11,10 @@ const found = relative => {
 };
 const { runCli } = await import('../src/cli.ts');
 const { applyEnvProxy } = await import('../src/proxy.ts');
-process.exitCode = await applyEnvProxy() ?? await runCli(process.argv.slice(2), {
+const { useSeparateConnections } = await import('../src/http-connections.ts');
+const reexecuted = await applyEnvProxy();
+if (reexecuted === undefined && process.argv[2] !== 'hook') await useSeparateConnections();
+process.exitCode = reexecuted ?? await runCli(process.argv.slice(2), {
   mcp: () => found('../src/mcp/main.ts'),
   watch: () => found('../src/watch.ts'),
   local: () => found('../src/local/cli.ts'),
