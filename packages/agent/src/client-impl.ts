@@ -827,6 +827,8 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       }) };
   }
 
+  /** Codex cuts tool output at about 10,000 tokens, Claude at about 25,000. */
+  const readBudget = options.harness === 'codex' ? MAX_FRAME_BYTES / 2 : MAX_FRAME_BYTES;
   /** Entries whose text could not be decrypted: the real text may still arrive, so `read` has not shown them. */
   const undecrypted = new WeakSet<InboxEntry>();
   /** Hooks and wakes must not repeat what this read returns. A reply over `budget` may be cut off by the harness, so it stays unread. */
@@ -848,7 +850,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       && (!filter?.mentionsOnly || entry.mention === true || mentions(entry, you));
   }
 
-  async function readOne(limit: number, before: string | undefined, channel: string | undefined, filter: ReadFilter | undefined, budget = MAX_FRAME_BYTES, signal?: AbortSignal): ReturnType<KhalaAgentClient['read']> {
+  async function readOne(limit: number, before: string | undefined, channel: string | undefined, filter: ReadFilter | undefined, budget = readBudget, signal?: AbortSignal): ReturnType<KhalaAgentClient['read']> {
     const { session, credentials, attempt } = requireSession(channel);
     try {
       const you = ownName(session);
@@ -1007,7 +1009,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
           // A background agent owns a delegated channel; the main session leaves it alone.
           if (await isDelegated(ref.files)) return { section: { channel: name, roomId: ref.roomId, delegated: true as const }, messages: [] };
           try {
-            const { messages, ...section } = await readOne(limit, undefined, ref.roomId, options, Math.floor(MAX_FRAME_BYTES / refs().length), signal);
+            const { messages, ...section } = await readOne(limit, undefined, ref.roomId, options, Math.floor(readBudget / refs().length), signal);
             return { section: { channel: name, roomId: ref.roomId, ...section }, messages: messages.map(entry => ({ ...entry, channel: name })) };
           } catch (error) {
             return { section: { channel: name, roomId: ref.roomId, error: error instanceof KhalaClientError ? error.code : 'internal_error' }, messages: [] };

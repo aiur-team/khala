@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { stateRoot, writeJsonAtomic } from '../state';
-import { claudeStyleCodec } from './codecs/claude-style';
+import { claudeStyleCodec, mainAgentOnly } from './codecs/claude-style';
 import { readWakeSettings } from '../wake/shared';
 import type { WakeDriver } from '../wake/driver';
 import type { HarnessAdapter } from './adapter';
@@ -8,14 +8,7 @@ import { hookMapSource } from './session-sources';
 import { createQwenSocketDriver, qwenInboundAllowed, qwenSession } from '../wake/qwen-socket';
 import { verifyQwenTranscript } from '../wake/qwen-transcript';
 
-/** Qwen background subagents share the parent session id; do not consume its inbox. */
-export const qwenCodec = {
-  ...claudeStyleCodec,
-  parse(stdin: string) {
-    try { if (JSON.parse(stdin)?.agent_id !== undefined) return null; } catch { return null; }
-    return claudeStyleCodec.parse(stdin);
-  },
-};
+export const qwenCodec = mainAgentOnly(claudeStyleCodec);
 
 export function createQwenBackgroundDriver(platform: NodeJS.Platform = process.platform): WakeDriver {
   return {

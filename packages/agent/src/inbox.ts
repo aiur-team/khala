@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import { isWakeEntry } from './events/receive';
+import { withWakeLock } from './wake/shared/lock';
 import { filesForDir, readJson, StateError, writeJsonAtomic, type SessionFiles } from './state';
 
 /** shownEventId: the newest entry whose content reached the agent's context (read receipts follow it, not nudges).
@@ -62,17 +63,28 @@ export async function unwoken(files: SessionFiles): Promise<InboxEntry[]> {
   const read = readIds(cursor);
   return (await readEntries(files)).slice(wakeStart(cursor)).filter(entry => !read.has(entry.eventId));
 }
+/** Hooks and the MCP server are separate processes that move the same cursor. */
+async function withCursor<T>(files: SessionFiles, work: () => Promise<T>): Promise<T> {
+  // The lock creates its folder, which must not bring back a channel that was just left.
+  try { await fs.access(files.dir); } catch { throw new StateError('storage_failed'); }
+  return withWakeLock(files.dir, 'cursor.lock', work);
+}
 /** Records that entries up to `count` earned their nudge; the delivered cursor is left alone. A concurrent delivery wins. */
 export async function markNudged(files: SessionFiles, expected: Cursor, count: number): Promise<void> {
-  const current = await readCursor(files);
-  if (current.deliveredCount !== expected.deliveredCount || current.lastDeliveredEventId !== expected.lastDeliveredEventId) return;
-  await writeJsonAtomic(files.cursor, { ...current, nudgedCount: count });
+  await withCursor(files, async () => {
+    const current = await readCursor(files);
+    if (current.deliveredCount !== expected.deliveredCount || current.lastDeliveredEventId !== expected.lastDeliveredEventId) return;
+    await writeJsonAtomic(files.cursor, { ...current, nudgedCount: count });
+  });
 }
 export async function unreadCounts(files: SessionFiles): Promise<{ total: number; messages: number }> {
   const { entries } = await unread(files);
   return { total: entries.length, messages: entries.filter(entry => isWakeEntry(entry)).length };
 }
 export async function advanceCursor(files: SessionFiles, expected: Cursor, delivered: readonly InboxEntry[], shown = false): Promise<Cursor | 'conflict'> {
+  return withCursor(files, () => advance(files, expected, delivered, shown));
+}
+async function advance(files: SessionFiles, expected: Cursor, delivered: readonly InboxEntry[], shown: boolean): Promise<Cursor | 'conflict'> {
   const current = await readCursor(files);
   if (current.deliveredCount !== expected.deliveredCount || current.lastDeliveredEventId !== expected.lastDeliveredEventId) return 'conflict';
   if (!delivered.length) return expected;
@@ -96,26 +108,31 @@ async function moveCursor(files: SessionFiles, current: Cursor, entries: readonl
   await writeJsonAtomic(files.cursor, next);
   return next;
 }
-/** Records what `read` put in the agent's context. An unread gap before it stays unread; an id may come before its inbox entry.
- * ponytail: no lock against a hook writing at the same moment; the loser's messages are shown again, never lost. */
+/** Records what `read` put in the agent's context. An unread gap before it stays unread; an id may come before its inbox entry. */
 export async function markShown(files: SessionFiles, eventIds: readonly string[]): Promise<Cursor | undefined> {
   if (!eventIds.length) return undefined;
-  const entries = await readEntries(files);
-  const current = await readCursor(files);
-  if (current.deliveredCount > entries.length) return undefined;
-  await moveCursor(files, current, entries, current.deliveredCount, new Set([...readIds(current), ...eventIds]), current.shownEventId);
-  return current;
+  return withCursor(files, async () => {
+    const entries = await readEntries(files);
+    const current = await readCursor(files);
+    if (current.deliveredCount > entries.length) return undefined;
+    await moveCursor(files, current, entries, current.deliveredCount, new Set([...readIds(current), ...eventIds]), current.shownEventId);
+    return current;
+  });
 }
 /** The reply that showed `eventIds` never arrived: they are unread again. `before` is the cursor from before they were marked. */
 export async function unmarkShown(files: SessionFiles, before: Cursor, eventIds: readonly string[]): Promise<void> {
-  const entries = await readEntries(files);
-  const current = await readCursor(files);
-  // A rejoin may have reset the inbox since.
-  if (before.deliveredCount > current.deliveredCount || before.deliveredCount > 0 && entries[before.deliveredCount - 1]?.eventId !== before.lastDeliveredEventId) return;
-  const read = new Set([...entries.slice(before.deliveredCount, current.deliveredCount).map(entry => entry.eventId), ...readIds(current)]);
-  const already = readIds(before);
-  for (const id of eventIds) if (!already.has(id)) read.delete(id);
-  await moveCursor(files, before, entries, before.deliveredCount, read, current.shownEventId);
+  await withCursor(files, async () => {
+    const entries = await readEntries(files);
+    const current = await readCursor(files);
+    // A rejoin may have reset the inbox since.
+    if (before.deliveredCount > 0 && entries[before.deliveredCount - 1]?.eventId !== before.lastDeliveredEventId) return;
+    // Undoing an earlier read may already have moved the cursor further back.
+    const from = before.deliveredCount <= current.deliveredCount ? before : current;
+    const read = new Set([...entries.slice(from.deliveredCount, current.deliveredCount).map(entry => entry.eventId), ...readIds(current)]);
+    const already = readIds(before);
+    for (const id of eventIds) if (!already.has(id)) read.delete(id);
+    await moveCursor(files, from, entries, from.deliveredCount, read, current.shownEventId);
+  });
 }
 export async function appendInbox(dir: string, entry: InboxEntry): Promise<boolean> { return (await appendEntries(filesForDir(dir), [entry])).length === 1; }
 export function unreadCount(dir: string): Promise<{ total: number; messages: number }> { return unreadCounts(filesForDir(dir)); }

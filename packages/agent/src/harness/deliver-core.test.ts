@@ -364,3 +364,16 @@ describe("async pings and mute", () => {
     expect(await readCursor(files)).toEqual({ lastDeliveredEventId: null, deliveredCount: 0 });
   });
 });
+
+it('#1558: a Claude subagent tool call leaves the message for the main conversation', async () => {
+  const active = await openSessionDir('claude', 'session', io.env);
+  await fs.writeFile(active.mode, JSON.stringify({ mode: 'steer' }));
+  await appendEntries(active, [{ eventId: '$sub', roomId: '!room', ts: instant.toISOString(),
+    sender: '@maya', senderLabel: 'Maya', senderKind: 'human', kind: 'message', body: 'for the main chat' }]);
+  const tool = (extra = {}) => deliverCore(JSON.stringify({ session_id: 'session', hook_event_name: 'PostToolUse', ...extra }), adapterFor('claude')!, io);
+  stdout = '';
+  await tool({ agent_id: 'sub-1', agent_type: 'general-purpose' });
+  expect(stdout).toBe('');
+  await tool();
+  expect(stdout).toContain('for the main chat');
+});
