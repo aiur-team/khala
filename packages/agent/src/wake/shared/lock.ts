@@ -2,6 +2,9 @@ import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 
+/** Every holder only reads and writes a few local files, at most seconds. An older lock is left from a crash, even if
+ * its process id is alive: after a restart, and often in containers, another process can have that id. */
+const ABANDONED_MS = 30_000;
 async function clearAbandonedLock(lock: string): Promise<void> {
   let entries: string[];
   try { entries = await fs.readdir(lock); }
@@ -9,13 +12,19 @@ async function clearAbandonedLock(lock: string): Promise<void> {
   for (const entry of entries) {
     const owner = /^owner-(\d+)-[a-f0-9]{16}$/.exec(entry);
     if (!owner) continue;
+    const file = path.join(lock, entry);
+    let alive = true;
     try { process.kill(Number(owner[1]), 0); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') continue;
-      // Delete only the observed generation. A replacement lock's owner has
-      // a different filename, so competing reclaimers cannot remove it.
-      await fs.rm(path.join(lock, entry), { force: true });
+    catch (error) { alive = (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+    if (alive) {
+      try {
+        // Absolute, so a clock that was set back cannot keep an old lock forever.
+        if (Math.abs(Date.now() - (await fs.stat(file)).mtimeMs) < ABANDONED_MS) continue;
+      } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
     }
+    // Delete only the observed generation. A replacement lock's owner has
+    // a different filename, so competing reclaimers cannot remove it.
+    await fs.rm(file, { force: true });
   }
   // Acquisition publishes a populated directory atomically. rmdir therefore
   // cannot delete a successor, even if another process reclaimed this lock.
