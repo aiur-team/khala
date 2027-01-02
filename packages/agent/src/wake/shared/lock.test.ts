@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { withWakeLock } from './lock';
 
 let dir: string;
@@ -23,6 +23,12 @@ it.each([['old', 31_000], ['dated in the future by a clock change', -31_000]])('
 it('respects a recent lock of a live process', async () => {
   await leftover(5_000);
   await expect(withWakeLock(dir, 'x.lock', () => 'done')).rejects.toThrow('wake_state_locked');
+}, 15_000);
+it('respects a recent lock when the clock of this computer differs from that of the folder', async () => {
+  await leftover(0);
+  const real = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(real + 60_000);
+  try { await expect(withWakeLock(dir, 'x.lock', () => 'done')).rejects.toThrow('wake_state_locked'); } finally { clock.mockRestore(); }
 }, 15_000);
 it('lets only one of many callers at a time past an old lock', async () => {
   await leftover(31_000);
