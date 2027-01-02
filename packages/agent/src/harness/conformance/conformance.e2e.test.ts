@@ -102,10 +102,11 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
         } finally { await hosted.close(); }
       });
       await row('read', async () => {
-        await publish('tier-b-read'); const before = await readCursor(files());
+        await publish('tier-b-read');
         const read = data(await agent.call('read', { limit: 100 }));
         expect(read.messages).toEqual(expect.arrayContaining([expect.objectContaining({ body: expect.stringMatching(/ tier-b-read$/), senderLabel: 'kevin-Claude' })]));
-        expect(await readCursor(files())).toEqual(before);
+        // #1558: what read showed is not delivered again.
+        expect((await unread(files())).entries).toEqual([]);
       });
       await row('send', async () => {
         expect(data(await agent.call('send', { text: 'tier-b-own' }))).toHaveProperty('eventId');
@@ -115,6 +116,7 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
       await row('you=', async () => {
         const you = (await status()).you;
         expect(data(await agent.call('read')).you).toBe(you);
+        await publish('tier-b-you');
         await setMode('sync');
         const output = await hook(agent, 'stop');
         if (capabilities.sync) expect(output.frame).toContain(driver.syncNudge ?? ` you="${you}" `);
@@ -124,10 +126,10 @@ describe.skipIf(process.env.KHALA_LOCAL_E2E !== '1')('Tier B spawned-process loc
         expect((await admin(world!, 'POST', `/api/local/agents/${encodeURIComponent(userId)}/name`, { name: 'Reviewer' })).status).toBe(200);
         await eventually(async () => (await status()).you === 'Reviewer');
         await publish('tier-b-renamed');
-        expect(data(await agent.call('read')).you).toBe('Reviewer');
         const output = await hook(agent, 'stop');
         if (capabilities.sync) for (const text of driver.syncNudge ? [driver.syncNudge] : [' you="Reviewer" ', ' is now Reviewer']) expect(output.frame).toContain(text);
         else expect(output.kind).toBe('none');
+        expect(data(await agent.call('read')).you).toBe('Reviewer');
       });
       await row('rejoin', async () => {
         await agent.close(); agent = await McpProcess.start(world!, adapter, driver);
