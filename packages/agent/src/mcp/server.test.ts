@@ -53,7 +53,22 @@ describe('harvested MCP transport', () => {
     const tool = probe(async (_args, context) => { contexts.push(context); return success(context.id, {}); });
     const notification = { jsonrpc: '2.0', method: 'tools/call', params: { name: 'khala_probe', arguments: {} } };
     expect(await exchange(lines(call(2, {}, { threadId: 't-1' }), notification), tool)).toEqual([success(2, {})]);
-    expect(contexts).toEqual([{ id: 2, notification: false, meta: { threadId: 't-1' } }, { id: null, notification: true, meta: undefined }]);
+    expect(contexts).toMatchObject([{ id: 2, notification: false, meta: { threadId: 't-1' } }, { id: null, notification: true }]);
+  });
+  it('aborts a call that the client cancelled, also when its reply was already written', async () => {
+    const contexts: McpToolContext[] = [];
+    const tool = probe(async (_args, context) => { contexts.push(context); return success(context.id, {}); });
+    const cancel = { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 1, reason: 'user' } };
+    await exchange(lines(call(1), call(2), cancel), tool);
+    expect(contexts.map(context => context.signal?.aborted)).toEqual([true, false]);
+  });
+  it('aborts a call whose reply could not be written', async () => {
+    let signal: AbortSignal | undefined;
+    const output = new Writable({ write(_chunk, _encoding, done) { done(new Error('closed')); } });
+    output.on('error', () => {});
+    await expect(runMcpServer({ input: Readable.from(lines(call(1))), output,
+      tools: createToolRegistry([probe(async (_args, context) => { signal = context.signal; return success(context.id, {}); })]) })).rejects.toThrow('closed');
+    expect(signal?.aborted).toBe(true);
   });
   it('suppresses tool exception details and keeps serving requests', async () => {
     const responses = await exchange(lines(call(1), request(2, 'ping')), probe(async () => { throw new Error('secret-x'); }));

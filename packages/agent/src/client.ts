@@ -3,8 +3,9 @@ import type { Approval, ChannelEventContent } from '@khala/contracts/m1/channel-
 import type { InboxEntry } from '@khala/contracts/m1/inbox';
 import type { CoordinationState } from '@khala/contracts/m1/channel-event';
 
-/** include: ['state'] adds openHandoffs, activeClaims and notes (also implied by kinds). wait (seconds) blocks until the channel has news and consumes it. */
-export type ReadFilter = { kinds?: string[]; mentionsOnly?: boolean; include?: 'state'[]; wait?: number };
+/** include: ['state'] adds openHandoffs, activeClaims and notes (also implied by kinds). wait (seconds) blocks until the channel has news and consumes it.
+ * signal aborts, also after the result, when the agent never got the reply: what it showed is unread again. */
+export type ReadFilter = { kinds?: string[]; mentionsOnly?: boolean; include?: 'state'[]; wait?: number; signal?: AbortSignal };
 export type ClaimConflict = { error: 'claimed'; by: string; at: string };
 import type { MemberPresence } from './transport';
 

@@ -98,12 +98,24 @@ async function moveCursor(files: SessionFiles, current: Cursor, entries: readonl
 }
 /** Records what `read` put in the agent's context. An unread gap before it stays unread; an id may come before its inbox entry.
  * ponytail: no lock against a hook writing at the same moment; the loser's messages are shown again, never lost. */
-export async function markShown(files: SessionFiles, eventIds: readonly string[]): Promise<void> {
-  if (!eventIds.length) return;
+export async function markShown(files: SessionFiles, eventIds: readonly string[]): Promise<Cursor | undefined> {
+  if (!eventIds.length) return undefined;
   const entries = await readEntries(files);
   const current = await readCursor(files);
-  if (current.deliveredCount > entries.length) return;
+  if (current.deliveredCount > entries.length) return undefined;
   await moveCursor(files, current, entries, current.deliveredCount, new Set([...readIds(current), ...eventIds]), current.shownEventId);
+  return current;
+}
+/** The reply that showed `eventIds` never arrived: they are unread again. `before` is the cursor from before they were marked. */
+export async function unmarkShown(files: SessionFiles, before: Cursor, eventIds: readonly string[]): Promise<void> {
+  const entries = await readEntries(files);
+  const current = await readCursor(files);
+  // A rejoin may have reset the inbox since.
+  if (before.deliveredCount > current.deliveredCount || before.deliveredCount > 0 && entries[before.deliveredCount - 1]?.eventId !== before.lastDeliveredEventId) return;
+  const read = new Set([...entries.slice(before.deliveredCount, current.deliveredCount).map(entry => entry.eventId), ...readIds(current)]);
+  const already = readIds(before);
+  for (const id of eventIds) if (!already.has(id)) read.delete(id);
+  await moveCursor(files, before, entries, before.deliveredCount, read, current.shownEventId);
 }
 export async function appendInbox(dir: string, entry: InboxEntry): Promise<boolean> { return (await appendEntries(filesForDir(dir), [entry])).length === 1; }
 export function unreadCount(dir: string): Promise<{ total: number; messages: number }> { return unreadCounts(filesForDir(dir)); }

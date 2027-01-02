@@ -7,6 +7,8 @@ import { JSON_RPC_VERSION, failure, hasOnly, plainObject, success, toolError, ty
 
 const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MAX_FRAME_BYTES = 81_920;
+/** Recent calls that a late cancel notice can still reach: messages are handled in order, so it is often read after the reply. */
+const CANCELLABLE_CALLS = 32;
 
 export type McpServerOptions = Readonly<{
   input: Readable;
@@ -23,6 +25,8 @@ export type McpMessageContext = Readonly<{
   lenientInitialize?: boolean | undefined;
   /** MCP Events (`events/*`), HTTP only: a stdio agent is woken by its own harness. */
   events?: ((method: string, params: unknown) => Promise<unknown>) | undefined;
+  /** Aborts when this call was cancelled or its reply could not be written. */
+  signal?: AbortSignal | undefined;
 }>;
 
 type ServerContext = Readonly<{
@@ -30,6 +34,7 @@ type ServerContext = Readonly<{
   serverInfo: Readonly<{ name: string; version: string }>;
   lenientInitialize: boolean;
   events: McpMessageContext['events'];
+  signal: AbortSignal | undefined;
 }>;
 
 /**
@@ -44,6 +49,7 @@ export async function runMcpServer(options: McpServerOptions): Promise<void> {
   let discarding = false;
   const iterator = input[Symbol.asyncIterator]();
   const inFlight = new Set<Promise<void>>();
+  const calls: Calls = new Map();
   let failed: { error: unknown } | undefined;
   while (!signal?.aborted) {
     const next = await nextChunk(iterator, signal);
@@ -66,10 +72,10 @@ export async function runMcpServer(options: McpServerOptions): Promise<void> {
       } else if (line.trim().length > 0) {
         if (waitCall(line)) {
           // A read wait blocks up to 50 s; it must not stall other tool calls (responses carry their ids).
-          const task: Promise<void> = processLine(line, output, context, signal).catch(error => { failed ??= { error }; }).finally(() => inFlight.delete(task));
+          const task: Promise<void> = processLine(line, output, context, signal, calls).catch(error => { failed ??= { error }; }).finally(() => inFlight.delete(task));
           inFlight.add(task);
         } else {
-          await processLine(line, output, context, signal);
+          await processLine(line, output, context, signal, calls);
         }
       }
       newline = buffered.indexOf('\n');
@@ -84,7 +90,7 @@ export async function runMcpServer(options: McpServerOptions): Promise<void> {
   if (signal?.aborted) return;
   buffered += decoder.end();
   if (!discarding && buffered.trim().length > 0) {
-    await processLine(buffered.replace(/\r$/, ''), output, context, signal);
+    await processLine(buffered.replace(/\r$/, ''), output, context, signal, calls);
   }
   await Promise.all(inFlight);
   if (failed) throw failed.error;
@@ -98,11 +104,13 @@ function waitCall(line: string): boolean {
   } catch { return false; }
 }
 
+type Calls = Map<JsonRpcId, AbortController>;
 async function processLine(
   line: string,
   output: Writable,
   context: McpMessageContext,
   signal: AbortSignal | undefined,
+  calls: Calls,
 ): Promise<void> {
   let message: unknown;
   try {
@@ -112,8 +120,19 @@ async function processLine(
     return;
   }
 
-  const response = await handleMcpMessage(message, context);
-  if (response !== undefined) await writeResponse(output, response, signal);
+  if (plainObject(message) && message.method === 'notifications/cancelled' && plainObject(message.params)) {
+    calls.get(message.params.requestId as JsonRpcId)?.abort();
+    return;
+  }
+  const call = plainObject(message) && message.method === 'tools/call' ? new AbortController() : undefined;
+  if (call) {
+    calls.set(requestId(message), call);
+    if (calls.size > CANCELLABLE_CALLS) calls.delete(calls.keys().next().value!);
+  }
+  const response = await handleMcpMessage(message, call ? { ...context, signal: call.signal } : context);
+  if (response === undefined) return;
+  try { await writeResponse(output, response, signal); } catch (error) { call?.abort(); throw error; }
+  if (signal?.aborted) call?.abort();
 }
 
 /**
@@ -127,6 +146,7 @@ export async function handleMcpMessage(message: unknown, context: McpMessageCont
     serverInfo: context.serverInfo ?? { name: 'khala', version: KHALA_AGENT_VERSION },
     lenientInitialize: context.lenientInitialize === true,
     events: context.events,
+    signal: context.signal,
   }, notification);
   return notification ? undefined : response;
 }
@@ -189,7 +209,7 @@ async function callTool(
   const tool = context.tools.resolve(params.name);
   if (tool === undefined) return failure(id, -32602, 'Invalid params');
   try {
-    return await tool.call(params.arguments, { id, notification, meta });
+    return await tool.call(params.arguments, { id, notification, meta, ...(context.signal ? { signal: context.signal } : {}) });
   } catch {
     return success(id, toolError('internal_error'));
   }

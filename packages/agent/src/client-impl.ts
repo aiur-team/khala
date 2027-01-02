@@ -12,7 +12,7 @@ import { createEventKeyFilter, isWakeEntry, mentions, toEventInboxEntry, wakesAg
 import { memberRenameContent } from './events/member-rename';
 import { KhalaClientError, type KhalaAgentClient, type ReadFilter, type SetModeInput } from './client';
 import { readActivity, usageLimited } from './activity';
-import { advanceCursor, appendInbox, markShown, readCursor, readEntries, unread, unreadCount } from './inbox';
+import { advanceCursor, appendInbox, markShown, unmarkShown, readCursor, readEntries, unread, unreadCount, type Cursor } from './inbox';
 import { requestJoin, pollJoin, reportReady, reportFailed, checkHomeserver } from './join';
 import { MAX_FRAME_BYTES } from '@khala/listener';
 import { adapterFor } from './harness';
@@ -830,11 +830,17 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
   /** Entries whose text could not be decrypted: the real text may still arrive, so `read` has not shown them. */
   const undecrypted = new WeakSet<InboxEntry>();
   /** Hooks and wakes must not repeat what this read returns. A reply over `budget` may be cut off by the harness, so it stays unread. */
-  async function recordShown(attempt: Attempt, entries: readonly InboxEntry[], budget: number): Promise<void> {
-    if (!attempt.files || Buffer.byteLength(JSON.stringify(entries)) > budget) return;
+  async function recordShown(attempt: Attempt, entries: readonly InboxEntry[], budget: number, signal: AbortSignal | undefined): Promise<void> {
+    if (!attempt.files || signal?.aborted || Buffer.byteLength(JSON.stringify(entries)) > budget) return;
     const unchecked = (entry: InboxEntry) => entry.eventKind === 'approval.ignored' && entry.mention === true;
-    await markShown(attempt.files, entries.filter(entry => !undecrypted.has(entry) && !unchecked(entry)).map(entry => entry.eventId))
-      .catch(() => { console.error('khala: read_position_failed'); });
+    const ids = entries.filter(entry => !undecrypted.has(entry) && !unchecked(entry)).map(entry => entry.eventId);
+    const before = await markShown(attempt.files, ids).catch(() => { console.error('khala: read_position_failed'); });
+    if (before) undoWhenLost(attempt, before, ids, signal);
+  }
+  /** `signal` aborts when the harness cancelled the call or its reply could not be written. */
+  function undoWhenLost(attempt: Attempt, before: Cursor, ids: readonly string[], signal: AbortSignal | undefined): void {
+    const undo = () => { attempt.appends = attempt.appends.then(() => unmarkShown(attempt.files!, before, ids)).catch(() => { console.error('khala: read_position_failed'); }); };
+    if (signal?.aborted) undo(); else signal?.addEventListener('abort', undo, { once: true });
   }
 
   function readMatches(entry: InboxEntry, filter: ReadFilter | undefined, you: string | undefined): boolean {
@@ -842,7 +848,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       && (!filter?.mentionsOnly || entry.mention === true || mentions(entry, you));
   }
 
-  async function readOne(limit: number, before: string | undefined, channel: string | undefined, filter: ReadFilter | undefined, budget = MAX_FRAME_BYTES): ReturnType<KhalaAgentClient['read']> {
+  async function readOne(limit: number, before: string | undefined, channel: string | undefined, filter: ReadFilter | undefined, budget = MAX_FRAME_BYTES, signal?: AbortSignal): ReturnType<KhalaAgentClient['read']> {
     const { session, credentials, attempt } = requireSession(channel);
     try {
       const you = ownName(session);
@@ -854,7 +860,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         const found = await scan(session, credentials.roomId, before, entries => entries.filter(matches).length > limit);
         const selected = (await settleApprovals(found.entries, session, credentials.roomId, attempt.files?.dir)).filter(matches);
         const messages = selected.slice(-limit);
-        await recordShown(attempt, messages, budget);
+        await recordShown(attempt, messages, budget, signal);
         const nextBefore = selected.length > limit ? messages[0]!.eventId : found.nextBefore;
         return { ...readResult(attempt, session, credentials.roomId, messages, before === undefined), ...(nextBefore !== undefined ? { nextBefore } : {}), ...state };
       }
@@ -862,7 +868,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
       const acceptKey = createEventKeyFilter();
       const messages = await settleApprovals(page.messages.filter(m => m.roomId === credentials.roomId).map(m => inboxEntry(m, session, acceptKey))
         .filter((entry): entry is InboxEntry => entry !== null), session, credentials.roomId, attempt.files?.dir);
-      await recordShown(attempt, messages, budget);
+      await recordShown(attempt, messages, budget, signal);
       return { ...readResult(attempt, session, credentials.roomId, messages, before === undefined), ...(page.nextBefore !== undefined ? { nextBefore: page.nextBefore } : {}), ...state };
     } catch (error) { throw safeError(error); }
   }
@@ -957,7 +963,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
     },
     async read(limit, before, channel, filter) {
       await initialize();
-      const { wait, ...rest } = filter ?? {};
+      const { wait, signal, ...rest } = filter ?? {};
       const options = Object.keys(rest).length ? rest : undefined;
       if (wait !== undefined) {
         const { session, credentials, attempt } = requireSession(channel);
@@ -969,6 +975,10 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
           await delegateChannel(files, wait * 1000 + DELEGATE_GRACE_MS);
           for (;;) {
             if (!current(attempt)) throw new KhalaClientError('not_connected');
+            if (signal?.aborted) {
+              await delegateChannel(files, 0); // The main session gets the channel back at once.
+              return { messages: [] };
+            }
             const state = await readModeState(files), pending = await unread(files);
             const mode = state.archived ? 'mute' : state.mode;
             const selected = pending.entries.filter(entry => readMatches(entry, options, you));
@@ -980,6 +990,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
               const state = options?.include?.includes('state') || options?.kinds
                 ? await foldedState(session, credentials.roomId, files.dir) : {};
               if (await advanceCursor(files, pending.cursor, pending.entries.slice(0, end + 1), true) !== 'conflict') {
+                undoWhenLost(attempt, pending.cursor, pending.entries.slice(0, end + 1).map(entry => entry.eventId), signal);
                 return { ...readResult(attempt, session, credentials.roomId, messages, true), ...state };
               }
             }
@@ -996,7 +1007,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
           // A background agent owns a delegated channel; the main session leaves it alone.
           if (await isDelegated(ref.files)) return { section: { channel: name, roomId: ref.roomId, delegated: true as const }, messages: [] };
           try {
-            const { messages, ...section } = await readOne(limit, undefined, ref.roomId, options, Math.floor(MAX_FRAME_BYTES / refs().length));
+            const { messages, ...section } = await readOne(limit, undefined, ref.roomId, options, Math.floor(MAX_FRAME_BYTES / refs().length), signal);
             return { section: { channel: name, roomId: ref.roomId, ...section }, messages: messages.map(entry => ({ ...entry, channel: name })) };
           } catch (error) {
             return { section: { channel: name, roomId: ref.roomId, error: error instanceof KhalaClientError ? error.code : 'internal_error' }, messages: [] };
@@ -1005,7 +1016,7 @@ export function createKhalaAgentClient(options: KhalaAgentClientOptions): KhalaA
         return { messages: sections.flatMap(item => item.messages).sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)),
           channels: sections.map(item => item.section) };
       }
-      return readOne(limit, before, channel, options);
+      return readOne(limit, before, channel, options, undefined, signal);
     },
     async send(text, channel) {
       await initialize();
